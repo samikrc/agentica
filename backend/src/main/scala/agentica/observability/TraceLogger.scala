@@ -20,6 +20,24 @@ object TraceLogger
     private var writer: PrintWriter = openWriter()
 
     /**
+     *  In-process observer of emitted events, keyed arguments as `(traceId, msg, extra)`.
+     *  Eval harnesses use it to join execution-level detail (e.g. search pass
+     *  counts) with model-visible tool outputs without parsing the log file.
+     *  Invoked under the emitter lock, so per-trace ordering is preserved; a
+     *  listener must never log itself or it deadlocks.
+     */
+    @volatile private var listener: Option[(String, String, Map[String, String]) => Unit] = None
+
+    /**
+     *  Installs or clears the in-process event listener.
+     *  @param l  Listener callback, or `None` to detach.
+     */
+    def setListener(l: Option[(String, String, Map[String, String]) => Unit]): Unit =
+    {
+        listener = l
+    }
+
+    /**
      *  Opens (or re-opens) the log file in append mode and returns a flushing [[PrintWriter]].
      */
     private def openWriter(): PrintWriter =
@@ -64,6 +82,7 @@ object TraceLogger
             writer.println(line)
             if (logToStdErr)
                 System.err.println(line)
+            listener.foreach(l => l(traceId, msg, extra))
         }
         finally
         {

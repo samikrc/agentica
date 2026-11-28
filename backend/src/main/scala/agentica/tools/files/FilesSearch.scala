@@ -13,7 +13,7 @@ import scala.util.matching.Regex
 
 /**
  *  Validated input for [[FilesSearch]].
- *  @param query    Search text; quoted phrases are honoured by both arms.
+ *  @param query    Search text; quoted phrases are required contiguous matches in both arms.
  *  @param rawPath  Workspace subtree or file to scope the search.
  *  @param scope    `workspace` (default) or `stored` (this run's scratch content).
  *  @param ref      Stored entry to search, e.g. `$scratch/__result_1__`; implies `stored` scope.
@@ -118,13 +118,30 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
     private val SnippetMaxLines = 12
 
     /**
+     *  Maximum characters kept from one snippet line. At [[SnippetMaxLines]] lines
+     *  per hit this keeps even a pathological single-line or wide-table hit far
+     *  below the body budget, so one hit cannot make the whole page a scratch
+     *  reference. The window is centered on query evidence rather than blindly
+     *  taking the line prefix.
+     */
+    private val MaxHitLineChars = 500
+
+    /**
+     *  Largest span a merged hit may cover. A hit's line range is the model's
+     *  read target, so it must stay tight enough for `files_read lines=a-b` to
+     *  land on the evidence; wider merges chain unrelated matches into blobs
+     *  that point nowhere.
+     */
+    private val MaxMergedSpanLines = 30
+
+    /**
      *  Argument schema for help generation and system-prompt tool index.
      */
     val schema: CommandSchema = CommandSchema(
         fullName = name,
         summary  = "Hybrid search (exact + ranked) over workspace files or stored content",
         args     = List(
-            ArgSpec("query",  "Search terms; quoted phrases supported",                        required = true),
+            ArgSpec("query",  "Search terms; quote a phrase to require it, commas separate alternatives", required = true),
             ArgSpec("path",   "Workspace path scope (subtree or file)",                        required = false),
             ArgSpec("scope",  "workspace (default) or stored (this run's scratch content)",    required = false),
             ArgSpec("ref",    "Stored entry to search, e.g. $scratch/__result_1__; implies scope=stored", required = false),
@@ -147,6 +164,25 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
     {
         val query = args.get("query").map(_.trim).filter(_.nonEmpty)
         if (query.isEmpty) return Left(ArgError("Missing required argument: query", Some("query")))
+        val useRegex = args.getOrElse("regex", "false").toLowerCase == "true"
+        if (!useRegex)
+        {
+            val plan = buildQueryPlan(query.get)
+            if (plan.quotedRaw.isEmpty && plan.bareTerms.isEmpty)
+            {
+                return Left(ArgError(
+                    "Query has no searchable terms after punctuation splitting (e.g. query=|); use words or regex=true for a raw pattern",
+                    Some("query"),
+                    hints = List("Use words or quoted phrases; for literal table rows read the file region instead.")))
+            }
+            if (!plan.orMode && plan.quotedRaw.nonEmpty && (plan.quotedRaw.size > 1 || plan.bareTerms.nonEmpty))
+            {
+                return Left(ArgError(
+                    "Quoted phrases mixed with other terms are ambiguous without commas",
+                    Some("query"),
+                    hints = List("Separate alternatives with commas, e.g. query=\"Exhibit 4\", \"revenue growth\"; a single quoted phrase needs no comma.")))
+            }
+        }
 
         val ref    = args.get("ref").map(_.trim).filter(_.nonEmpty)
         val path   = args.get("path").map(_.trim).filter(_.nonEmpty)
@@ -204,20 +240,36 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
      */
     def execute(input: FilesSearchInput, ctx: ExecutionContext): FilesSearchOutput =
     {
-        try
-        {
-            if (input.scope == "stored") searchStored(input, ctx)
-            else searchWorkspace(input, ctx)
-        }
-        catch
-        {
-            case _: NoSuchFileException =>
-                FilesSearchOutput(Nil, 0, false, input.cursor, input.scope, input.mode, None, None,
-                    Some(FilesError.NotFound))
-            case ex: Exception =>
-                FilesSearchOutput(Nil, 0, false, input.cursor, input.scope, input.mode, None, None,
-                    Some(FilesError.IoError(ex.getMessage)))
-        }
+        val output =
+            try
+            {
+                if (input.scope == "stored") searchStored(input, ctx)
+                else searchWorkspace(input, ctx)
+            }
+            catch
+            {
+                case _: NoSuchFileException =>
+                    FilesSearchOutput(Nil, 0, false, input.cursor, input.scope, input.mode, None, None,
+                        Some(FilesError.NotFound))
+                case ex: Exception =>
+                    FilesSearchOutput(Nil, 0, false, input.cursor, input.scope, input.mode, None, None,
+                        Some(FilesError.IoError(ex.getMessage)))
+            }
+        // Observability seam for eval/diagnostic joins: the harness records the
+        // model-visible output per call; this event carries the execution-level
+        // facts (arm counts, index state) keyed by the same traceId.
+        agentica.observability.TraceLogger.info(ctx.traceId, "search_executed", Map(
+            "query"      -> input.query,
+            "scope"      -> input.scope,
+            "mode"       -> input.mode,
+            "cursor"     -> input.cursor.toString,
+            "displayed"  -> output.hits.size.toString,
+            "total"      -> output.total.toString,
+            "capped"     -> output.totalCapped.toString,
+            "indexNote"  -> output.indexNote.getOrElse(""),
+            "error"      -> output.error.map(_.toErrorCode.value).getOrElse("")
+        ))
+        output
     }
 
     /**
@@ -335,25 +387,49 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
                 val exactHits =
                     if (input.mode == "ranked") Nil
                     else exactArm(input, rootAbs, startPath, None)
-                val rankedHits = rankedArm(input, ctx, scope, None, pathConstraint)
+                // Source lines for re-anchoring ranked chunks, cached per file:
+                // the exact arm already pays the same read cost for text files.
+                val lineCache = scala.collection.mutable.Map.empty[String, Option[IndexedSeq[String]]]
+                def workspaceLines(srcPath: String): Option[IndexedSeq[String]] =
+                    lineCache.getOrElseUpdate(srcPath,
+                        try
+                        {
+                            val p = rootAbs.resolve(srcPath)
+                            if (Files.isRegularFile(p)) Some(Files.readAllLines(p).asScala.toIndexedSeq)
+                            else None
+                        }
+                        catch { case _: Exception => None })
+                // The include glob is pushed into the ranked query as a
+                // loose-but-safe file-name constraint, so excluded rows cannot
+                // consume the FTS hit budget ahead of in-filter rows. Exact
+                // glob semantics are still enforced by passesFilters below.
+                val nameLike   = input.include.flatMap(includeNameLike)
+                val rankedHits = anchorRankedHits(input,
+                    rankedArm(input, ctx, scope, None, pathConstraint, nameLike), workspaceLines)
 
-                // Apply depth and filename filters to the fused set so both arms
-                // honour them identically.
-                val (fused, capped) = fuse(exactHits, rankedHits)
-                val filtered        = fused.filter { case (h, _) =>
-                    passesFilters(h, rootAbs, scopeAbs, input)
-                }
-                buildOutput(input, (filtered, capped), indexNote)
+                // Depth and filename filters are applied to each arm *before*
+                // fusion, so out-of-filter hits cannot consume the fused hit
+                // ceiling ahead of in-filter hits. Filtering depends only on
+                // the source path, which fusion preserves, so pre-fusion
+                // filtering is equivalent to post-fusion filtering except for
+                // what the cap sees.
+                val exactFiltered  = exactHits.filter(h => passesFilters(h, rootAbs, scopeAbs, input))
+                val rankedFiltered = rankedHits.filter(h => passesFilters(h, rootAbs, scopeAbs, input))
+                buildOutput(input, fuse(exactFiltered, rankedFiltered), indexNote)
+                    .copy(mode = effectiveMode(input, ctx))
         }
     }
 
     /**
      *  Redirects a raw document path to its converted Markdown sibling when the
-     *  sibling exists and is at least as new as the document — the same
-     *  freshness rule the indexer applies for superseding, so a stale `.md`
-     *  left behind by an older conversion does not shadow the document.
+     *  sibling exists, is at least as new as the document, and is itself
+     *  searchable — the same rule the indexer applies for superseding. A stale
+     *  `.md` left behind by an older conversion must not shadow the document,
+     *  and an oversized `.md` must not either: it is never indexed and the
+     *  exact arm skips it, so redirecting would hide the document's own
+     *  indexed text layer.
      *  @param path  Resolved start path.
-     *  @return      The `.md` sibling when present and fresh, otherwise the original path.
+     *  @return      The `.md` sibling when present, fresh, and searchable; otherwise the original path.
      */
     private def redirectedMarkdown(path: Path): Path =
     {
@@ -364,9 +440,16 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
         val name = path.getFileName.toString
         val md   = name.substring(0, name.lastIndexOf('.')) + ".md"
         val mdPath = path.getParent.resolve(md)
-        val fresh = Files.exists(mdPath) &&
-            Files.getLastModifiedTime(mdPath).toMillis >= Files.getLastModifiedTime(path).toMillis
-        if (fresh) mdPath else path
+        val usable = try
+            Files.isRegularFile(mdPath) &&
+                !Files.isSymbolicLink(mdPath) &&
+                Files.size(mdPath) <= agentica.search.TextExtractor.MaxFileBytes &&
+                Files.getLastModifiedTime(mdPath).toMillis >= Files.getLastModifiedTime(path).toMillis
+        catch
+        {
+            case _: Throwable => false
+        }
+        if (usable) mdPath else path
     }
 
     // ── Stored scope ─────────────────────────────────────────────────────────
@@ -400,8 +483,10 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
             }
 
         val pattern    = buildPattern(input)
+        val phraseRes  = phrasePatternsOf(input)
         val exactHits  = if (input.mode == "ranked") Nil
-                         else entries.flatMap { case (key, e) => exactHitsInText(key, e.content, pattern) }
+                         else entries.flatMap { case (key, e) => exactHitsInText(key, e.content, pattern, phraseRes) }
+                              .sortBy(h => !h.phraseHit)
         val rankedHits = if (input.mode == "exact") Nil
                          else
                              try storedRanked(input, ctx)
@@ -413,6 +498,7 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
                                      Nil
                              }
         buildOutput(input, fuse(exactHits, rankedHits), None)
+            .copy(mode = effectiveMode(input, ctx))
     }
 
     /**
@@ -425,8 +511,6 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
     private def storedRanked(input: FilesSearchInput, ctx: ExecutionContext): List[RawHit] =
     {
         if (!ctx.searchIndex.isAvailable) return Nil
-        val expr = ftsExpr(input)
-        if (expr.isEmpty) return Nil
 
         val scopes = input.ref match
         {
@@ -439,7 +523,8 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
         // A drill-down constraint goes into the query itself so chunks from
         // other entries cannot crowd out the drilled entry under the hit ceiling.
         val drillKey = input.ref.map(_.stripPrefix("$scratch/"))
-        scopes.flatMap(s => ctx.searchIndex.search(s, expr, MaxFusedHits, drillKey))
+        val chunkHits = runFTSPasses(input, ctx.traceId, expr =>
+            scopes.flatMap(s => ctx.searchIndex.search(s, expr, MaxFusedHits, drillKey)))
             .filter(h => input.ref.forall(r => r == s"$$scratch/${h.sourcePath}"))
             .distinctBy(h => (h.sourcePath, h.chunkIndex))
             .map(h => RawHit(
@@ -450,6 +535,9 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
                 exact      = false,
                 ranked     = true
             ))
+        // Re-anchor chunks against the scratchpad text (keys carry the $scratch/ prefix here).
+        anchorRankedHits(input, chunkHits, srcPath =>
+            ctx.scratchpad.get(srcPath.stripPrefix("$scratch/")).map(_.content.split("\n", -1).toIndexedSeq))
     }
 
     // ── Arms ─────────────────────────────────────────────────────────────────
@@ -467,11 +555,17 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
     private def exactArm(input: FilesSearchInput, rootAbs: Path, startPath: Path,
                          displayPrefix: Option[String]): List[RawHit] =
     {
-        val pattern = buildPattern(input)
-        val out     = ListBuffer.empty[RawHit]
+        val pattern  = buildPattern(input)
+        val phraseRes = phrasePatternsOf(input)
+        val out      = ListBuffer.empty[RawHit]
         var files   = 0
         var bytes   = 0L
         val maxDepth = if (input.recursive) Int.MaxValue else 1
+        // The include glob is applied while scanning, not after fusion: hits
+        // from excluded files must never consume the scan budget or the fused
+        // hit ceiling ahead of hits from matching files.
+        val includeMatcher = input.include.map(g =>
+            java.nio.file.FileSystems.getDefault.getPathMatcher(s"glob:$g"))
         val stream   = Files.walk(startPath, maxDepth)
         try
         {
@@ -479,7 +573,8 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
             while (it.hasNext && files < MaxScanFiles && bytes < MaxScanBytes && out.size < MaxFusedHits)
             {
                 val file = it.next()
-                if (isScannable(file))
+                if (isScannable(rootAbs, file) &&
+                    includeMatcher.forall(_.matches(file.getFileName)))
                 {
                     val size = try Files.size(file) catch { case _: Throwable => 0L }
                     files += 1
@@ -489,7 +584,7 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
                     val lines =
                         try Files.readAllLines(file).asScala.toIndexedSeq
                         catch { case _: Exception => IndexedSeq.empty }
-                    out ++= hitsInLines(display, lines, pattern)
+                    out ++= hitsInLines(display, lines, pattern, phraseRes)
                 }
             }
         }
@@ -497,30 +592,153 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
         {
             stream.close()
         }
-        out.toList
+        // Phrase hits lead the arm: a contiguous `Exhibit 4` match must outrank
+        // the scattered loose-term matches that share the query. The sort is
+        // stable, so file order is preserved within each group.
+        out.toList.sortBy(h => !h.phraseHit)
     }
 
     /**
      *  Exact hits within one stored entry's text.
-     *  @param key      Scratch key of the entry.
-     *  @param text     Entry content.
-     *  @param pattern  Compiled match pattern.
-     *  @return         Raw exact hits with `$scratch/` display paths.
+     *  @param key           Scratch key of the entry.
+     *  @param text          Entry content.
+     *  @param pattern       Compiled match pattern.
+     *  @param phrasePatterns Contiguous-phrase patterns used to annotate phrase hits.
+     *  @return              Raw exact hits with `$scratch/` display paths.
      */
-    private def exactHitsInText(key: String, text: String, pattern: Regex): List[RawHit] =
+    private def exactHitsInText(key: String, text: String, pattern: Regex,
+                                phrasePatterns: List[Regex]): List[RawHit] =
     {
         val lines = text.split("\n", -1).toIndexedSeq
-        hitsInLines(s"$$scratch/$key", lines, pattern)
+        hitsInLines(s"$$scratch/$key", lines, pattern, phrasePatterns)
+    }
+
+    /**
+     *  Expands one matching line index to its display range: ±2 lines of
+     *  context, extended to cover the enclosing table when the match sits in
+     *  one (capped by [[MaxTableExpansionLines]]).
+     *  @param lines  Source lines.
+     *  @param idx    Zero-based index of the matching line.
+     *  @return       Zero-based inclusive `(start, end)` line range.
+     */
+    private def expandAround(lines: IndexedSeq[String], idx: Int): (Int, Int) =
+    {
+        var start = math.max(0, idx - 2)
+        var end   = math.min(lines.length - 1, idx + 2)
+        if ((start to end).exists(i => lines(i).trim.startsWith("|")))
+        {
+            var extra = 0
+            while (start > 0 && extra < MaxTableExpansionLines && lines(start - 1).trim.startsWith("|"))
+            {
+                start -= 1
+                extra += 1
+            }
+            while (end < lines.length - 1 && extra < MaxTableExpansionLines && lines(end + 1).trim.startsWith("|"))
+            {
+                end += 1
+                extra += 1
+            }
+        }
+        start -> end
+    }
+
+    /**
+     *  Converts ranked chunk hits into tight evidence-anchored hits.
+     *
+     *  FTS chunks span up to 60 lines and overlap by design, so a raw chunk hit
+     *  is a coarse location and its 12-token FTS snippet need not show the best
+     *  evidence. Re-anchoring scans the chunk's lines in the source text for the
+     *  contiguous phrase first, then the line with the most distinct query
+     *  tokens, and rebuilds the hit as a narrow ±2-line (table-expanded) range
+     *  with a snippet taken from the anchor — the same shape the exact arm
+     *  produces, so fusion merges only genuinely shared evidence.
+     *
+     *  @param input    Validated input (provides the query plan).
+     *  @param hits     Ranked chunk hits in arm order.
+     *  @param linesOf  Source lines for a hit's `sourcePath`, when available.
+     *  @return         Anchored hits in the original order; unresolvable sources
+     *                  keep their original chunk span.
+     */
+    private def anchorRankedHits(input: FilesSearchInput, hits: List[RawHit],
+                                 linesOf: String => Option[IndexedSeq[String]]): List[RawHit] =
+    {
+        if (hits.isEmpty) return hits
+        val plan        = buildQueryPlan(input.query)
+        val phraseRes   = plan.phrasePatterns
+        val tokenLows   = plan.ftsTokens.map(_.toLowerCase).filter(_.length > 1).distinct
+
+        hits.map { h =>
+            linesOf(h.sourcePath) match
+            {
+                case Some(lines) if lines.nonEmpty =>
+                    val from = math.max(0, h.startLine - 1)
+                    val to   = math.min(lines.length - 1, h.endLine - 1)
+                    if (from > to) h
+                    else
+                    {
+                        val indices = from to to
+                        // A line-initial phrase is a caption or heading — the
+                        // definitional evidence — while a mid-sentence phrase is
+                        // usually a passing mention (`as depicted in Exhibit 4`).
+                        // Caption anchors also sit directly above their tables, so
+                        // table expansion exposes the rows a mention-only anchor
+                        // would miss. Each phrase pattern is tried in query order.
+                        def anchorOf(pp: Regex): Option[Int] =
+                        {
+                            val matches = indices.filter(i => pp.findFirstIn(lines(i)).isDefined)
+                            matches.find { i =>
+                                pp.findFirstMatchIn(lines(i)).exists { m =>
+                                    val prefix = lines(i).take(m.start)
+                                    prefix.forall(c => c.isWhitespace || "#>*-`".contains(c))
+                                }
+                            }.orElse(matches.headOption)
+                        }
+                        val anchor  =
+                            phraseRes.view.map(anchorOf).find(_.isDefined).flatten.orElse {
+                                    if (tokenLows.isEmpty) None
+                                    else
+                                    {
+                                        val scored = indices.map { i =>
+                                            val low = lines(i).toLowerCase
+                                            i -> tokenLows.count(t => low.contains(t))
+                                        }
+                                        val best = scored.maxBy(_._2)
+                                        if (best._2 > 0) Some(best._1) else None
+                                    }
+                                }
+                        anchor match
+                        {
+                            case Some(idx) =>
+                                val (s, e) = expandAround(lines, idx)
+                                val isPhrase = phraseRes.exists(pp => pp.findFirstIn(lines(idx)).isDefined)
+                                RawHit(
+                                    sourcePath = h.sourcePath,
+                                    startLine  = s + 1,
+                                    endLine    = e + 1,
+                                    snippet    = lines.slice(s, math.min(e + 1, s + SnippetMaxLines)).mkString("\n"),
+                                    exact      = h.exact,
+                                    ranked     = h.ranked,
+                                    phraseHit  = isPhrase
+                                )
+                            case None => h
+                        }
+                    }
+                case _ => h
+            }
+        }
     }
 
     /**
      *  Finds matches in a line buffer and returns merged, context-expanded ranges.
-     *  @param display  Display path for the source.
-     *  @param lines    Source lines.
-     *  @param pattern  Compiled match pattern.
-     *  @return         One hit per merged range.
+     *  @param display       Display path for the source.
+     *  @param lines         Source lines.
+     *  @param pattern       Compiled match pattern.
+     *  @param phrasePatterns Contiguous-phrase patterns; hits whose range contains
+     *                        a phrase match are flagged `phraseHit`.
+     *  @return              One hit per merged range.
      */
-    private def hitsInLines(display: String, lines: IndexedSeq[String], pattern: Regex): List[RawHit] =
+    private def hitsInLines(display: String, lines: IndexedSeq[String], pattern: Regex,
+                            phrasePatterns: List[Regex] = Nil): List[RawHit] =
     {
         if (lines.isEmpty) return Nil
         val matchIdx = lines.indices.filter(i => pattern.findFirstIn(lines(i)).isDefined)
@@ -529,41 +747,31 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
         val ranges = ListBuffer.empty[(Int, Int)]
         for (idx <- matchIdx)
         {
-            var start = math.max(0, idx - 2)
-            var end   = math.min(lines.length - 1, idx + 2)
-            if ((start to end).exists(i => lines(i).trim.startsWith("|")))
-            {
-                var extra = 0
-                while (start > 0 && extra < MaxTableExpansionLines && lines(start - 1).trim.startsWith("|"))
-                {
-                    start -= 1
-                    extra += 1
-                }
-                while (end < lines.length - 1 && extra < MaxTableExpansionLines && lines(end + 1).trim.startsWith("|"))
-                {
-                    end += 1
-                    extra += 1
-                }
-            }
-            ranges += start -> end
+            ranges += expandAround(lines, idx)
         }
 
         val merged = ListBuffer.empty[(Int, Int)]
         ranges.sorted.foreach { case (s, e) =>
-            if (merged.nonEmpty && s <= merged.last._2 + 1)
+            // Merge overlapping ranges only while the combined span stays a
+            // credible read target; beyond the cap the matches are distinct
+            // evidence and must remain separately navigable hits.
+            if (merged.nonEmpty && s <= merged.last._2 + 1 && math.max(merged.last._2, e) - merged.last._1 < MaxMergedSpanLines)
                 merged.update(merged.length - 1, (merged.last._1, math.max(merged.last._2, e)))
             else merged += ((s, e))
         }
 
         merged.toList.map { case (s, e) =>
             val snippet = lines.slice(s, math.min(e + 1, s + SnippetMaxLines)).mkString("\n")
+            val phrase  = phrasePatterns.exists(pp =>
+                (s to e).exists(i => pp.findFirstIn(lines(i)).isDefined))
             RawHit(
                 sourcePath = display,
                 startLine  = s + 1,
                 endLine    = e + 1,
                 snippet    = snippet,
                 exact      = true,
-                ranked     = false
+                ranked     = false,
+                phraseHit  = phrase
             )
         }
     }
@@ -580,24 +788,17 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
      *  @param scope         Index scope to search.
      *  @param prefix        Optional display prefix for hits.
      *  @param pathConstraint Optional workspace-relative path constraint pushed into the query.
+     *  @param nameLike      Optional file-name `LIKE` constraint pushed into the query.
      *  @return              Raw ranked hits.
      */
     private def rankedArm(input: FilesSearchInput, ctx: ExecutionContext, scope: IndexScope,
-                          prefix: Option[String], pathConstraint: Option[String] = None): List[RawHit] =
+                          prefix: Option[String], pathConstraint: Option[String] = None,
+                          nameLike: Option[String] = None): List[RawHit] =
     {
         if (!ctx.searchIndex.isAvailable || input.mode == "exact") return Nil
-        val andExpr = ftsExpr(input)
-        if (andExpr.isEmpty) return Nil
-        val orExpr  = ftsExpr(input, "OR")
 
         val hits =
-            try
-            {
-                val andHits = ctx.searchIndex.search(scope, andExpr, MaxFusedHits, pathConstraint)
-                if (andHits.size >= input.limit || andExpr == orExpr) andHits
-                else (andHits ++ ctx.searchIndex.search(scope, orExpr, MaxFusedHits, pathConstraint))
-                    .distinctBy(h => (h.sourcePath, h.chunkIndex))
-            }
+            try runFTSPasses(input, ctx.traceId, expr => ctx.searchIndex.search(scope, expr, MaxFusedHits, pathConstraint, nameLike))
             catch
             {
                 case ex: Exception =>
@@ -628,7 +829,8 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
      *  @param ranked     Whether the ranked arm produced it.
      */
     private case class RawHit(sourcePath: String, startLine: Int, endLine: Int,
-                              snippet: String, exact: Boolean, ranked: Boolean)
+                              snippet: String, exact: Boolean, ranked: Boolean,
+                              phraseHit: Boolean = false)
 
     /**
      *  Fuses the two arms with reciprocal rank fusion and merges overlapping
@@ -643,27 +845,39 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
         val rankedRank = rankedHits.zipWithIndex.map { case (h, i) => h -> i }.toMap
 
         /**
-         *  Reciprocal-rank contribution of one raw hit across both arms.
-         *  @param h  Hit to score.
-         *  @return   Sum of the hit's RRF weights; 0 when it came from neither arm.
+         *  Best reciprocal-rank contribution of one arm's constituents.
+         *  Summing every constituent inflated merged blobs by hit count rather
+         *  than evidence quality; the best constituent per arm is the RRF-correct
+         *  measure, and corroboration across arms still scores higher because
+         *  the two arm maxima add.
+         *
+         *  @param group  Constituent raw hits of one merged group.
+         *  @param arm    `true` for the exact arm, `false` for ranked.
+         *  @return       Strongest single contribution of that arm, or 0.
          */
-        def contribution(h: RawHit): Double =
+        def bestContribution(group: ListBuffer[RawHit], arm: Boolean): Double =
         {
-            val e = exactRank.get(h).map(i => 1.0 / (RrfK + i + 1)).getOrElse(0.0)
-            val r = rankedRank.get(h).map(i => 1.0 / (RrfK + i + 1)).getOrElse(0.0)
-            e + r
+            val constituents = if (arm) group.filter(_.exact) else group.filter(_.ranked)
+            constituents.flatMap(h =>
+                (if (arm) exactRank.get(h) else rankedRank.get(h)).map(i => 1.0 / (RrfK + i + 1))
+            ).fold(0.0)(math.max)
         }
 
         val fused = ListBuffer.empty[(RawHit, Double)]
         for ((source, hits) <- (exactHits ++ rankedHits).groupBy(_.sourcePath))
         {
             val groups = ListBuffer.empty[ListBuffer[RawHit]]
-            for (h <- hits.sortBy(_.startLine))
+            for (h <- hits.sortBy(h => (h.startLine, h.endLine)))
             {
                 groups.lastOption match
                 {
-                    case Some(g) if h.startLine <= g.map(_.endLine).max + 2 => g += h
-                    case _                                                  => groups += ListBuffer(h)
+                    // Merge only while the combined span stays a credible read
+                    // target. Ranked hits are re-anchored to tight evidence ranges
+                    // before fusion, so overlapping here means genuinely shared
+                    // evidence — not adjacent chunks chaining through a document.
+                    case Some(g) if h.startLine <= g.map(_.endLine).max + 2 &&
+                        math.max(g.map(_.endLine).max, h.endLine) - g.map(_.startLine).min < MaxMergedSpanLines => g += h
+                    case _ => groups += ListBuffer(h)
                 }
             }
             for (g <- groups)
@@ -675,12 +889,15 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
                     endLine    = g.map(_.endLine).max,
                     snippet    = snippet,
                     exact      = g.exists(_.exact),
-                    ranked     = g.exists(_.ranked)
+                    ranked     = g.exists(_.ranked),
+                    phraseHit  = g.exists(_.phraseHit)
                 )
-                fused += merged -> g.map(contribution).sum
+                fused += merged -> (bestContribution(g, arm = true) + bestContribution(g, arm = false))
             }
         }
-        val ordered = fused.sortBy { case (_, score) => -score }.toList
+        // Deterministic ordering: score first, then source and position so equal
+        // scores render identically across runs and output hashes stay comparable.
+        val ordered = fused.sortBy { case (h, score) => (-score, h.sourcePath, h.startLine, h.endLine) }.toList
         (ordered.take(MaxFusedHits), ordered.size > MaxFusedHits)
     }
 
@@ -698,24 +915,38 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
         val total          = hits.size
         val page   = hits.drop(input.cursor)
 
-        // Select hits until the body budget is exhausted; always take at least one.
+        // Select hits contiguously until the body budget is exhausted; always
+        // take at least one. Selection stops at the first hit that does not
+        // fit the remaining budget rather than skipping ahead to a smaller
+        // one: every hit is already bounded well below the full page budget,
+        // so a hit that fails to fit here always fits as the first hit of a
+        // fresh page. Skipping ahead would either duplicate the smaller hit
+        // on the next page (cursor counted by hits shown) or drop the skipped
+        // hit forever (cursor counted by positions examined). With contiguous
+        // consumption neither happens, and the continuation cursor is exactly
+        // the last consumed result index + 1.
         val budget   = Presentation.BODY_BUDGET_CHARS - 200
         val selected = ListBuffer.empty[(RawHit, Double)]
         var used     = 0
-        for ((h, score) <- page if selected.size < input.limit)
+        var scanning = true
+        val it       = page.iterator
+        while (it.hasNext && selected.size < input.limit && scanning)
         {
-            val rendered = renderHit(input.cursor + selected.size + 1, hitView(h, score)).length
+            val (h, score) = it.next()
+            val rendered = renderHit(input.cursor + selected.size + 1, hitView(input, h, score)).length
             if (selected.isEmpty || used + rendered <= budget)
             {
                 selected += h -> score
                 used += rendered
             }
+            else scanning = false
         }
 
-        val views = selected.map { case (h, score) => hitView(h, score) }.toList
+        val views = selected.map { case (h, score) => hitView(input, h, score) }.toList
 
-        val more = if (input.cursor + views.size < total)
-            Some(nextCommand(input, input.cursor + views.size))
+        val consumedCount = views.size
+        val more = if (input.cursor + consumedCount < total)
+            Some(nextCommand(input, input.cursor + consumedCount))
         else None
 
         FilesSearchOutput(views, total, capped, input.cursor, input.scope, input.mode, indexNote, more)
@@ -736,17 +967,58 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
 
     /**
      *  Converts a raw hit to a display view.
+     *  @param input Validated input; supplies the evidence used to center long lines.
      *  @param h     Raw hit.
      *  @param score Fused score.
      *  @return      Display view.
      */
-    private def hitView(h: RawHit, score: Double): SearchHitView =
+    private def hitView(input: FilesSearchInput, h: RawHit, score: Double): SearchHitView =
     {
         val origin =
             if (h.exact && h.ranked) "exact+ranked"
             else if (h.exact) "exact"
             else "ranked"
-        SearchHitView(h.sourcePath, h.startLine, h.endLine, score, h.snippet, origin)
+        SearchHitView(h.sourcePath, h.startLine, h.endLine, score, boundSnippetLines(input, h.snippet), origin)
+    }
+
+    /**
+     *  Bounds every line of a hit snippet while preserving the query evidence.
+     *
+     *  Wide minified/JSONL lines otherwise make a single selected hit exceed the
+     *  page budget; because selection always admits the first hit, the whole page
+     *  then overflowed to the scratchpad and the model saw no evidence at all.
+     *  For long lines the window is centered on the first regex/literal/token
+     *  match when one can be located, falling back to the line middle.
+     *
+     *  @param input    Validated search input.
+     *  @param snippet  Raw snippet assembled from source lines.
+     *  @return         Snippet with each line bounded to [[MaxHitLineChars]].
+     */
+    private def boundSnippetLines(input: FilesSearchInput, snippet: String): String =
+    {
+        val plan     = buildQueryPlan(input.query)
+        val matchRe  = scala.util.Try(buildPattern(input)).toOption
+        val literals = (plan.quotedRaw ++ plan.bareTerms).map(_.toLowerCase).filter(_.length > 1)
+        val tokens   = plan.ftsTokens.map(_.toLowerCase).filter(_.length > 1)
+
+        snippet.split("\n", -1).map { line =>
+            if (line.length <= MaxHitLineChars) line
+            else
+            {
+                val lower = line.toLowerCase
+                val literalIdx = literals.flatMap(t => Option.when(lower.contains(t))(lower.indexOf(t))).sorted.headOption
+                val tokenIdx   = tokens.flatMap(t => Option.when(lower.contains(t))(lower.indexOf(t))).sorted.headOption
+                val matchIdx   = matchRe.flatMap(_.findFirstMatchIn(line).map(_.start))
+                val anchor     = matchIdx.orElse(literalIdx).orElse(tokenIdx).getOrElse(line.length / 2)
+                val half       = MaxHitLineChars / 2
+                val start      = math.max(0, anchor - half)
+                val end        = math.min(line.length, start + MaxHitLineChars)
+                val adjusted   = math.max(0, end - MaxHitLineChars)
+                val prefix     = if (adjusted > 0) "…" else ""
+                val suffix     = if (end < line.length) "…" else ""
+                prefix + line.substring(adjusted, end) + suffix
+            }
+        }.mkString("\n")
     }
 
     /**
@@ -789,7 +1061,13 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
      */
     private def buildBody(output: FilesSearchOutput): String =
     {
-        if (output.hits.isEmpty) return "No matches."
+        if (output.hits.isEmpty)
+        {
+            if (output.scope == "stored")
+                return "No matches.\n\nhint: if the scratchpad is empty or the ref was evicted, " +
+                    "read or search workspace files first to populate stored content."
+            return "No matches."
+        }
         val blocks = output.hits.zipWithIndex.map { case (v, i) => renderHit(output.cursor + i + 1, v) }
         val body   = blocks.mkString("\n")
         output.moreCommand match
@@ -802,7 +1080,7 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
                     if (output.mode == "exact")
                         s"$count more matches — for more entries, use: $cmd"
                     else
-                        s"$count more lower-relevance matches — page further only if the hits above are insufficient: $cmd"
+                        s"$count more lower-relevance matches — page further only if the hits below are insufficient: $cmd"
                 s"$header\n\n$body"
         }
     }
@@ -810,21 +1088,144 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
     // ── Query preparation ────────────────────────────────────────────────────
 
     /**
+     *  Structured interpretation of one query string.
+     *
+     *  @param phrase         Contiguous token sequence of the whole query, present
+     *                        when the query is multiword after punctuation splitting
+     *                        and the user did not list comma-separated alternatives.
+     *                        Repeated words are preserved: `very very good` must not
+     *                        collapse to `very good`.
+     *  @param quotedRaw      Raw quoted contents in query order; quoting means the
+     *                        complete contiguous phrase is required.
+     *  @param quotedTokens   Token list per quoted phrase (parallel to `quotedRaw`);
+     *                        empty when the quoted text has no alphanumeric tokens.
+     *  @param bareTerms      Non-quoted literals (comma/whitespace/pipe separated).
+     *  @param ftsTokens      All alphanumeric tokens in query order, deduplicated —
+     *                        used for evidence scoring and the bare-query passes.
+     *  @param phrasePatterns Token-boundary regexes with whitespace/hyphen-flexible
+     *                        separators: the whole-query phrase plus every
+     *                        token-bearing quoted phrase.
+     *  @param orMode         True when commas mark explicit alternatives; the arms
+     *                        then OR the units instead of phrase/AND passes.
+     */
+    private case class QueryPlan(
+        phrase:         Option[String],
+        quotedRaw:      List[String],
+        quotedTokens:   List[List[String]],
+        bareTerms:      List[String],
+        ftsTokens:      List[String],
+        phrasePatterns: List[Regex],
+        orMode:         Boolean
+    )
+
+    /**
+     *  Builds the query plan for one input.
+     *
+     *  Semantics: an unquoted multiword query is phrase-preferred — contiguous
+     *  matches outrank loose ones but loose term matches remain for recall.
+     *  A quoted phrase is *required*: it must match contiguously, and the search
+     *  never falls back to its individual words. Commas mark alternatives, which
+     *  may mix quoted phrases and bare terms (`"revenue growth", margins`).
+     *  Punctuation splits into token boundaries (`sector-exposure` finds
+     *  `sector exposure`; `14.10%` becomes the adjacent bigram `14 10` in FTS).
+     *
+     *  @param query  Raw query text.
+     *  @return       The plan for both arms.
+     */
+    private def buildQueryPlan(query: String): QueryPlan =
+    {
+        val phraseR  = "\"([^\"]+)\"".r
+        val quoted   = phraseR.findAllMatchIn(query).map(_.group(1).trim).filter(_.nonEmpty).toList
+        val rest     = phraseR.replaceAllIn(query, " ")
+        val hasComma = rest.contains(',')
+        val rawTerms = rest.split("[,\\s|]+").map(_.trim).filter(_.nonEmpty).distinct.toList
+
+        val quotedTokens = quoted.map(ftsTokensOf)
+        val ftsTokens    = ftsTokensOf((quoted ++ rawTerms).mkString(" ")).distinct
+
+        // The preferred whole-query phrase keeps the ordered tokens of the
+        // original text WITH duplicates: `very very good` is a different phrase
+        // from `very good`. `rest` is only well-defined without quotes, but the
+        // guard already excludes quoted and comma queries.
+        val wholeTokens =
+            if (quoted.isEmpty && !hasComma) ftsTokensOf(rest) else Nil
+        val wholePhrase =
+            if (wholeTokens.size >= 2) Some(wholeTokens.mkString(" ")) else None
+
+        val patterns = wholePhrase.map(_ => boundaryPhrasePattern(wholeTokens)).toList ++
+            quotedTokens.filter(_.nonEmpty).map(boundaryPhrasePattern)
+
+        QueryPlan(
+            phrase         = wholePhrase,
+            quotedRaw      = quoted,
+            quotedTokens   = quotedTokens,
+            bareTerms      = rawTerms,
+            ftsTokens      = ftsTokens,
+            phrasePatterns = patterns,
+            orMode         = hasComma
+        )
+    }
+
+    /**
+     *  Splits text into alphanumeric FTS tokens.
+     *  @param text  Raw text.
+     *  @return      Tokens containing at least one letter or digit, in order.
+     */
+    private def ftsTokensOf(text: String): List[String] =
+        text.split("[^\\p{L}\\p{N}_]+").map(_.trim)
+            .filter(t => t.nonEmpty && t.exists(c => c.isLetterOrDigit)).toList
+
+    /**
+     *  Compiles a token-boundary regex for one contiguous token sequence with
+     *  whitespace/hyphen-flexible separators. The lookarounds stop `Exhibit 4`
+     *  from matching `Exhibit 40` or a phrase inside a longer alphanumeric run;
+     *  FTS needs no such guard because its phrases match whole tokens.
+     *  @param tokens  Ordered phrase tokens.
+     *  @return        Case-insensitive phrase regex.
+     */
+    private def boundaryPhrasePattern(tokens: List[String]): Regex =
+        s"(?i)(?<![\\p{L}\\p{N}_])${tokens.map(Regex.quote).mkString("[\\s\\-]+")}(?![\\p{L}\\p{N}_])".r
+
+    /**
      *  Compiles the exact-arm pattern from the query.
+     *  Token-bearing quoted phrases contribute their boundary phrase patterns:
+     *  a required phrase never degrades to its individual words. Bare terms are
+     *  loose recall — whole-token beneath a preferred whole-query phrase, and
+     *  grep-like substrings otherwise so numbers and IDs still match literally.
+     *  Quoted text without alphanumeric tokens (e.g. punctuation) falls back to
+     *  a literal substring, which FTS cannot express but grep can.
      *  @param input  Validated input.
-     *  @return       Case-insensitive regex matching any quoted phrase or term.
+     *  @return       Case-insensitive regex matching any phrase or term unit.
      */
     private def buildPattern(input: FilesSearchInput): Regex =
     {
         if (input.useRegex) return s"(?i)${input.query}".r
-        val (phrases, terms) = queryParts(input.query)
-        val literals         = (phrases ++ terms).distinct
-        if (literals.isEmpty) "(?!)".r
-        else s"(?i)${literals.map(Regex.quote).mkString("(", "|", ")")}".r
+        val plan = buildQueryPlan(input.query)
+
+        val tokenlessQuoted = plan.quotedRaw.zip(plan.quotedTokens).collect {
+            case (raw, tokens) if tokens.isEmpty => Regex.quote(raw)
+        }
+        val barePieces =
+            if (plan.phrase.isDefined)
+                plan.bareTerms.map(l =>
+                    s"(?<![\\p{L}\\p{N}_])${Regex.quote(l)}(?![\\p{L}\\p{N}_])")
+            else plan.bareTerms.map(Regex.quote)
+        val pieces = plan.phrasePatterns.map(_.pattern.pattern) ++ barePieces ++ tokenlessQuoted
+        if (pieces.isEmpty) "(?!)".r
+        else s"(?i)${pieces.mkString("(", "|", ")")}".r
     }
 
     /**
-     *  Builds the FTS5 match expression for the ranked arm.
+     *  Compiles the contiguous-phrase regexes used to prioritise exact hits:
+     *  the preferred whole-query phrase plus every required quoted phrase.
+     *  @param input  Validated input.
+     *  @return       Phrase patterns, empty when the query has no phrase units.
+     */
+    private def phrasePatternsOf(input: FilesSearchInput): List[Regex] =
+        if (input.useRegex) Nil else buildQueryPlan(input.query).phrasePatterns
+
+    /**
+     *  Builds one FTS5 boolean expression over the query tokens.
      *
      *  Every term is emitted as a quoted phrase — `"term"` or `"term"*` for
      *  prefix matching — so user input can never produce FTS5 operators:
@@ -832,22 +1233,13 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
      *  than syntax. Terms are pre-stripped to letters, digits, and underscore,
      *  so no embedded-quote escape is possible.
      *
-     *  @param input  Validated input.
-     *  @param op     `AND` for the precise pass, `OR` for the relaxed fallback.
-     *  @return       Sanitised match expression; empty when nothing usable remains.
+     *  @param tokens  Alphanumeric tokens in query order.
+     *  @param op      `AND` for the precise pass, `OR` for the relaxed fallback.
+     *  @return        Sanitised match expression; empty when nothing usable remains.
      */
-    private def ftsExpr(input: FilesSearchInput, op: String = "AND"): String =
+    private def ftsBoolExpr(tokens: List[String], op: String): String =
     {
-        val (phrases, terms) = queryParts(input.query)
-        val parts =
-            phrases.map(p => "\"" + p.replace("\"", "") + "\"") ++
-            terms.map { t =>
-                val cleaned = t.replaceAll("[^\\p{L}\\p{N}_]", "")
-                if (cleaned.isEmpty) ""
-                else if (cleaned.length >= 4) s""""$cleaned"*"""
-                else s""""$cleaned""""
-            }
-        parts.filter(_.nonEmpty).distinct match
+        tokens.map(ftsTermExpr).filter(_.nonEmpty).distinct match
         {
             case Nil     => ""
             case List(p) => p
@@ -856,27 +1248,175 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
     }
 
     /**
-     *  Splits a query into quoted phrases and loose terms.
-     *  @param query  Raw query text.
-     *  @return       `(phrases, terms)`.
+     *  Emits one loose term as a quoted FTS5 token — `"term"`, or `"term"*`
+     *  for prefix matching on terms of four characters or more. The token is
+     *  pre-stripped to letters, digits, and underscore so no embedded-quote
+     *  escape is possible. Quoted user phrases do not use this helper: they
+     *  must match exactly, so prefix widening would undo the quoting contract.
+     *  @param token  Raw token.
+     *  @return       Sanitised FTS5 term expression; empty when nothing usable remains.
      */
-    private def queryParts(query: String): (List[String], List[String]) =
+    private def ftsTermExpr(token: String): String =
     {
-        val phraseR = "\"([^\"]+)\"".r
-        val phrases = phraseR.findAllMatchIn(query).map(_.group(1).trim).filter(_.nonEmpty).toList
-        val rest    = phraseR.replaceAllIn(query, " ")
-        val terms   = rest.split("[,\\s|]+").map(_.trim).filter(_.nonEmpty).distinct.toList
-        (phrases, terms)
+        val cleaned = token.replaceAll("[^\\p{L}\\p{N}_]", "")
+        if (cleaned.isEmpty) ""
+        else if (cleaned.length >= 4) s""""$cleaned"*"""
+        else s""""$cleaned""""
     }
 
     /**
-     *  Applies the depth and filename filters to one fused hit.
+     *  The ordered FTS5 passes for one query: contiguous phrase first (highest
+     *  precision), then the AND pass, with the OR fallback only when both are
+     *  empty. Comma-separated queries skip straight to OR — the user listed
+     *  explicit alternatives. Single-token queries collapse to one pass.
+     *  @param input  Validated input.
+     *  @return       `(precise, fallback)` — labeled precise passes in priority order
+     *                (`phrase`/`and`), and the labeled OR fallback used only when all
+     *                precise passes are empty.
+     */
+    private def ftsPasses(input: FilesSearchInput): (List[(String, String)], Option[(String, String)]) =
+    {
+        val plan = buildQueryPlan(input.query)
+        if (plan.ftsTokens.isEmpty) return (Nil, None)
+
+        /**
+         *  Emits one contiguous FTS5 phrase for a quoted token sequence. The
+         *  tokens are pre-stripped alphanumeric, so no escaping is needed, and
+         *  there is deliberately no prefix widening: a quoted phrase is an
+         *  exactness contract.
+         *  @param tokens  Ordered phrase tokens.
+         *  @return        Quoted FTS5 phrase; empty when the sequence is empty.
+         */
+        def phraseExprOf(tokens: List[String]): String =
+            if (tokens.isEmpty) "" else "\"" + tokens.mkString(" ") + "\""
+
+        if (plan.orMode)
+        {
+            // Alternatives: quoted phrases stay contiguous FTS5 phrases; bare
+            // terms stay loose prefix tokens. Tokens inside a required phrase
+            // must never leak into the loose pool, or a chunk matching one bare
+            // word of the phrase would surface as evidence for the whole phrase.
+            val units = plan.quotedTokens.filter(_.nonEmpty).map(phraseExprOf) ++
+                plan.bareTerms.flatMap(ftsTokensOf).map(ftsTermExpr)
+            val orExpr = units.filter(_.nonEmpty).distinct match
+            {
+                case Nil     => ""
+                case List(u) => u
+                case us      => us.mkString(" OR ")
+            }
+            return (List("or" -> orExpr).filter(_._2.nonEmpty), None)
+        }
+
+        if (plan.quotedTokens.nonEmpty)
+        {
+            // A lone required phrase: the contiguous FTS5 phrase is the only
+            // pass. Validation rejects quote/term mixes without commas, so this
+            // is a single phrase; no fallback may undo the quoting contract.
+            val passes = plan.quotedTokens.filter(_.nonEmpty).map(phraseExprOf)
+                .map("phrase" -> _).filter(_._2.nonEmpty).distinctBy(_._2)
+            return (passes, None)
+        }
+
+        val orExpr     = ftsBoolExpr(plan.ftsTokens, "OR")
+        val phraseExpr = plan.phrase.map(p => "phrase" -> ("\"" + p + "\""))
+        val andExpr    = "and" -> ftsBoolExpr(plan.ftsTokens, "AND")
+        val precise    = (phraseExpr.toList ++ List(andExpr)).filter(_._2.nonEmpty).distinctBy(_._2)
+        val fallback   =
+            if (orExpr.nonEmpty && !precise.exists(_._2 == orExpr)) Some("or" -> orExpr)
+            else None
+        (precise, fallback)
+    }
+
+    /**
+     *  Runs the FTS passes in priority order: every precise pass contributes,
+     *  deduplicated by chunk, and the OR fallback fires only when all precise
+     *  passes come back empty — never merely because they produced fewer hits
+     *  than a page, which previously diluted precise answers with weak matches.
+     *  Emits a `search_ranked_passes` observability event with per-pass hit
+     *  counts and whether the fallback ran, so eval traces can explain why the
+     *  ranked arm returned what it did.
+     *  @param input    Validated input.
+     *  @param traceId  Trace identifier for the observability event.
+     *  @param search   One scoped FTS query: expression to hits.
+     *  @return         Hits best-pass first, BM25 order within a pass.
+     */
+    private def runFTSPasses(input: FilesSearchInput, traceId: String, search: String => List[agentica.search.SearchHit]): List[agentica.search.SearchHit] =
+    {
+        val (precise, fallback) = ftsPasses(input)
+        if (precise.isEmpty && fallback.isEmpty) return Nil
+        val perPass      = precise.map { case (label, expr) => label -> search(expr) }
+        val preciseHits  = perPass.flatMap(_._2).distinctBy(h => (h.sourcePath, h.chunkIndex))
+        val fallbackHits =
+            if (preciseHits.nonEmpty) Nil
+            else fallback.toList.flatMap { case (_, expr) => search(expr) }
+                .distinctBy(h => (h.sourcePath, h.chunkIndex))
+        // perPass fields come last so they win key collisions: in comma-alternative
+        // mode the single pass is itself labeled "or", and its hit count must not
+        // be overwritten by the zero-sized fallback count (no fallback exists in
+        // that mode). In phrase/AND mode no pass is labeled "or", so the fallback
+        // count survives as before.
+        val fields = Map("fallbackRan" -> (preciseHits.isEmpty && fallbackHits.nonEmpty).toString,
+            "orHits"      -> fallbackHits.size.toString,
+            "query"       -> input.query) ++
+            perPass.map { case (label, hits) => s"${label}Hits" -> hits.size.toString }.toMap
+        agentica.observability.TraceLogger.info(traceId, "search_ranked_passes", fields)
+        if (preciseHits.nonEmpty) preciseHits else fallbackHits
+    }
+
+
+    /**
+     *  Translates an `include` glob into a SQL `LIKE` pattern over the bare
+     *  file name, for pushing into the ranked query. Only simple globs — `*`
+     *  and `?` wildcards with no character classes, brace groups, escapes, or
+     *  path separators — are translatable; anything richer yields `None` and
+     *  the ranked arm runs unconstrained (the in-memory filter still enforces
+     *  exact semantics). The translation is loose-but-safe: SQL `%`/`_` match
+     *  a superset of what the glob matches, so no in-filter row is ever
+     *  excluded. Literal `%`, `_`, and the `#` escape character are escaped.
      *
-     *  Runs after fusion so the exact and ranked arms are filtered identically:
+     *  @param glob  User-supplied include glob, matched against file names.
+     *  @return      SQL `LIKE` pattern with `#` as escape character, when translatable.
+     */
+    private def includeNameLike(glob: String): Option[String] =
+    {
+        if (glob.exists(c => c == '[' || c == ']' || c == '{' || c == '}' || c == '\\' || c == '/')) None
+        else
+        {
+            val sb = new StringBuilder
+            for (c <- glob)
+            {
+                c match
+                {
+                    case '*'               => sb.append('%')
+                    case '?'               => sb.append('_')
+                    case '#' | '%' | '_'   => sb.append('#').append(c)
+                    case other             => sb.append(other)
+                }
+            }
+            Some(sb.toString)
+        }
+    }
+
+    /**
+     *  The mode the search effectively ran in, for honest metadata. When the
+     *  ranked index is unavailable, a `hybrid` or `ranked` request degrades to
+     *  grep-only behaviour and reports `exact` rather than the requested mode.
+     *  @param input  Validated input.
+     *  @param ctx    Runtime execution context.
+     *  @return       `exact` when degraded, otherwise the requested mode.
+     */
+    private def effectiveMode(input: FilesSearchInput, ctx: ExecutionContext): String =
+        if (input.mode != "exact" && !ctx.searchIndex.isAvailable) "exact" else input.mode
+
+    /**
+     *  Applies the depth and filename filters to one hit.
+     *
+     *  Applied to each arm's hits before fusion so both arms are filtered
+     *  identically and out-of-filter hits never consume the fused hit ceiling:
      *  `recursive=false` drops hits in subdirectories of the search scope, and
      *  `include` keeps only hits whose file name matches the glob.
      *
-     *  @param h        Fused hit.
+     *  @param h        Hit to test.
      *  @param rootAbs  Absolute workspace root.
      *  @param scopeAbs Absolute search scope (directory or file).
      *  @param input    Validated input carrying the filters.
@@ -912,15 +1452,23 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
      *  Office documents are excluded — their binary containers are meaningless
      *  to line grep; the ranked arm serves them from the extracted text layer.
      *
-     *  @param path  Walked path.
-     *  @return      `true` for regular, non-symlinked text files.
+     *  Hidden and skipped-directory segments are tested on the **root-relative**
+     *  path: checking absolute-path segments both misses hidden directories
+     *  inside the workspace (`.aws/credentials` has a visible leaf) and
+     *  wrongly excludes every file when the workspace itself sits under a
+     *  parent named `build`/`target`/`venv` or similar.
+     *
+     *  @param rootAbs  Absolute workspace root.
+     *  @param path     Walked path.
+     *  @return         `true` for regular, non-symlinked text files.
      */
-    private def isScannable(path: Path): Boolean =
+    private def isScannable(rootAbs: Path, path: Path): Boolean =
     {
         if (!Files.isRegularFile(path) || Files.isSymbolicLink(path)) return false
-        if (path.getFileName.toString.startsWith(".")) return false
         if (Files.size(path) > agentica.search.TextExtractor.MaxFileBytes) return false
-        if (path.iterator().asScala.exists(seg => agentica.search.TextExtractor.isSkippedDir(seg.toString))) return false
+        val rel = rootAbs.relativize(path)
+        if (agentica.search.TextExtractor.hasHiddenSegment(rel)) return false
+        if (rel.iterator().asScala.exists(seg => agentica.search.TextExtractor.isSkippedDir(seg.toString))) return false
         agentica.search.TextExtractor.mayContainText(path) && !agentica.search.TextExtractor.isDocument(path)
     }
 

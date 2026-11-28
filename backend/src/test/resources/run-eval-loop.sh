@@ -8,7 +8,9 @@ set -euo pipefail
 #   ./src/test/resources/run-eval-loop.sh
 #
 # The script updates src/test/resources/eval-config.json for each provider,
-# runs the suite, and writes per-provider logs to logs/eval-<label>.log.
+# runs the suite, and writes per-provider Maven console diagnostics to
+# logs/eval-<label>.log. Eval result artifacts are written by the harness to
+# the per-run tree under the Agentica application logs directory.
 #
 # Each MODELS entry is:  label|llmModel|llmBaseURL|llmAPIKey
 # For remote providers (e.g. Valar), write the API key as a ${VAR} placeholder —
@@ -59,13 +61,13 @@ MODELS=(
     # "local-qwen-3.5|qwen3.5-9b-mtp|${LM_STUDIO_URL}|lm-studio"
     # "local-ministral-3|mistralai/ministral-3-14b-reasoning|${LM_STUDIO_URL}|lm-studio"
     # "local-gemma4-it|google/gemma-4-12b|${LM_STUDIO_URL}|lm-studio"
-    # "local-gemma4-qat|google/gemma-4-12b-qat|${LM_STUDIO_URL}|lm-studio"
+    "local-gemma4-qat|google/gemma-4-12b-qat|${LM_STUDIO_URL}|lm-studio"
     # "local-gemma4-26b-a4b-qat|google/gemma-4-26b-a4b-qat|${LM_STUDIO_URL}|lm-studio"
     # "local-gemma4-e4b|google/gemma-4-e4b|${LM_STUDIO_URL}|lm-studio"
     # "valar-glm-5.3|zai-org/GLM-5.3|https://api.valarhq.ai|\${VALAR_API_KEY}"
     # "valar-glm-5.3-flash|zai-org/GLM-5.3-Flash|https://api.valarhq.ai|\${VALAR_API_KEY}"
     # "valar-kimi-k3|moonshotai/Kimi-K3|https://api.valarhq.ai|\${VALAR_API_KEY}"
-    "valar-gemma-4-26b-a4b-it|google/gemma-4-26b-a4b-it|https://api.valarhq.ai|\${VALAR_API_KEY}"
+    # "valar-gemma-4-26b-a4b-it|google/gemma-4-26b-a4b-it|https://api.valarhq.ai|\${VALAR_API_KEY}"
 )
 
 for entry in "${MODELS[@]}"; do

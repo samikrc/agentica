@@ -309,10 +309,13 @@ class FilesReadScratchpadTest extends AnyFunSuite
             assert(output.moreCommand.exists(_.contains("cursor=2")),
                 "continuation command must point at the next cursor")
             val text = result.body.get.asInstanceOf[ToolBody.Inline].text
-            assert(text.startsWith("3 more lower-relevance matches") && text.contains("cursor=2"),
+            // This context has no search index, so the search degrades to
+            // grep-only and reports the effective mode — the continuation uses
+            // the plain exact-mode wording rather than the ranked phrasing.
+            assert(text.startsWith("3 more matches — for more entries, use: files_search") && text.contains("cursor=2"),
                 "page body must lead with the continuation note carrying the exact next call")
-            assert(!text.contains("For more entries"),
-                "the verbatim footer invitation must be gone")
+            assert(result.metadata.get("mode").contains("exact"),
+                "a degraded search must report the effective mode in metadata")
             assert(result.metadata.get("Displaying").contains("2 of 5"),
                 "metadata must report the page size against the total")
         }
@@ -322,7 +325,7 @@ class FilesReadScratchpadTest extends AnyFunSuite
         }
     }
 
-    test("FilesSearch overflows an oversized single hit to the scratchpad") {
+    test("FilesSearch bounds an oversized single hit inline around its evidence") {
         val tmpDir = Files.createTempDirectory("agentica-scratchpad-bug1-search")
         try
         {
@@ -339,12 +342,12 @@ class FilesReadScratchpadTest extends AnyFunSuite
 
             result.body match
             {
-                case Some(ref: ToolBody.ScratchRef) =>
-                    assert(scratchpad.get(ref.ref).isDefined,
-                        "oversized page must be stored so the ref resolves")
-                    assert(result.metadata.get("stored").contains(ref.ref))
+                case Some(ToolBody.Inline(text)) =>
+                    assert(text.contains("needle line 1"), "the bounded hit must retain visible evidence")
+                    assert(text.length < agentica.shell.Presentation.BODY_BUDGET_CHARS,
+                        s"the bounded hit must fit the body budget, got ${text.length}")
                 case other =>
-                    fail(s"expected ScratchRef for an oversized page, got $other")
+                    fail(s"expected inline bounded hit, got $other")
             }
         }
         finally

@@ -725,33 +725,34 @@ The indexer **never invokes the VLM**. Three distinct costs, only one of which i
 
 Raw documents are indexed from their text layer so the corpus is searchable immediately — including PDFs the agent has never opened, which is the discovery problem AG-31 exists to fix. Vision-only content (charts, scanned pages) is absent until conversion, which is the deliberate trade: convert only the files that matter.
 
-**Supersede rule.** When a converted sibling exists (`<stem>.md` next to `<stem>.pdf`, at least as new as the source), the raw document's rows are purged and only the `.md` is indexed — one authoritative source per document, no double-counting in BM25. The purge and the `chunk_meta.replaced_by` alias are written atomically, so `path=<stem>.pdf` always resolves through the alias to the `.md`; otherwise the model would search a path with no rows. The same rule applies to DOCX/PPTX. Currency checks include the alias state: when the `.md` is deleted or goes stale, the document is re-indexed from its own text layer and the alias cleared (a plain content write always clears `replaced_by`). Direct `path=<doc>` redirection applies the same freshness rule, so a stale `.md` never shadows the document.
+**Supersede rule.** When a converted sibling exists (`<stem>.md` next to `<stem>.pdf`, at least as new as the source, and itself indexable — a sibling over the size cap never supersedes, since neither arm could serve it), the raw document's rows are purged and only the `.md` is indexed — one authoritative source per document, no double-counting in BM25. The purge and the `chunk_meta.replaced_by` alias are written atomically, so `path=<stem>.pdf` always resolves through the alias to the `.md`; otherwise the model would search a path with no rows. The same rule applies to DOCX/PPTX. Currency checks include the alias state: when the `.md` is deleted or goes stale, the document is re-indexed from its own text layer and the alias cleared (a plain content write always clears `replaced_by`). Direct `path=<doc>` redirection applies the same freshness rule, so a stale `.md` never shadows the document.
 
 #### 7.5.8 File filters
 
 - **Binary detection:** content sniff of the first 8 KB (NUL byte → skip). Known text extensions are a fast classification path only; unknown and extensionless files (`.rs`, `.toml`, `Dockerfile`, scripts) are sniffed rather than excluded, in both the indexer and the grep arm.
 - **Size cap:** 2 MB per file, plus a per-file chunk cap (~2,000 chunks).
 - **Skip directories:** `.git`, `node_modules`, `target`, `build`, `dist`, `.venv`, `venv`, `__pycache__`, `.idea`, `.gradle`, and Agentica's `*_debug/` image directories.
-- **Symlinks:** not followed. **Dotfiles:** skipped by default.
+- **Symlinks:** not followed. **Dotfiles and hidden directories:** any root-relative path segment starting with `.` is skipped, in both the indexer and the exact arm — `.aws/credentials` is excluded even though its leaf name is visible.
 - **Walk safety cap:** 5,000 candidates per refresh. Extraction cost is governed by the time budget, not a byte cap — walking reads no content. Hitting the file cap marks the pass `index: partial`.
 
 #### 7.5.9 Read path
 
-1. **Query preparation.** Split terms; build a grep pattern (literal OR, or raw regex when `regex=true`); build an escaped FTS5 `MATCH` expression — every term is emitted as a quoted phrase (`"term"`, or `"term"*` for prefix matching on terms ≥ 4 chars), so uppercase `AND`/`OR`/`NOT` in user input become literal tokens and can never produce a syntax error. The ranked arm is additionally failure-isolated: an index or expression error degrades to no ranked hits rather than discarding exact-arm results.
-2. **Semantics — AND first, OR fallback.** Run the AND query; if it yields fewer than `limit` hits, re-run with OR and merge, preferring AND hits. Quoted phrases become FTS5 phrase queries. Rationale: never return empty when something matches, without diluting the common case. (FTS5's default for space-separated terms is AND; the expression is built by us.)
+1. **Query preparation.** Split terms; build a grep pattern (literal OR, or raw regex when `regex=true`); build an escaped FTS5 `MATCH` expression — every bare term is emitted as a quoted token (`"term"`, or `"term"*` for prefix matching on terms ≥ 4 chars), so uppercase `AND`/`OR`/`NOT` in user input become literal tokens and can never produce a syntax error. Quoted user phrases are emitted as contiguous FTS5 phrases instead — see 2a. The ranked arm is additionally failure-isolated: an index or expression error degrades to no ranked hits rather than discarding exact-arm results.
+2. **Semantics — phrase/AND first, OR only when empty.** For bare multiword queries, run the contiguous-phrase and AND passes; the OR fallback fires only when every precise pass returns nothing — never merely because they produced fewer hits than a page, which would dilute precise answers with weak matches. Rationale: never return empty when something matches, without diluting the common case. (FTS5's default for space-separated terms is AND; the expression is built by us.)
+2a. **Quoted phrases are required, in both arms.** Inner quotes (`\"Exhibit 4\"`) make the complete contiguous phrase mandatory: the exact arm matches it with token boundaries (so `Exhibit 40` is not a hit) and the ranked arm issues only the FTS5 phrase pass with no AND/OR fallback over the individual words — a quoted phrase returns nothing when the contiguous phrase is absent. Repeated words are preserved (`"very very good"` does not collapse to `very good`). Commas mark alternatives that may mix quoted phrases and bare terms (`"Exhibit 4", "revenue growth"` or `"revenue growth", margins`): each quoted phrase stays a contiguous FTS5 phrase in the OR expression and each bare term stays a loose token, so phrase tokens never leak into the loose pool. Quoted phrases mixed with other terms *without* commas are rejected at validation as ambiguous.
 3. **Grep arm.** Bounded scan of the scope; exact matches score 1.0.
 4. **Fusion.** Reciprocal rank fusion, `1/(60 + rank)` per arm; a hit found by both arms wins. Overlapping ranges from the same source are merged, keeping the exact-match snippet.
 5. **Render.** Unified hit shape; budget-driven page; `Displaying` metadata plus a leading continuation note when more hits remain.
 
 **Hit ceiling.** The fused list is capped at 200 hits; when the cap is reached the output shows `200+` and logs `scan_truncated`. The grep arm additionally has a scan budget (2,000 files / 50 MB) after which it stops and reports `scan: partial`.
 
-**Scope pushdown.** A `path=` constraint is pushed into the ranked query itself (`source_path` exact-or-prefix match in SQL), so out-of-scope rows neither appear in file-scoped searches nor consume the hit budget ahead of in-scope rows. `recursive`/`include` are applied to the fused set so both arms honour them identically. The continuation command quotes every argument value, so paths with spaces survive copy-through.
+**Scope pushdown.** A `path=` constraint is pushed into the ranked query itself (`source_path` exact-or-prefix match in SQL), so out-of-scope rows neither appear in file-scoped searches nor consume the hit budget ahead of in-scope rows. The `include` glob is likewise pushed into the ranked query as a loose-but-safe file-name `LIKE` constraint (simple `*`/`?` globs only) and is applied during the exact-arm scan itself; depth (`recursive`) and exact glob semantics are then enforced per arm *before* fusion, so out-of-filter hits can consume neither arm's scan/FTS budget nor the fused hit ceiling. The continuation command quotes every argument value, so paths with spaces survive copy-through.
 
 #### 7.5.10 Tool contract — `files_search`
 
 | Arg | Required | Meaning |
 |---|---|---|
-| `query` | yes | Search terms; quoted phrases supported |
+| `query` | yes | Search terms; quote a phrase to require it, commas separate alternatives |
 | `path` | no | Workspace path scope (subtree or file) |
 | `scope` | no | `workspace` (default) \| `stored` |
 | `ref` | no | Stored entry to drill into, e.g. `$scratch/__result_3__`; implies `scope=stored` |
@@ -786,7 +787,7 @@ ok
 ─ scope: workspace
 ─ mode: hybrid
 ─────
-5 more lower-relevance matches — page further only if the hits above are insufficient: files_search query="revenue growth slowing" path=reports/ cursor=2
+5 more lower-relevance matches — page further only if the hits below are insufficient: files_search query="revenue growth slowing" path=reports/ cursor=2
 
 [1] reports/q3-financials.md  lines 118-124  score 0.049  (exact+ranked)
     …APAC revenue growth slowing to 6%…
@@ -811,7 +812,7 @@ ok
 ─ scope: stored
 ─ mode: hybrid
 ─────
-1 more lower-relevance matches — page further only if the hits above are insufficient: files_search query="APAC revenue" scope=stored cursor=1
+1 more lower-relevance matches — page further only if the hits below are insufficient: files_search query="APAC revenue" scope=stored cursor=1
 
 [1] $scratch/__result_3__  lines 88-110  score 0.032
     …APAC segment commentary: revenue mix shifted…

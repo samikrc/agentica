@@ -79,4 +79,18 @@ class ChunkerTest extends AnyFunSuite
             assert(ch.text == expected)
         }
     }
+
+    test("newline-heavy input is capped at MaxChunksPerFile") {
+        // One character per line: chunk count is driven by line count, not
+        // bytes, so this small input would otherwise produce ~400 chunks per
+        // 20k lines — unbounded input must not produce unbounded chunks.
+        val lines  = (1 to (Chunker.MaxChunksPerFile + 500) * Chunker.ChunkLines)
+            .map(_ => "x").mkString("\n")
+        val chunks = Chunker.chunk(lines)
+
+        assert(chunks.length == Chunker.MaxChunksPerFile,
+            s"chunk count must be capped, got ${chunks.length}")
+        assert(chunks.map(_.index) == chunks.indices.toList,
+            "chunk indices must remain dense after capping")
+    }
 }

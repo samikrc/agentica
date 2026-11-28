@@ -128,8 +128,7 @@ class WorkspaceIndexer(index: SearchIndex)
             val meta    = existing.get(rel)
             val mtime   = Files.getLastModifiedTime(p).toMillis
             val size    = Files.size(p)
-            val sibling = convertedSibling(p).filter(mdPath =>
-                Files.exists(mdPath) && Files.getLastModifiedTime(mdPath).toMillis >= mtime)
+            val sibling = convertedSibling(p).filter(mdPath => isSearchableReplacement(mdPath, mtime))
             val mdRel   = sibling.map(md => relPath(rootAbs, md))
             val plan    = (meta, mdRel) match
             {
@@ -194,8 +193,9 @@ class WorkspaceIndexer(index: SearchIndex)
         }
         val pending = total - processed
 
-        // 5. Purge rows whose file no longer exists inside the refreshed scope.
-        val deleted = purgeMissing(rootAbs, rootId, scopeAbs, existing.keySet)
+        // 5. Purge rows whose file disappeared or is no longer indexable
+        //    inside the refreshed scope.
+        val deleted = purgeIneligible(rootAbs, rootId, scopeAbs, existing.keySet)
 
         val elapsed = System.currentTimeMillis() - startedAt
         TraceLogger.info("-", "workspace_index_refresh", Map(
@@ -227,29 +227,39 @@ class WorkspaceIndexer(index: SearchIndex)
     {
         if (!Files.isRegularFile(path)) return false
         if (Files.isSymbolicLink(path)) return false
-        if (path.getFileName.toString.startsWith(".")) return false
         val rel = rootAbs.relativize(path)
+        // Hidden files *and files under hidden directories* are excluded:
+        // `.aws/credentials` has a visible leaf but must never be crawled into
+        // a persistent index. The check uses root-relative segments so a
+        // workspace that itself lives under a dotted or skipped parent
+        // directory is unaffected.
+        if (TextExtractor.hasHiddenSegment(rel)) return false
         if (rel.iterator().asScala.exists(seg => TextExtractor.isSkippedDir(seg.toString))) return false
         TextExtractor.mayContainText(path)
     }
 
     /**
-     *  Purges rows for files that disappeared from the refreshed scope.
+     *  Purges rows for files that disappeared from the refreshed scope **or
+     *  are no longer indexable**. Eligibility is re-evaluated per row rather
+     *  than derived from the walk, so it is unaffected by walk truncation: a
+     *  file that grew past the size cap, turned binary, became a symlink, or
+     *  newly falls under a hidden/skipped segment must not keep serving stale
+     *  chunks that neither arm would produce today.
      *  @param rootAbs   Absolute workspace root.
      *  @param rootId    Normalised root identifier.
      *  @param scopeAbs  Absolute refresh scope.
      *  @param existing  Paths currently indexed for this root.
      *  @return          Number of rows deleted.
      */
-    private def purgeMissing(rootAbs: Path, rootId: String, scopeAbs: Path,
-                             existing: Set[String]): Int =
+    private def purgeIneligible(rootAbs: Path, rootId: String, scopeAbs: Path,
+                                existing: Set[String]): Int =
     {
         var deleted = 0
         for (rel <- existing)
         {
             val abs = rootAbs.resolve(rel)
             val inScope = abs.startsWith(scopeAbs)
-            if (inScope && !Files.exists(abs))
+            if (inScope && !isStillEligible(rootAbs, scopeAbs, abs))
             {
                 index.deleteSource(SourceKey(IndexKind.Workspace, rootId, None, None, rel))
                 deleted += 1
@@ -257,6 +267,49 @@ class WorkspaceIndexer(index: SearchIndex)
         }
         deleted
     }
+
+    /**
+     *  Whether an existing indexed file is still indexable by the current
+     *  candidate rules — including the root-relative hidden/skipped-segment
+     *  policy — so legacy rows that violate it are purged on the next refresh.
+     *  Missing files are ineligible by definition.
+     *  @param rootAbs   Absolute workspace root.
+     *  @param scopeAbs  Absolute refresh scope.
+     *  @param path      Absolute file path inside the workspace.
+     *  @return          `true` when a refresh pass would index this file today.
+     */
+    private def isStillEligible(rootAbs: Path, scopeAbs: Path, path: Path): Boolean =
+        try
+            Files.exists(path) &&
+                Files.size(path) <= TextExtractor.MaxFileBytes &&
+                isCandidate(rootAbs, scopeAbs, path)
+        catch
+        {
+            case _: Throwable => false
+        }
+
+    /**
+     *  Whether a converted Markdown sibling can actually serve as the
+     *  replacement corpus for its source document. Superseding is only sound
+     *  when the sibling is itself searchable: a sibling over the size cap (or
+     *  a symlink, or missing) is never indexed and is skipped by the exact
+     *  arm, so aliasing the document to it would leave the document
+     *  unsearchable in both arms. Stale siblings do not supersede either —
+     *  the document is re-indexed from its own text layer instead.
+     *  @param mdPath       Candidate `<stem>.md` sibling.
+     *  @param sourceMtime  Source document modification time (epoch ms).
+     *  @return             `true` when the sibling is fresh and indexable.
+     */
+    private def isSearchableReplacement(mdPath: Path, sourceMtime: Long): Boolean =
+        try
+            Files.isRegularFile(mdPath) &&
+                !Files.isSymbolicLink(mdPath) &&
+                Files.size(mdPath) <= TextExtractor.MaxFileBytes &&
+                Files.getLastModifiedTime(mdPath).toMillis >= sourceMtime
+        catch
+        {
+            case _: Throwable => false
+        }
 
     /**
      *  Converted Markdown sibling for a raw office document, if the naming

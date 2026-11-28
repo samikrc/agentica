@@ -28,9 +28,19 @@ object Chunker
     val OverlapLines: Int = 10
 
     /**
+     *  Maximum chunks produced for one source. Chunk count is driven by line
+     *  count, not bytes, so a newline-heavy file under the byte cap (e.g. 2 MB
+     *  of short lines) would otherwise produce tens of thousands of FTS rows
+     *  and dominate the refresh budget for a single file. At ~50 lines of
+     *  forward progress per chunk the cap still covers roughly 100k lines.
+     */
+    val MaxChunksPerFile: Int = 2000
+
+    /**
      *  Splits `text` into chunks.
      *  @param text  Full source text.
-     *  @return      Chunks in document order; `Nil` for blank input.
+     *  @return      Chunks in document order, at most [[MaxChunksPerFile]] of
+     *               them — lines beyond the cap are not indexed; `Nil` for blank input.
      */
     def chunk(text: String): List[Chunk] =
     {
@@ -42,7 +52,7 @@ object Chunker
 
         val out   = ListBuffer.empty[Chunk]
         var start = 0
-        while (start < lines.length)
+        while (start < lines.length && out.length < MaxChunksPerFile)
         {
             val hardEnd = math.min(start + ChunkLines, lines.length)
             val end     = if (hardEnd >= lines.length) hardEnd else splitBoundary(lines, start, hardEnd)

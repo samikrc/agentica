@@ -106,6 +106,20 @@ object TextExtractor
         SkipDirs.contains(name) || name.endsWith("_debug")
 
     /**
+     *  Whether any segment of a workspace-relative path is hidden, i.e. starts
+     *  with a dot. Hidden directories (`.aws`, `.config`, `.ssh`) often hold
+     *  credentials and must not be crawled into a persistent index merely
+     *  because their leaf file names are visible; the leaf-only check is not
+     *  sufficient. Callers must pass the path **relative to the workspace
+     *  root** — never an absolute path, whose segments outside the workspace
+     *  are irrelevant to the policy.
+     *  @param rel  Workspace-relative path.
+     *  @return     `true` when any segment (including the leaf) starts with `.`.
+     */
+    def hasHiddenSegment(rel: Path): Boolean =
+        rel.iterator().asScala.exists(seg => seg.toString.startsWith("."))
+
+    /**
      *  Detects binary content by scanning the leading bytes for NUL.
      *  @param path  File path.
      *  @return      `true` when the file appears to be binary or cannot be read.

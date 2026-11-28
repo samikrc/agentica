@@ -206,4 +206,37 @@ class SearchIndexTest extends AnyFunSuite with BeforeAndAfterEach
         assert(meta.lineCount == 200)
         assert(index.search(wsScope, "token150", 5).nonEmpty)
     }
+
+    test("nameLike constrains ranked hits to matching file names") {
+        indexWorkspace("report.md", "shared needle")
+        indexWorkspace("notes.txt", "shared needle")
+        indexWorkspace("dir/report.md", "shared needle")
+        indexWorkspace("dir/deep/report.md", "shared needle")
+
+        val hits = index.search(wsScope, "needle", 10, nameLike = Some("%.md"))
+
+        assert(hits.nonEmpty)
+        assert(hits.forall(_.sourcePath.endsWith(".md")),
+            s"only .md files may be returned, got ${hits.map(_.sourcePath)}")
+        assert(hits.exists(_.sourcePath == "report.md"),
+            "root-level matching files must be found")
+        assert(hits.exists(_.sourcePath == "dir/report.md"),
+            "nested matching files must be found")
+        assert(hits.exists(_.sourcePath == "dir/deep/report.md"),
+            "deeply nested matching files must be found")
+    }
+
+    test("nameLike with a literal prefix is loose-but-safe, never tighter") {
+        indexWorkspace("rep1.md", "shared needle")
+        indexWorkspace("dir/rep1.md", "shared needle")
+        indexWorkspace("other.md", "shared needle")
+
+        // Glob `rep*` translates to LIKE `rep%`; nested matches use `%/rep%`.
+        val hits = index.search(wsScope, "needle", 10, nameLike = Some("rep%"))
+
+        assert(hits.exists(_.sourcePath == "rep1.md"),
+            "root-level literal-prefix matches must not be excluded")
+        assert(hits.exists(_.sourcePath == "dir/rep1.md"),
+            "nested literal-prefix matches must not be excluded")
+    }
 }

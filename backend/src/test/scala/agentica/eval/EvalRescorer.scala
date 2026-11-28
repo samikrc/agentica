@@ -34,8 +34,11 @@ import scala.jdk.CollectionConverters.*
  *        mvn test -Dsuites=agentica.eval.EvalRescorerSuite
  *
  *  Arguments:
- *    <runDir|latest>      Run directory under `AppDirs.evalsDir`, or `latest`
- *                         (most recent `doc-eval-*`). Required, first.
+ *    <runDir|latest>      State run directory under `AppDirs.evalsDir`, its
+ *                         parallel artifact directory under `AppDirs.logsDir`,
+ *                         or `latest` (most recent state `doc-eval-*`). Required, first.
+ *                         New-run artifacts are read from the logs tree; legacy
+ *                         state-tree artifacts remain supported.
  *    --dry-run            List eligible answers per sweep; do not call the judge
  *                         or write files.
  *    --label=<name>       Compare mode: write `questions.<name>.json` and
@@ -92,7 +95,8 @@ object EvalRescorer
 
     /**
      *  Parses arguments, resolves the judge provider, runs the endpoint/model
-     *  pre-flight, then processes every `questions.json` under the run directory.
+     *  pre-flight, then processes every canonical `questions.json` in the run's
+     *  logs artifact tree or legacy state tree.
      *  Callable from both [[main]] and [[EvalRescorerSuite]] without terminating
      *  the host JVM.
      *
@@ -128,9 +132,8 @@ object EvalRescorer
         val judgeURL  = cli.judgeURL.orElse(cfg.judgeBaseURL).getOrElse(cfg.llmBaseURL)
         val judgeModel = cli.judgeModel.orElse(cfg.judgeModel).getOrElse(cfg.llmModel)
 
-        val questionFiles = Files.walk(runDir).iterator().asScala
-            .filter(_.getFileName.toString == "questions.json").toList.sorted
-        if (questionFiles.isEmpty) { println(s"No questions.json files under $runDir"); return 1 }
+        val questionFiles = questionFilesFor(runDir)
+        if (questionFiles.isEmpty) { println(s"No questions.json files under $runDir or its eval artifact tree"); return 1 }
 
         println(s"Run dir:  $runDir")
         println(s"Judge:    $judgeURL  model=$judgeModel")
@@ -156,6 +159,57 @@ object EvalRescorer
     /** Extracts the value of a `--key=value` flag. */
     private def flagValue(flags: List[String], key: String): Option[String] =
         flags.collectFirst { case f if f.startsWith(s"$key=") => f.drop(key.length + 1) }
+
+    /**
+     *  Returns the per-run artifact tree corresponding to a state eval directory.
+     *
+     *  New runs write questions, summaries, and traces under
+     *  `AppDirs.logsDir/<run-id>` while legacy runs keep them inside the state
+     *  tree. Passing the logs run directory itself is accepted as well.
+     *
+     *  @param runDir  State run directory or its logs counterpart.
+     *  @return        Artifact root for the same run id.
+     */
+    private def artifactRunDir(runDir: Path): Path =
+    {
+        val normalized = runDir.toAbsolutePath.normalize()
+        if (normalized.getParent == AppDirs.logsDir.toAbsolutePath.normalize()) normalized
+        else AppDirs.logsDir.resolve(normalized.getFileName.toString)
+    }
+
+    /**
+     *  Stable document/provider/session key for a `questions.json` path.
+     *  @param questionsFile  Sweep questions file.
+     *  @return               Relative sweep identity independent of state-vs-logs root.
+     */
+    private def sweepKey(questionsFile: Path): String =
+    {
+        val session  = questionsFile.getParent
+        val provider = Option(session).map(_.getParent).orNull
+        val doc      = Option(provider).map(_.getParent).orNull
+        if (doc == null) session.getFileName.toString
+        else s"${doc.getFileName}/${provider.getFileName}/${session.getFileName}"
+    }
+
+    /**
+     *  Finds canonical `questions.json` files in both the new logs artifact tree
+     *  and the legacy state tree, preferring the artifact copy when both exist.
+     *  @param runDir  State run directory or its logs counterpart.
+     *  @return        Canonical sweep files in deterministic order.
+     */
+    private def questionFilesFor(runDir: Path): List[Path] =
+    {
+        val artifactRoot = artifactRunDir(runDir)
+        val roots = List(artifactRoot, runDir.toAbsolutePath.normalize()).distinct.filter(Files.isDirectory(_))
+        val found = roots.flatMap { root =>
+            scala.util.Using.resource(Files.walk(root)) { stream =>
+                stream.iterator().asScala
+                    .filter(p => Files.isRegularFile(p) && p.getFileName.toString == "questions.json")
+                    .toList
+            }
+        }
+        found.groupBy(sweepKey).toList.sortBy(_._1).map { case (_, paths) => paths.head }
+    }
 
     /** Returns the most recently modified `doc-eval-*` directory under [[AppDirs.evalsDir]]. */
     private def latestRunDir(): Path =
@@ -197,7 +251,7 @@ object EvalRescorer
     /**
      *  Prints how many answers per sweep would be re-judged under the current mode.
      *
-     *  @param questionFiles  All `questions.json` files under the run directory.
+     *  @param questionFiles  Canonical `questions.json` files discovered for the run.
      *  @param cli            Parsed options (mode depends on `label`).
      */
     private def reportEligibility(questionFiles: List[Path], cli: Cli): Unit =
@@ -346,13 +400,23 @@ object EvalRescorer
         Files.writeString(outPath, base.render(indent = 2))
     }
 
-    /** Pretty-prints `dir` relative to the run directory for logging. */
+    /** Pretty-prints `dir` relative to whichever run root contains it. */
     private def runDirRelative(runDir: Path, dir: Path): String =
-        runDir.relativize(dir).toString match
+    {
+        val normalizedRun  = runDir.toAbsolutePath.normalize()
+        val artifactRoot   = artifactRunDir(normalizedRun)
+        val normalizedDir  = dir.toAbsolutePath.normalize()
+        val base =
+            if (normalizedDir.startsWith(artifactRoot)) artifactRoot
+            else if (normalizedDir.startsWith(normalizedRun)) normalizedRun
+            else null
+        if (base == null) normalizedDir.toString
+        else base.relativize(normalizedDir).toString match
         {
-            case "" => dir.getFileName.toString
+            case "" => normalizedDir.getFileName.toString
             case r  => r
         }
+    }
 }
 
 /**

@@ -60,10 +60,12 @@ object SearchIndexDisabled extends SearchIndex
      *  @param matchExpr   FTS5 match expression.
      *  @param limit       Maximum hits.
      *  @param pathPrefix  Optional path constraint.
+     *  @param nameLike    Optional file-name constraint.
      *  @return            `Nil`.
      */
     def search(scope: IndexScope, matchExpr: String, limit: Int,
-               pathPrefix: Option[String] = None): List[SearchHit] = Nil
+               pathPrefix: Option[String] = None,
+               nameLike: Option[String] = None): List[SearchHit] = Nil
 
     /**
      *  Always zero.

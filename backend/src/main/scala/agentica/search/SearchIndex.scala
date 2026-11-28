@@ -161,10 +161,19 @@ trait SearchIndex
      *                     `sourcePath` must equal it or sit under it as a path
      *                     prefix. Pushed into the query so out-of-scope rows do
      *                     not consume the hit budget.
+     *  @param nameLike    Optional SQL `LIKE` pattern (escape char `#`)
+     *                     constraining the file-name portion of `sourcePath`,
+     *                     already translated from the caller's glob. The
+     *                     translation is loose-but-safe: it may admit rows the
+     *                     exact glob would reject (the caller post-filters) but
+     *                     must never exclude a row the glob would accept, so
+     *                     out-of-filter rows cannot consume the hit budget
+     *                     ahead of in-filter rows.
      *  @return            Hits ordered best-first by BM25.
      */
     def search(scope: IndexScope, matchExpr: String, limit: Int,
-               pathPrefix: Option[String] = None): List[SearchHit]
+               pathPrefix: Option[String] = None,
+               nameLike: Option[String] = None): List[SearchHit]
 
     /**
      *  Counts matches for a sanitised FTS5 expression within the given scope.

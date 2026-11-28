@@ -294,7 +294,8 @@ class SearchIndexImpl(conn: () => Connection) extends SearchIndex
      *  @return            Hits ordered best-first by BM25.
      */
     def search(scope: IndexScope, matchExpr: String, limit: Int,
-               pathPrefix: Option[String] = None): List[SearchHit] =
+               pathPrefix: Option[String] = None,
+               nameLike: Option[String] = None): List[SearchHit] =
     {
         if (!available) return Nil
         val c = conn()
@@ -304,13 +305,19 @@ class SearchIndexImpl(conn: () => Connection) extends SearchIndex
             // directory scopes. substr() equality avoids LIKE wildcard escaping.
             val pathClause = pathPrefix.map(_ =>
                 " AND (source_path = ? OR substr(source_path, 1, ?) = ?)").getOrElse("")
+            // The pattern applies to the file-name portion only: the bare
+            // pattern covers root-level files, the `'/'`-prefixed variant
+            // covers files in subdirectories. Both are loose-but-safe
+            // supersets of the caller's glob semantics.
+            val nameClause = nameLike.map(_ =>
+                " AND (source_path LIKE ? ESCAPE '#' OR source_path LIKE ? ESCAPE '#')").getOrElse("")
             val ps = c.prepareStatement(
                 s"""SELECT source_path, chunk_index, start_line, end_line,
                    |       snippet(chunk_fts, 0, '«', '»', '…', 12) AS snip,
                    |       bm25(chunk_fts) AS rank
                    |FROM chunk_fts
                    |WHERE chunk_fts MATCH ?
-                   |  AND kind = ? AND root_id = ? AND session_id = ? AND run_id = ?$pathClause
+                   |  AND kind = ? AND root_id = ? AND session_id = ? AND run_id = ?$pathClause$nameClause
                    |ORDER BY rank
                    |LIMIT ?""".stripMargin)
             ps.setString(1, matchExpr)
@@ -321,6 +328,12 @@ class SearchIndexImpl(conn: () => Connection) extends SearchIndex
                 ps.setInt(i + 1, prefix.length + 1)
                 ps.setString(i + 2, prefix + "/")
                 i += 3
+            }
+            for (pattern <- nameLike)
+            {
+                ps.setString(i, pattern)
+                ps.setString(i + 1, "%/" + pattern)
+                i += 2
             }
             ps.setInt(i, limit)
             val rs  = ps.executeQuery()

@@ -231,5 +231,67 @@ class WorkspaceIndexerTest extends AnyFunSuite with BeforeAndAfterEach
         assert(stats.pending == 1,
             s"only the never-indexed file may count as pending, got ${stats.pending}")
     }
-}
 
+    test("files under hidden directories are not indexed") {
+        write("visible.md", "kept token")
+        write(".hidden/secret.md", "hidden token")
+        write(".aws/credentials", "awssecret token")
+        write("normal/.config/inner.md", "nested hidden token")
+
+        indexer.refresh(ws, None)
+
+        assert(index.countMatches(scope, "kept") == 1)
+        assert(index.countMatches(scope, "hidden") == 0,
+            "files beneath hidden directories must not be indexed")
+        assert(index.countMatches(scope, "awssecret") == 0,
+            "extensionless files beneath hidden directories must not be indexed")
+        assert(index.countMatches(scope, "nested") == 0,
+            "a hidden segment anywhere in the relative path must exclude the file")
+    }
+
+    test("an oversized fresh sibling does not supersede the raw document") {
+        val pdfSrc = Paths.get(getClass.getResource("/files/IT Support Analyst - India.pdf").toURI)
+        Files.copy(pdfSrc, ws.resolve("doc.pdf"))
+        // Over the 2 MB cap: neither arm can serve the sibling, so the PDF's
+        // own text layer must stay indexed instead of being dropped.
+        write("doc.md", "x" * (TextExtractor.MaxFileBytes.toInt + 1))
+
+        indexer.refresh(ws, None)
+
+        val rootId = ws.toAbsolutePath.normalize().toString
+        val pdfKey = SourceKey(IndexKind.Workspace, rootId, None, None, "doc.pdf")
+        assert(index.resolveAlias(pdfKey).isEmpty,
+            "an unsearchable sibling must not record a supersede alias")
+        assert(index.meta(pdfKey).exists(_.chunkCount > 0),
+            "the document text layer must remain indexed when the sibling is oversized")
+    }
+
+    test("rows for files that become ineligible are purged") {
+        // `.dat` is extensionless/unknown: indexed while it sniffs as text,
+        // ineligible once rewritten binary — its stale chunks must not survive.
+        val target = write("data.dat", "transient token")
+        indexer.refresh(ws, None)
+        assert(index.countMatches(scope, "transient") == 1)
+
+        Files.write(target, Array[Byte](1, 0, 2, 0, 3, 0))
+        val stats = indexer.refresh(ws, None)
+
+        assert(stats.deleted == 1, "the now-ineligible file's rows must be purged")
+        assert(index.countMatches(scope, "transient") == 0,
+            "stale chunks must not survive an eligibility change")
+    }
+
+    test("legacy rows under hidden directories are purged on the next refresh") {
+        // Simulate rows written before the hidden-segment policy existed.
+        write(".legacy/old.md", "legacy token")
+        val rootId = ws.toAbsolutePath.normalize().toString
+        val key    = SourceKey(IndexKind.Workspace, rootId, None, None, ".legacy/old.md")
+        index.index(key, "legacy token", 1L, 12L)
+        assert(index.countMatches(scope, "legacy") == 1)
+
+        indexer.refresh(ws, None)
+
+        assert(index.countMatches(scope, "legacy") == 0,
+            "rows violating the hidden-segment policy must be purged on refresh")
+    }
+}

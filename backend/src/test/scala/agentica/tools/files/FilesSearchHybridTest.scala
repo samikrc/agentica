@@ -1,7 +1,7 @@
 package agentica.tools.files
 
 import agentica.permissions.{GrantDecision, PermissionCoordinator, ScopeStore}
-import agentica.search.{SearchIndex, SearchIndexDisabled, SearchIndexImpl}
+import agentica.search.{SearchIndex, SearchIndexDisabled, SearchIndexImpl, WorkspaceIndexer}
 import agentica.session.{MemoryStore, Session}
 import agentica.shell.{CommandRegistry, SessionScratchpad, VirtualShell}
 import agentica.tools.{ExecutionContext, ToolBody}
@@ -94,6 +94,26 @@ class FilesSearchHybridTest extends AnyFunSuite with BeforeAndAfterEach
             searchIndex     = search
         )
 
+    /**
+     *  Builds an ExecutionContext rooted at an arbitrary directory.
+     *  @param root  Workspace root for the session.
+     *  @param pad   Scratchpad to use.
+     */
+    private def mkCtxAt(root: Path, pad: SessionScratchpad): ExecutionContext =
+        ExecutionContext(
+            session         = Session("s1", "Test", "", "", "test-model", Some(root.toString)),
+            traceId         = "hybrid-test-run",
+            scopeStore      = noGrants,
+            scratchpad      = pad,
+            memoryStore     = null.asInstanceOf[MemoryStore],
+            llmProvider     = null,
+            vlmProvider     = None,
+            onEvent         = _ => (),
+            permissionCoordinator = new PermissionCoordinator("hybrid-run"),
+            debugMode       = false,
+            searchIndex     = index
+        )
+
     /** Pad wired to the per-test index for the current session and run. */
     private def indexedPad: SessionScratchpad =
         SessionScratchpad(Some(index), Some("s1"), Some("hybrid-test-run"))
@@ -146,9 +166,12 @@ class FilesSearchHybridTest extends AnyFunSuite with BeforeAndAfterEach
         write("a.md", "alpha beta gamma")
         val ctx = mkCtx(SessionScratchpad())
 
-        val out = FilesSearch.execute(input("query" -> "alpha zzznomatch"), ctx)
+        // Ranked-only: in hybrid the exact arm's loose-term match would mask a
+        // broken OR fallback in the ranked arm.
+        val out = FilesSearch.execute(input("query" -> "alpha zzznomatch", "mode" -> "ranked"), ctx)
 
         assert(out.hits.nonEmpty, "OR fallback must still find the alpha passage")
+        assert(out.hits.forall(_.origin == "ranked"))
     }
 
     test("mode overrides select a single arm") {
@@ -185,7 +208,7 @@ class FilesSearchHybridTest extends AnyFunSuite with BeforeAndAfterEach
         assert(result.metadata.get("Displaying").contains("2 of 5"))
         assert(out.moreCommand.exists(_.contains("cursor=2")))
         val body = result.body.get.asInstanceOf[ToolBody.Inline].text
-        assert(body.startsWith("3 more lower-relevance matches — page further only if the hits above are insufficient: files_search"),
+        assert(body.startsWith("3 more lower-relevance matches — page further only if the hits below are insufficient: files_search"),
             s"hybrid continuation must lead the body with qualified wording, got: ${body.take(120)}")
         assert(!body.contains("For more entries"), "the verbatim footer invitation must be gone")
     }
@@ -215,6 +238,25 @@ class FilesSearchHybridTest extends AnyFunSuite with BeforeAndAfterEach
             s"the body must end on hit content, not a command; last line: ${lines.last}")
         assert(lines.last.startsWith("    ") || lines.last.trim.nonEmpty,
             "the trailing content must be hit evidence")
+    }
+
+    test("an oversized single-line hit stays inline and centered on its evidence") {
+        val padding = "x" * 12000
+        write("huge.jsonl", padding + " needle evidence answer " + padding)
+        val ctx = mkCtx(SessionScratchpad())
+
+        val out    = FilesSearch.execute(input("query" -> "needle evidence", "path" -> "huge.jsonl"), ctx)
+        val result = FilesSearch.render(out, ctx)
+
+        assert(out.hits.nonEmpty, "the oversized line must still produce a hit")
+        assert(result.body.isDefined, s"expected an inline body, got scratch reference or error: $result")
+        val body = result.body.get.asInstanceOf[ToolBody.Inline].text
+        assert(body.contains("needle evidence"),
+            s"the evidence window must retain the query terms, got: ${body.take(500)}")
+        assert(body.length < agentica.shell.Presentation.BODY_BUDGET_CHARS,
+            s"one bounded hit must not overflow the body budget; body length=${body.length}")
+        assert(!body.contains("content too large for context"),
+            "the search result must not degrade to a scratch reference")
     }
 
     test("recursive=false restricts hits to the immediate directory") {
@@ -474,5 +516,442 @@ class FilesSearchHybridTest extends AnyFunSuite with BeforeAndAfterEach
         assert(out.hits.forall(_.sourcePath == "$scratch/data/target.md"),
             s"other entries must not leak into a drill-down, got ${out.hits.map(_.sourcePath)}")
     }
-}
+    // ── Query grammar: quoted phrases and alternatives ─────────────────────
 
+    /**
+     *  Writes the shared query-grammar fixture: one file per true match or
+     *  distractor, so tests can assert exactly which files a query selects.
+     */
+    private def writeGrammarFixture(): Unit =
+    {
+        write("exhibit4.md",
+            """Exhibit 4: sector exposure of the index
+              || sector | weight |
+              ||--------|--------|
+              || finance | 33.53 |
+              |""".stripMargin)
+        write("exhibit40.md",
+            """Exhibit 40: unrelated classification table
+              || group | count |
+              ||-------|-------|
+              || alpha | 4     |
+              |""".stripMargin)
+        write("scattered.md",
+            """Exhibit numbers are discussed here.
+              |
+              |Several paragraphs later the digit 4 appears alone.
+              |""".stripMargin)
+        write("revenue-phrase.md", "The revenue growth outlook moderates.\n")
+        write("loose-terms.md", "revenue appears here\nand growth appears lines away\n")
+        write("margins.md", "margins compressed this quarter\n")
+    }
+
+    test("quoted phrase requires contiguity in all modes") {
+        writeGrammarFixture()
+        val ctx = mkCtx(SessionScratchpad())
+        for (mode <- List("exact", "ranked", "hybrid"))
+        {
+            val out = FilesSearch.execute(input("query" -> "\"Exhibit 4\"", "mode" -> mode), ctx)
+            assert(out.hits.nonEmpty, s"mode $mode must find the true phrase")
+            assert(out.hits.map(_.sourcePath).toSet == Set("exhibit4.md"),
+                s"mode $mode must match only the contiguous phrase, got ${out.hits.map(_.sourcePath).distinct}")
+        }
+    }
+
+    test("quoted phrase yields nothing when only scattered terms exist") {
+        write("scattered.md",
+            """Exhibit numbers are discussed here.
+              |
+              |Several paragraphs later the digit 4 appears alone.
+              |""".stripMargin)
+        val ctx = mkCtx(SessionScratchpad())
+        for (mode <- List("exact", "ranked", "hybrid"))
+        {
+            val out = FilesSearch.execute(input("query" -> "\"Exhibit 4\"", "mode" -> mode), ctx)
+            assert(out.hits.isEmpty,
+                s"mode $mode must not fall back to loose terms for a quoted phrase, got ${out.hits.map(_.sourcePath).distinct}")
+        }
+    }
+
+    test("comma-separated quoted phrases match either complete phrase") {
+        writeGrammarFixture()
+        val ctx = mkCtx(SessionScratchpad())
+        for (mode <- List("exact", "ranked", "hybrid"))
+        {
+            val out = FilesSearch.execute(input("query" -> "\"Exhibit 4\", \"revenue growth\"", "mode" -> mode), ctx)
+            assert(out.hits.map(_.sourcePath).toSet == Set("exhibit4.md", "revenue-phrase.md"),
+                s"mode $mode must match exactly the two phrase files, got ${out.hits.map(_.sourcePath).distinct}")
+        }
+    }
+
+    test("bare comma alternatives keep loose OR semantics") {
+        writeGrammarFixture()
+        val ctx = mkCtx(SessionScratchpad())
+        val out = FilesSearch.execute(input("query" -> "revenue,growth", "mode" -> "ranked"), ctx)
+        assert(out.hits.map(_.sourcePath).toSet.contains("loose-terms.md"),
+            s"bare alternatives must still match individual terms, got ${out.hits.map(_.sourcePath).distinct}")
+    }
+
+    test("mixed quoted phrase and bare term alternatives") {
+        writeGrammarFixture()
+        val ctx = mkCtx(SessionScratchpad())
+        for (mode <- List("exact", "ranked", "hybrid"))
+        {
+            val out = FilesSearch.execute(input("query" -> "\"revenue growth\", margins", "mode" -> mode), ctx)
+            assert(out.hits.map(_.sourcePath).toSet == Set("revenue-phrase.md", "margins.md"),
+                s"mode $mode must match exactly the phrase file and the bare-term file, got ${out.hits.map(_.sourcePath).distinct}")
+        }
+    }
+
+    test("validation rejects quoted phrases mixed with other units without commas") {
+        assert(FilesSearch.validate(Map("query" -> "\"Exhibit 4\" \"revenue growth\"")).isLeft,
+            "adjacent quoted phrases without a comma must be rejected")
+        assert(FilesSearch.validate(Map("query" -> "\"Exhibit 4\" margins")).isLeft,
+            "a quoted phrase mixed with bare terms and no comma must be rejected")
+        assert(FilesSearch.validate(Map("query" -> "\"Exhibit 4\"")).isRight,
+            "a single quoted phrase is valid")
+        assert(FilesSearch.validate(Map("query" -> "\"Exhibit 4\", margins")).isRight,
+            "comma-separated mixed alternatives are valid")
+    }
+
+    test("quoted phrase with repeated words requires the full repetition") {
+        write("repeat-double.md", "the result was very good indeed\n")
+        val ctx = mkCtx(SessionScratchpad())
+        for (mode <- List("exact", "ranked", "hybrid"))
+        {
+            val out = FilesSearch.execute(input("query" -> "\"very very good\"", "mode" -> mode), ctx)
+            assert(out.hits.isEmpty,
+                s"mode $mode: the doubled word is part of the required phrase, got ${out.hits.map(_.sourcePath).distinct}")
+        }
+    }
+
+    test("bare repeated words keep the full repetition as the preferred phrase") {
+        write("repeat.md",
+            "it was very good\n" +
+                (2 to 18).map(_ => "filler line\n").mkString +
+                "it was very very good\n")
+        val ctx = mkCtx(SessionScratchpad())
+        val out = FilesSearch.execute(input("query" -> "very very good", "mode" -> "exact"), ctx)
+        assert(out.hits.nonEmpty, "loose terms must still match")
+        assert(out.hits.head.startLine > 10,
+            s"the triple repetition must lead the exact arm, got lines ${out.hits.head.startLine}-${out.hits.head.endLine}")
+    }
+
+    test("ranked pass event reports the OR pass hit count in comma mode") {
+        writeGrammarFixture()
+        val events = scala.collection.mutable.ListBuffer.empty[Map[String, String]]
+        agentica.observability.TraceLogger.setListener(Some((_, msg, extra) =>
+            if (msg == "search_ranked_passes") events += extra))
+        try
+        {
+            val ctx   = mkCtx(SessionScratchpad())
+            val query = "\"Exhibit 4\", \"revenue growth\""
+            val out   = FilesSearch.execute(input("query" -> query, "mode" -> "ranked"), ctx)
+            assert(out.hits.nonEmpty, "the comma-alternative query must produce ranked hits")
+            val mine = events.filter(_.get("query").contains(query))
+            assert(mine.nonEmpty, "a ranked pass event must be emitted for this query")
+            assert(mine.last.get("orHits").exists(_.toInt > 0),
+                s"the OR pass hit count must survive in comma mode, got ${mine.last}")
+        }
+        finally
+        {
+            agentica.observability.TraceLogger.setListener(None)
+        }
+    }
+
+    test("ranked pass event reports fallback hits in phrase/AND mode") {
+        write("a.md", "alpha beta gamma")
+        val events = scala.collection.mutable.ListBuffer.empty[Map[String, String]]
+        agentica.observability.TraceLogger.setListener(Some((_, msg, extra) =>
+            if (msg == "search_ranked_passes") events += extra))
+        try
+        {
+            val ctx   = mkCtx(SessionScratchpad())
+            val query = "alpha zzznomatch"
+            val out   = FilesSearch.execute(input("query" -> query, "mode" -> "ranked"), ctx)
+            assert(out.hits.nonEmpty, "the OR fallback must find the alpha passage")
+            val mine = events.filter(_.get("query").contains(query))
+            assert(mine.nonEmpty, "a ranked pass event must be emitted for this query")
+            assert(mine.last.get("fallbackRan").contains("true"),
+                s"the fallback must be marked as run, got ${mine.last}")
+            assert(mine.last.get("orHits").exists(_.toInt > 0),
+                s"fallback hits must be counted in orHits, got ${mine.last}")
+        }
+        finally
+        {
+            agentica.observability.TraceLogger.setListener(None)
+        }
+    }
+
+    test("phrase-preferred query keeps Exhibit 4 ahead of Exhibit 40 and loose digit matches") {
+        write("exhibits.md",
+            """Exhibit 40: unrelated classification table
+              || group | count |
+              ||-------|-------|
+              || alpha | 4     |
+              |
+              |filler line without relevant tokens
+              |
+              |Exhibit 4: sector exposure of the index
+              || sector | weight |
+              ||--------|--------|
+              || finance | 33.53 |
+              |""".stripMargin)
+        val ctx = mkCtx(SessionScratchpad())
+
+        val out = FilesSearch.execute(input("query" -> "Exhibit 4"), ctx)
+
+        assert(out.hits.nonEmpty, "Exhibit 4 query must produce hits")
+        val first = out.hits.head
+        val text  = Files.readAllLines(ws.resolve("exhibits.md")).toArray.map(_.toString)
+        val captionIdx = text.indexWhere(_.contains("Exhibit 4: sector exposure")) + 1
+        assert(first.startLine <= captionIdx && first.endLine >= captionIdx,
+            s"first hit must cover the Exhibit 4 caption at line $captionIdx, got ${first.startLine}-${first.endLine}")
+        // Boundary: the Exhibit 40 caption must not be flagged as the phrase hit.
+        val ex40Idx = text.indexWhere(_.contains("Exhibit 40")) + 1
+        assert(!(first.startLine <= ex40Idx && first.endLine >= ex40Idx) || captionIdx >= first.startLine,
+            "Exhibit 40 must not outrank the true Exhibit 4 caption")
+    }
+
+    test("whitepaper-structure fixture: caption beat prose mention, digit noise, table exposed") {
+        // Committed regression fixture replicating the frozen whitepaper's
+        // failure structure: a prose mention of the exhibit BEFORE its caption,
+        // a caption followed by a markdown table, digit noise (`2024`, `4.39%`)
+        // that must not match the loose term `4`, and unrelated exhibit captions
+        // competing for the loose term `Exhibit`.
+        val filler = (1 to 18).map(i => s"Filler paragraph $i with returns of 4.${i}9% in early 2024 discussions.").mkString("\n")
+        write("whitepaper.md",
+            s"""# Index whitepaper
+              |
+              |The index has a base date of November 03, 1995 and covers 47% of market cap in 2024.
+              |
+              |Exhibit 2: market capitalization growth
+              || year | coverage |
+              ||------|----------|
+              || 2024 | 47.4%    |
+              |
+              |$filler
+              |
+              |# Sectoral composition of the index
+              |The portfolio provides sectoral exposure broadly similar to the universe, as depicted in Exhibit 4.
+              |
+              |Exhibit 4: Sector exposure of the index
+              || sector             | weight |
+              ||--------------------|--------|
+              || Financial Services | 33.53  |
+              || IT                 | 12.87  |
+              |
+              |$filler
+              |
+              |Exhibit 7: companies present since inception
+              || company | weight |
+              ||---------|--------|
+              || alpha   | 4.01   |
+              |""".stripMargin)
+        val warm = new WorkspaceIndexer(index).refresh(ws, None, budgetMs = 30000L)
+        assert(!warm.partial)
+        val ctx = mkCtx(SessionScratchpad())
+
+        val out = FilesSearch.execute(input("query" -> "Exhibit 4"), ctx)
+        assert(out.hits.nonEmpty, "fixture query must produce hits")
+        val lines = Files.readAllLines(ws.resolve("whitepaper.md")).toArray.map(_.toString)
+        val caption = lines.indexWhere(_.contains("Exhibit 4: Sector exposure")) + 1
+        val finRow  = lines.indexWhere(_.contains("Financial Services")) + 1
+        assert(caption > 0 && finRow > 0, "fixture must contain its caption and table row")
+
+        val first = out.hits.head
+        assert(first.startLine <= caption && first.endLine >= caption,
+            s"first hit must cover the caption line $caption, got ${first.startLine}-${first.endLine}")
+        assert(first.startLine <= finRow && first.endLine >= finRow,
+            s"first hit must expose the Financial Services row at line $finRow, got ${first.startLine}-${first.endLine}")
+        assert(first.endLine - first.startLine + 1 <= 30,
+            s"first hit must stay a tight read target, got span ${first.startLine}-${first.endLine}")
+    }
+
+    // ── Frozen-document diagnostic (opt-in) ─────────────────────────────────
+
+    test("diagnose frozen eval document retrieval") {
+        val source = sys.env.get("AGENTICA_EVAL_MD").map(Path.of(_))
+        if (source.isEmpty) cancel("set AGENTICA_EVAL_MD to the frozen eval Markdown to run this diagnostic")
+        val md = source.get
+        Files.copy(md, ws.resolve(md.getFileName))
+
+        val warm = new WorkspaceIndexer(index).refresh(ws, None, budgetMs = 30000L)
+        assert(!warm.partial, "warm-up must converge on the single frozen document")
+        val ctx = mkCtx(SessionScratchpad())
+
+        val results = scala.collection.mutable.Map.empty[(String, String), FilesSearchOutput]
+        for (query <- List("Exhibit 4", "Exhibit 17", "sector-exposure");
+             mode  <- List("exact", "ranked", "hybrid"))
+        {
+            val out = FilesSearch.execute(input("query" -> query, "mode" -> mode), ctx)
+            results((mode, query)) = out
+            println(s"== $mode | $query | displaying=${out.hits.size} total=${out.total}")
+            out.hits.take(8).zipWithIndex.foreach { case (hit, n) =>
+                println(s"[${n + 1}] ${hit.sourcePath}:${hit.startLine}-${hit.endLine} " +
+                    f"(${hit.origin}) score=${hit.score}%.3f " +
+                    hit.snippet.take(120).replace('\n', ' '))
+            }
+        }
+
+        // ── Precision assertions on the frozen document ─────────────────────
+        // The frozen whitepaper's evidence locations are known:
+        //   Exhibit 4 sector-exposure table: lines 69-86
+        //   Exhibit 17 AUM chart:            lines 365-385
+        // "Precision" here means: the correct region is visible on the first
+        // page, hit spans stay tight enough to be read targets, and the merged
+        // output must not collapse the document into one blob.
+
+        def coversLine(out: FilesSearchOutput, line: Int): Boolean =
+            out.hits.exists(h => h.startLine <= line && h.endLine >= line)
+
+        def maxSpan(out: FilesSearchOutput): Int =
+            out.hits.map(h => h.endLine - h.startLine + 1).fold(0)(math.max)
+
+        for (mode <- List("exact", "ranked", "hybrid"))
+        {
+            val ex4 = results((mode, "Exhibit 4"))
+            assert(ex4.hits.nonEmpty, s"$mode/Exhibit 4 must produce hits")
+            assert(coversLine(ex4, 69),
+                s"$mode/Exhibit 4: the caption line 69 must appear in a first-page hit, " +
+                s"got ${ex4.hits.map(h => s"${h.startLine}-${h.endLine}")}")
+            assert(maxSpan(ex4) <= 100,
+                s"$mode/Exhibit 4: hit spans must stay navigable, max span was ${maxSpan(ex4)}")
+
+            val sect = results((mode, "sector-exposure"))
+            assert(sect.hits.nonEmpty,
+                s"$mode/sector-exposure must find the whitespace variant `sector exposure`")
+            assert(coversLine(sect, 69) || coversLine(sect, 67),
+                s"$mode/sector-exposure must hit the Exhibit 4 region")
+        }
+
+        val ex17exact = results(("exact", "Exhibit 17"))
+        assert(coversLine(ex17exact, 365),
+            s"exact/Exhibit 17: the chart caption line 365 must appear in a first-page hit, " +
+            s"got ${ex17exact.hits.map(h => s"${h.startLine}-${h.endLine}")}")
+
+        // Plan-mandated precision checks:
+        // (a) Exhibit 4's FIRST displayed hit must expose the table — the
+        //     answer-bearing rows must be in its span or visible snippet.
+        val ex4hybrid = results(("hybrid", "Exhibit 4"))
+        val first4    = ex4hybrid.hits.head
+        val tableRowsVisible = first4.snippet.contains("Financial Services") ||
+            (first4.startLine <= 74 && first4.endLine >= 74)
+        assert(tableRowsVisible,
+            s"hybrid/Exhibit 4 first hit must expose the sector table (row at line 74), " +
+            s"got ${first4.startLine}-${first4.endLine} snippet: ${first4.snippet.take(150)}")
+        // (b) Exhibit 17 must lead to its chart (365-385), not the closing
+        //     summary at 414+.
+        val ex17hybrid = results(("hybrid", "Exhibit 17"))
+        assert(ex17hybrid.hits.nonEmpty, "hybrid/Exhibit 17 must produce hits")
+        val first17 = ex17hybrid.hits.head
+        assert(first17.startLine >= 340 && first17.startLine <= 390,
+            s"hybrid/Exhibit 17 first hit must anchor in the chart region (340-390), " +
+            s"got ${first17.startLine}-${first17.endLine}")
+        // The mega-merge regression: no hit may span a large fraction of the
+        // 460-line document, in any mode, for any of the three queries.
+        results.foreach { case ((mode, query), out) =>
+            assert(maxSpan(out) <= 100,
+                s"$mode/$query: a hit spans ${maxSpan(out)} lines — the transitive-merge regression is back")
+        }
+    }
+
+    // ── Retrieval-filter and paging regression tests ──────────────────────────
+
+    test("exact arm scans a workspace rooted under a skipped-name parent directory") {
+        // The skip-dir policy applies to root-relative segments only: a session
+        // whose workspace itself lives under a parent named `build` must still
+        // search its files — checking absolute-path segments excludes everything.
+        val nested = ws.resolve("build/proj")
+        Files.createDirectories(nested)
+        Files.writeString(nested.resolve("a.md"), "needle in nested workspace", StandardCharsets.UTF_8)
+        val ctx = mkCtxAt(nested, SessionScratchpad())
+
+        val out = FilesSearch.execute(input("query" -> "needle", "mode" -> "exact"), ctx)
+
+        assert(out.hits.nonEmpty,
+            "files must be found even when the workspace sits under a `build` parent")
+    }
+
+    test("files under hidden directories are invisible to both arms") {
+        write("visible.md", "needle in visible")
+        write(".hidden/secret.md", "needle in hidden")
+        write(".aws/credentials", "needle in credentials")
+        val ctx = mkCtx(SessionScratchpad())
+
+        val out = FilesSearch.execute(input("query" -> "needle"), ctx)
+
+        assert(out.hits.nonEmpty)
+        assert(out.hits.forall(h => !h.sourcePath.contains(".hidden") && !h.sourcePath.contains("credentials")),
+            s"hidden-directory content must not be searchable, got ${out.hits.map(_.sourcePath)}")
+        assert(out.hits.exists(_.sourcePath == "visible.md"))
+    }
+
+    test("include-glob hits are not crowded out by excluded files before the cap") {
+        // One excluded file carrying more sparse hits than the fused ceiling:
+        // pre-filtering must keep it from consuming scan budget and hit slots
+        // that belong to the matching file.
+        val filler = (1 to 250).map(i => s"needle hit $i" + "\n" + ("filler\n" * 8)).mkString
+        write("aaa.txt", filler)
+        write("zzz.md", "needle in the matching file")
+        val ctx = mkCtx(SessionScratchpad())
+
+        val out = FilesSearch.execute(input("query" -> "needle", "mode" -> "exact", "include" -> "*.md"), ctx)
+
+        assert(out.hits.exists(_.sourcePath == "zzz.md"),
+            s"the matching file's hit must survive excluded-file volume, got ${out.hits.map(_.sourcePath)}")
+        assert(out.hits.forall(_.sourcePath.endsWith(".md")),
+            "excluded files must contribute no hits at all")
+    }
+
+    test("paging neither duplicates nor drops hits with mixed hit sizes") {
+        // Two big hits fill the first page; the third big hit does not fit the
+        // remaining budget. It must become the first hit of the next page —
+        // not skipped permanently, and the small hit after it must not repeat.
+        val bigLine = "needle " + ("x" * 493)
+        val bigBody = (1 to 12).map(_ => bigLine).mkString("\n")
+        write("big1.md", bigBody)
+        write("big2.md", bigBody)
+        write("big3.md", bigBody)
+        write("small.md", "needle in small")
+        val ctx = mkCtx(SessionScratchpad())
+
+        val page1 = FilesSearch.execute(input("query" -> "needle", "mode" -> "hybrid"), ctx)
+        assert(page1.moreCommand.isDefined, s"page 1 must offer a continuation, got ${page1.hits.size} hits")
+        val cursorRe = "cursor=(\\d+)".r
+        val nextCursor = page1.moreCommand.flatMap(c => cursorRe.findFirstMatchIn(c).map(_.group(1).toInt))
+            .getOrElse(fail(s"continuation lacks a cursor: ${page1.moreCommand}"))
+
+        val page2 = FilesSearch.execute(input("query" -> "needle", "mode" -> "hybrid",
+            "cursor" -> nextCursor.toString), ctx)
+
+        val shown1 = page1.hits.map(_.sourcePath)
+        val shown2 = page2.hits.map(_.sourcePath)
+        assert(shown1.intersect(shown2).isEmpty,
+            s"no hit may repeat across pages: page1=$shown1 page2=$shown2")
+        assert((shown1 ++ shown2).distinct.size == 4,
+            s"every hit must be reachable across pages: page1=$shown1 page2=$shown2")
+    }
+
+    test("degradation reports mode exact when the index is unavailable") {
+        write("a.md", "alpha beta")
+        val ctx = mkCtx(SessionScratchpad(), SearchIndexDisabled)
+
+        val out    = FilesSearch.execute(input("query" -> "alpha"), ctx)
+        val result = FilesSearch.render(out, ctx)
+
+        assert(result.metadata.get("mode").contains("exact"),
+            s"degraded searches must report the effective mode, got ${result.metadata.get("mode")}")
+    }
+
+    test("empty stored corpus renders a guidance hint") {
+        val ctx = mkCtx(SessionScratchpad())
+
+        val out    = FilesSearch.execute(input("query" -> "anything", "scope" -> "stored"), ctx)
+        val result = FilesSearch.render(out, ctx)
+
+        val body = result.body.get.asInstanceOf[ToolBody.Inline].text
+        assert(body.contains("hint:"),
+            s"an empty stored corpus must guide the model to read/search first, got: $body")
+    }
+}

@@ -5,16 +5,17 @@
  *  Agentica eval output folders.
  *
  *  Usage (run from the project root; note the `--` separator before arguments):
- *    scala backend/src/test/scala/agentica/eval/eval-report.sc
- *    scala backend/src/test/scala/agentica/eval/eval-report.sc -- /path/to/evals
- *    scala backend/src/test/scala/agentica/eval/eval-report.sc -- <run-dir-A> <run-dir-B>   # side-by-side comparison
+ *    scala run backend/src/test/scala/agentica/eval/eval-report.sc --
+ *    scala run backend/src/test/scala/agentica/eval/eval-report.sc -- /path/to/evals
+ *    scala run backend/src/test/scala/agentica/eval/eval-report.sc -- <run-dir-A> <run-dir-B>   # side-by-side comparison
  *
  *  Or, if your working directory is `backend/`:
- *    scala src/test/scala/agentica/eval/eval-report.sc
+ *    scala run src/test/scala/agentica/eval/eval-report.sc --
  *
- *  The script scans `<evals-root>/doc-eval-*` directories.  Each run folder is
- *  expected to contain one or more document-stem subdirectories, each with provider
- *  directories that hold `manifest.json` and per-session `summary.json` files.
+ *  The script scans `<evals-root>/doc-eval-*` state workspace directories. New
+ *  runs keep per-session `summary.json`/`questions.json` files in the parallel
+ *  `<agentica-data>/logs/<run-id>/` artifact tree; legacy runs keep them inside
+ *  the state tree. Both layouts are read, with artifact-tree copies preferred.
  */
 
 import java.nio.file.{Files, Path, Paths}
@@ -46,6 +47,21 @@ val EvalsRoot: Path =
             Paths.get(state).resolve("evals").toAbsolutePath.normalize()
     }
 }
+
+/** Agentica data directory, mirroring the backend's platform defaults. */
+val DataDir: Path =
+    sys.env.get("AGENTICA_DATA_DIR").map(Paths.get(_)).getOrElse {
+        val os = sys.props("os.name").toLowerCase
+        if os.contains("win") then
+            Paths.get(sys.env.getOrElse("APPDATA", Home), "Agentica")
+        else if os.contains("mac") then
+            Paths.get(Home, "Library", "Application Support", "Agentica")
+        else
+            Paths.get(Home, ".local", "share", "Agentica")
+    }.toAbsolutePath.normalize()
+
+/** Root containing per-eval artifact trees. */
+val EvalLogsRoot: Path = DataDir.resolve("logs").toAbsolutePath.normalize()
 
 /** Extracts a concise host identifier from an endpoint URL.
  *
@@ -163,7 +179,10 @@ private def fmtSummary(
     )
 
     // Skip synthetic/smoke entries that carry no real provider configuration.
-    if (llm == "?" || vlm == "?") then return None
+    val syntheticEndpoint = manifest.exists { m =>
+        List("llmBaseURL", "vlmBaseURL").flatMap(k => strOpt(m, k)).exists(_.contains(".invalid"))
+    }
+    if (llm == "?" || vlm == "?" || syntheticEndpoint) then return None
 
     val judge = fmtModel(
         manifest.flatMap(m => strOpt(m, "judgeModel")),
@@ -366,6 +385,40 @@ private def runSortKey(name: String): (String, Int) =
         case None    => (name, 0)
     }
 
+/** Returns the parallel logs artifact tree for a state run directory. */
+private def artifactRunDir(runDir: Path): Path =
+    EvalLogsRoot.resolve(runDir.getFileName.toString)
+
+/** Stable document/provider/session identity of a sweep file, independent of root. */
+private def sweepKey(path: Path): String =
+{
+    val session  = path.getParent
+    val provider = Option(session).map(_.getParent).orNull
+    val doc      = Option(provider).map(_.getParent).orNull
+    if doc == null then session.getFileName.toString
+    else s"${doc.getFileName}/${provider.getFileName}/${session.getFileName}"
+}
+
+/** Finds canonical `summary.json` files in the new logs tree and legacy state tree. */
+private def summaryFilesFor(runDir: Path): List[Path] =
+{
+    val normalized = runDir.toAbsolutePath.normalize()
+    val roots = List(artifactRunDir(normalized), normalized).distinct.filter(Files.isDirectory(_))
+    val found = roots.flatMap(root => walkFiles(root).filter(_.getFileName.toString == "summary.json"))
+    found.groupBy(sweepKey).toList.sortBy(_._1).map { case (_, paths) => paths.head }
+}
+
+/** Reads the provider manifest from the state tree corresponding to one sweep summary. */
+private def manifestForSummary(runDir: Path, summaryPath: Path): Option[ujson.Value] =
+{
+    val session  = summaryPath.getParent
+    val provider = Option(session).map(_.getParent).orNull
+    val doc      = Option(provider).map(_.getParent).orNull
+    if doc == null then None
+    else readJson(runDir.resolve(doc.getFileName.toString)
+        .resolve(provider.getFileName.toString).resolve("manifest.json"))
+}
+
 /** Aggregated metrics for one sweep in comparison mode. */
 case class SweepMetrics(
     key:      String,   // docFile / providerLabel / sessionType
@@ -385,12 +438,10 @@ case class SweepMetrics(
  */
 private def collectMetrics(runDir: Path): List[SweepMetrics] =
 {
-    walkFiles(runDir)
-        .filter(p => p.getFileName.toString == "summary.json")
-        .sortBy(_.toString)
+    summaryFilesFor(runDir)
         .flatMap { summaryPath =>
             val summary  = readJson(summaryPath).getOrElse(ujson.Obj())
-            val manifest = readJson(summaryPath.getParent.getParent.resolve("manifest.json"))
+            val manifest = manifestForSummary(runDir, summaryPath)
             val llm = fmtModel(
                 manifest.flatMap(m => strOpt(m, "llmModel")),
                 manifest.flatMap(m => strOpt(m, "llmBaseURL"))
@@ -399,7 +450,10 @@ private def collectMetrics(runDir: Path): List[SweepMetrics] =
                 manifest.flatMap(m => strOpt(m, "vlmModel")),
                 manifest.flatMap(m => strOpt(m, "vlmBaseURL"))
             )
-            if llm == "?" || vlm == "?" then None
+            val syntheticEndpoint = manifest.exists { m =>
+                List("llmBaseURL", "vlmBaseURL").flatMap(k => strOpt(m, k)).exists(_.contains(".invalid"))
+            }
+            if llm == "?" || vlm == "?" || syntheticEndpoint then None
             else
             {
                 val label     = strOpt(summary, "providerLabel").getOrElse("?")
@@ -487,16 +541,12 @@ var totalRuns   = 0
 var totalSweeps = 0
 
 runDirs.foreach { runDir =>
-    val summaries = walkFiles(runDir)
-        .filter(p => p.getFileName.toString == "summary.json")
-        .sortBy(_.toString)
+    val summaries = summaryFilesFor(runDir)
 
     val entries = summaries.flatMap { summaryPath =>
         val summary     = readJson(summaryPath).getOrElse(ujson.Obj())
-        // summary.json lives at .../provider/session/summary.json
-        val providerDir = summaryPath.getParent.getParent
         val sessionType = summaryPath.getParent.getFileName.toString
-        val manifest    = readJson(providerDir.resolve("manifest.json"))
+        val manifest    = manifestForSummary(runDir, summaryPath)
         val searches    = classifySearches(summaryPath.getParent.resolve("questions.json"))
         fmtSummary(summary, manifest, sessionType).map { text =>
             searches.map(s => text + "\n    " + s.render).getOrElse(text)
