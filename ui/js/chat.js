@@ -126,8 +126,23 @@ const Chat = (() => {
 
         const cmdEl = document.createElement('div');
         cmdEl.className = 'agent-tool-cmd';
-        cmdEl.textContent = command;
+        const cmdText = document.createElement('span');
+        cmdText.className = 'agent-tool-cmd-text';
+        cmdText.textContent = command;
+        cmdEl.appendChild(cmdText);
+        const pctEl = document.createElement('span');
+        pctEl.className = 'agent-tool-progress-pct';
+        cmdEl.appendChild(pctEl);
         chip.appendChild(cmdEl);
+
+        // Thin progress strip under the header — hidden until the first
+        // tool_progress event arrives, removed again on tool_result.
+        const trackEl = document.createElement('div');
+        trackEl.className = 'agent-tool-progress';
+        const fillEl = document.createElement('div');
+        fillEl.className = 'agent-tool-progress-fill';
+        trackEl.appendChild(fillEl);
+        chip.appendChild(trackEl);
 
         const resultEl = document.createElement('div');
         resultEl.className = 'agent-tool-result';
@@ -394,13 +409,22 @@ const Chat = (() => {
       },
       onToolProgress: ({ message, current, total }) => {
         if (currentToolResultEl) {
-          const pct = Math.round((current / total) * 100);
-          currentToolResultEl.textContent = `${message} (${pct}%)`;
+          const chip  = currentToolResultEl.parentElement;
+          const track = chip.querySelector('.agent-tool-progress');
+          const fill  = chip.querySelector('.agent-tool-progress-fill');
+          const pctEl = chip.querySelector('.agent-tool-progress-pct');
+          const pct   = total > 0 ? Math.min(100, Math.round((current / total) * 100)) : 0;
+          track.classList.add('active');
+          fill.style.width = pct + '%';
+          pctEl.textContent = `${message} · ${pct}%`;
         }
         messagesEl.scrollTop = messagesEl.scrollHeight;
       },
       onToolResult: ({ tool, output }) => {
         if (currentToolResultEl) {
+          const chip = currentToolResultEl.parentElement;
+          chip.querySelector('.agent-tool-progress')?.classList.remove('active');
+          chip.querySelector('.agent-tool-progress-pct').textContent = '';
           currentToolResultEl.textContent = output;
           currentToolResultEl.classList.add(output.includes('\nerror:') ? 'error' : 'ok');
           currentToolResultEl = null;

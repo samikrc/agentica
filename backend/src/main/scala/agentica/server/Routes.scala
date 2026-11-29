@@ -50,8 +50,8 @@ class Routes(
     // is shared across HTTP and agent threads. Maps runId → cancellation flag.
     private val cancelFlags = TrieMap.empty[String, java.util.concurrent.atomic.AtomicBoolean]
     // TrieMap is Scala stdlib's concrete concurrent Map with Option lookups; this registry
-    // is shared across HTTP and agent threads. Values remain buffered blocking SSE streams.
-    private val sseQueues = TrieMap.empty[String, java.util.concurrent.LinkedBlockingQueue[String]]
+    // is shared across HTTP and agent threads. Maps runId → SSE event queue.
+    private val sseQueues = TrieMap.empty[String, SSEEventQueue]
     // TrieMap is Scala stdlib's concrete concurrent Map with Option lookups; this registry
     // is shared across HTTP and agent threads. Maps runId → PermissionCoordinator instance.
     private val permissionCoordinators = TrieMap.empty[String, PermissionCoordinator]
@@ -372,7 +372,7 @@ class Routes(
                     val userMsg   = messageStore.append(id, MessageRole.User, content)
                     val history   = messageStore.listForSession(id).dropRight(1)
                     val cancel          = java.util.concurrent.atomic.AtomicBoolean(false)
-                    val queue           = java.util.concurrent.LinkedBlockingQueue[String](1024)
+                    val queue           = new SSEEventQueue(capacity = 1024, reservedSlots = 64, traceId = traceId, runId = runId)
                     val permissionCoordinator = new PermissionCoordinator(runId)
                     cancelFlags.put(runId, cancel)
                     sseQueues.put(runId, queue)
@@ -391,7 +391,7 @@ class Routes(
                                     traceId         = traceId,
                                     cancelFlag      = cancel,
                                     permissionCoordinator = permissionCoordinator,
-                                    emitToken       = tok => if (!cancel.get()) queue.offer(sseEvent("token", tok)),
+                                    emitToken       = tok => if (!cancel.get()) queue.offerData(sseEvent("token", tok)),
                                     emitEvent  = ev =>
                                     {
                                         val eventStr = ev match
@@ -432,11 +432,15 @@ class Routes(
                                                 val msgJson  = ujson.Str(msg).render()
                                                 sseEvent("tool_progress", s"""{"tool":$toolJson,"message":$msgJson,"current":$cur,"total":$total}""")
                                         }
-                                        queue.offer(eventStr)
+                                        ev match
+                                        {
+                                            case AgentEvent.ToolProgress(_, _, _, _) => queue.offerData(eventStr)
+                                            case _                                   => queue.offerControl(eventStr)
+                                        }
                                         ev match
                                         {
                                             case AgentEvent.Final(_, _) | AgentEvent.Cancelled | AgentEvent.AgentError(_) =>
-                                                queue.offer(sseEvent("done", "{}"))
+                                                queue.offerControl(sseEvent("done", "{}"))
                                             case AgentEvent.PermissionRequired(_, _, _, _) => ()
                                             case _ => ()
                                         }
@@ -448,8 +452,8 @@ class Routes(
                                 case t: Throwable =>
                                     val msg = Option(t.getMessage).getOrElse(t.getClass.getName)
                                     TraceLogger.error(traceId, "run_error", Map("error" -> msg, "type" -> t.getClass.getName))
-                                    queue.offer(sseEvent("error", s"""{"message":${ujson.Str(msg).render()}}"""))
-                                    queue.offer(sseEvent("done", "{}"))
+                                    queue.offerControl(sseEvent("error", s"""{"message":${ujson.Str(msg).render()}}"""))
+                                    queue.offerControl(sseEvent("done", "{}"))
                             }
                             finally
                             {
@@ -497,17 +501,28 @@ class Routes(
                         val writable: geny.Writable = (out: java.io.OutputStream) =>
                         {
                             var done = false
-                            while !done do
+                            try
                             {
-                                val ev = queue.take()  // blocks on virtual thread — safe with Loom
-                                out.write(ev.getBytes("UTF-8"))
-                                out.flush()
-                                if (ev.contains("event: done") || ev.contains("event: final") || ev.contains("event: cancelled"))
+                                while (!done)
                                 {
-                                    done = true
+                                    val ev = queue.take()  // blocks on virtual thread — safe with Loom
+                                    out.write(ev.getBytes("UTF-8"))
+                                    out.flush()
+                                    if (ev.contains("event: done") || ev.contains("event: final") || ev.contains("event: cancelled"))
+                                    {
+                                        done = true
+                                    }
                                 }
                             }
-                            sseQueues.remove(runId)
+                            catch
+                            {
+                                case _: java.io.IOException =>
+                                    done = true
+                            }
+                            finally
+                            {
+                                sseQueues.remove(runId)
+                            }
                         }
                         withCORS(Response(
                             writable,

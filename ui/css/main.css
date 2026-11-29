@@ -434,6 +434,31 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
   user-select: none;
 }
 .agent-tool-cmd::before { content: '⚙'; margin-right: 6px; }
+.agent-tool-cmd-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.agent-tool-progress-pct {
+  margin-left: auto;
+  padding-left: 8px;
+  flex-shrink: 0;
+  color: var(--text-dim);
+  font-size: 10px;
+  white-space: nowrap;
+}
+.agent-tool-progress {
+  display: none;
+  height: 3px;
+  background: var(--border);
+}
+.agent-tool-progress.active { display: block; }
+.agent-tool-progress-fill {
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+  transition: width 0.3s ease;
+}
 .agent-tool-result {
   display: none;
   padding: 6px 8px;

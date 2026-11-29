@@ -34,6 +34,24 @@ object BackendServer extends cask.Main
     // This must be set before any PDFBox or ImageIO class is loaded.
     System.setProperty("java.awt.headless", "true")
 
+    // Eagerly initialise log4j's LogManager in a controlled context. PDFBox/POI reach
+    // log4j indirectly through commons-logging's Log4jApiLogFactory, and Undertow's JBoss
+    // Logging probes it during provider detection — in the fat-jar launch the first touch
+    // otherwise happens inside third-party static initialisers, where the clinit fails and
+    // the JVM permanently poisons the class (every later PDF conversion then dies with
+    // "Could not initialize class org.apache.logging.log4j.LogManager"). Initialising it
+    // here, before any of those paths run, initialises the class once and for all.
+    // Failure is non-fatal: logging degrades, the server still starts.
+    try
+    {
+        Class.forName("org.apache.logging.log4j.LogManager")
+    }
+    catch
+    {
+        case t: Throwable =>
+            System.err.println(s"[startup] warning: log4j initialisation failed — PDF/DOCX conversion may be unavailable: $t")
+    }
+
     /** Binds a [[java.net.ServerSocket]] on port 0 to let the OS pick a free port,
      *  then immediately releases the socket and returns the port number.
      */

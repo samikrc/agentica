@@ -44,7 +44,7 @@ Goal: provide a working local app that runs as a JVM backend plus browser UI.
 - [ ] Generalize static asset serving beyond `/css/*` and `/js/*` if additional asset folders are added.
 - [ ] Decide whether launch scripts should auto-open the browser or only print the URL.
 - [ ] Add a basic smoke-test checklist for browser mode.
-- [ ] `tool_progress` SSE indicator is unreliable — debug end-to-end (tool emits `AgentEvent.ToolProgress` → `Routes` serialises `tool_progress` → `api.js` handler → `chat.js` chip render). Observed: progress updates frequently fail to appear or stall. Needed before relying on it for long operations; AG-31 emits progress opportunistically but does not depend on it.
+- [x] *(Landed, branch `sr-AG-62-tool-progress-sse`)* `tool_progress` SSE indicator is unreliable — debug end-to-end (tool emits `AgentEvent.ToolProgress` → `Routes` serialises `tool_progress` → `api.js` handler → `chat.js` chip render). Root cause: events flowed correctly end-to-end but rendered into the `display: none` collapsed result area; fixed with a visible progress bar + percent in the chip header, plus SSE queue drop logging and the fat-jar log4j class-poisoning fix that was blocking conversion entirely.
 
 ---
 
@@ -431,5 +431,5 @@ Ordered by enables-most → cost-per-point → trigger-driven. Items 1–3 land 
 - [ ] Begin Phase 3 Stage C: `files.write_markdown`, `files.markdown_to_docx`, `files.markdown_to_pdf` via LibreOffice headless.
 - [ ] Phase 4 vision tools (`vision.describe`, `vision.extract_text`) — low cost now that the VLM provider path is proven.
 - [ ] Add UI smoke tests for streamed agent events.
-- [ ] *(In progress, AG-38, branch `sr-AG-38-prompt-hash-cache-key`)* Include transcription-prompt hash in the Markdown cache key so prompt edits invalidate stale cached transcriptions automatically.
+- [x] *(Landed, PR #8)* Include transcription-prompt hash in the Markdown cache key so prompt edits invalidate stale cached transcriptions automatically.
 - [x] *(Landed)* Chart transcription gap: root cause was prompt-induced silent chart skipping, not VLM capability or resolution. `PageVisionTranscriber.defaultPrompt` now requires every visual to produce output (data table, description, or explicit marker); verified on Exhibit 10/11 of the Nifty whitepaper — all 24 yearly values extracted, eval answers flipped correct. Residual: per-value misreads (2015/2016 swap, Exhibit 17 date label) may warrant a validation pass later.
