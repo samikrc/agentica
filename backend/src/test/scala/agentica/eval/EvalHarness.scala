@@ -12,6 +12,7 @@ import agentica.settings.AppSettings
 import agentica.shell.{CommandRegistry, SessionScratchpad, VirtualShell}
 import agentica.testutil.LMStudioClient
 import agentica.tools.{AgentResponse, ExecutionContext, ToolBody}
+import agentica.search.{SearchIndex, SearchIndexImpl, WorkspaceIndexer}
 import agentica.tools.files.{FilesList, FilesRead, FilesReadDOCXToMarkdown, FilesReadDOCXToMarkdownInput, FilesReadPDFToMarkdown, FilesReadPDFToMarkdownInput, FilesReadPPTXToMarkdown, FilesReadPPTXToMarkdownInput, FilesSearch, FilesStat, FilesWrite}
 import agentica.tools.memory.{MemoryGet, MemoryList, MemorySet}
 import ujson.*
@@ -80,6 +81,8 @@ case class EvalProviderConfig(
  *  @param conversionTimeoutMs Timeout applied to document-to-Markdown conversion.
  *  @param reuseMarkdownCache Whether matching cached Markdown may skip conversion.
  *  @param markdownCache     Cache decision details; `None` when conversion never ran.
+ *  @param evalArtifactsDir  Provider-level directory in the per-run eval logs tree
+ *                           where questions, summaries, and traces are written.
  */
 case class ProviderManifest(
     providerLabel:      String,
@@ -95,7 +98,8 @@ case class ProviderManifest(
     reuseMarkdownCache: Boolean,
     markdownCache:      Option[MarkdownCacheInfo] = None,
     startTimestamp:     String = Instant.now().toString,
-    endTimestamp:       Option[String] = None
+    endTimestamp:       Option[String] = None,
+    evalArtifactsDir:   Option[String] = None
 )
 
 /**
@@ -603,7 +607,9 @@ case class AnswerResult(
     judgeStatus:      JudgeStatus,
     judgeVerdict:     Option[JudgeVerdict],
     attempts:         Int,
-    judgeAttempts:    Int
+    judgeAttempts:    Int,
+    allAttemptToolCounts: Map[String, Int] = Map.empty,
+    llmUsage:             Option[ujson.Value] = None
 )
 
 /**
@@ -675,6 +681,19 @@ object EvalHarness
             .get
     }
 
+    /**
+     *  Returns the per-eval artifact root under the application logs directory.
+     *
+     *  The state eval tree holds searchable session workspaces; this parallel
+     *  logs tree holds measurement artifacts so incremental traces cannot become
+     *  retrieval corpus content. The run directory name is the linking key.
+     *
+     *  @param rootWorkDir  State workspace root created by [[createEvalWorkDir]].
+     *  @return             Existing-or-newly-created logs directory for the same run id.
+     */
+    private[eval] def evalLogsRoot(rootWorkDir: Path): Path =
+        Files.createDirectories(AppDirs.logsDir.resolve(rootWorkDir.getFileName.toString))
+
     // ─── In-memory store stubs ─────────────────────────────────────────────────
 
     /**
@@ -723,10 +742,10 @@ object EvalHarness
         }
     }
 
-    private case class EvalAgent(loop: AgentLoop, runStore: CapturingRunStore, accounting: CapturingTokenAccounting)
+    private case class EvalAgent(loop: AgentLoop, runStore: CapturingRunStore, accounting: CapturingTokenAccounting, searchIndex: SearchIndex)
 
     /** Per-call metrics for one primary-LLM invocation (judge calls excluded). */
-    private case class LLMCallMetrics(model: String, promptTokens: Int, completionTokens: Int, latencyMs: Long)
+    private case class LLMCallMetrics(traceId: String, model: String, promptTokens: Int, completionTokens: Int, latencyMs: Long)
 
     /** Aggregated LLM usage over a span of recorded calls. */
     private case class LLMUsage(calls: Int, promptTokens: Int, completionTokens: Int, latencyMs: Long)
@@ -749,9 +768,20 @@ object EvalHarness
          */
         override def record(traceId: String, sessionId: String, llmResponse: LLMResponse): Unit =
             buf.synchronized {
-                buf += LLMCallMetrics(llmResponse.model, llmResponse.promptTokens,
+                buf += LLMCallMetrics(traceId, llmResponse.model, llmResponse.promptTokens,
                                       llmResponse.completionTokens, llmResponse.latencyMs)
             }
+
+        /**
+         *  Aggregates usage for one agent turn.
+         *  @param traceId  Trace identifier of the turn.
+         *  @return         Aggregated [[LLMUsage]] for that trace; zeros when absent.
+         */
+        def usageForTrace(traceId: String): LLMUsage =
+        {
+            val rs = buf.synchronized { buf.filter(_.traceId == traceId).toList }
+            LLMUsage(rs.size, rs.map(_.promptTokens).sum, rs.map(_.completionTokens).sum, rs.map(_.latencyMs).sum)
+        }
 
         /**
          *  Returns the current record count; pair with [[usageSince]] to scope
@@ -878,6 +908,7 @@ object EvalHarness
         ensureToolIndexApplied()
         val runStore   = new CapturingRunStore()
         val accounting = new CapturingTokenAccounting()
+        val searchIndex = makeSearchIndex()
         val loop = new AgentLoop(
             initialLLMProvider = llm,
             initialVLMProvider = vlm,
@@ -889,9 +920,57 @@ object EvalHarness
             settings           = settings,
             scopeStore         = new AutoGrantScopeStore(),
             memoryStore        = new StubMemoryStore(),
-            sessionStore       = new StubSessionStore()
+            sessionStore       = new StubSessionStore(),
+            searchIndex        = searchIndex
         )
-        EvalAgent(loop, runStore, accounting)
+        EvalAgent(loop, runStore, accounting, searchIndex)
+    }
+
+    /**
+     *  Builds a file-backed search index for one provider run.
+     *  @return  Initialised [[SearchIndexImpl]] over a temporary SQLite file.
+     */
+    private def makeSearchIndex(): SearchIndex =
+    {
+        val tmp = Files.createTempFile("eval-search-index", ".sqlite")
+        tmp.toFile.deleteOnExit()
+        // One connection per call: the index closes each connection after use.
+        val url = s"jdbc:sqlite:${tmp.toAbsolutePath}"
+        val idx = SearchIndexImpl(() => java.sql.DriverManager.getConnection(url))
+        idx.init()
+        idx
+    }
+
+    /**
+     *  Indexes one workspace outside any agent run so the first question's
+     *  searches start against converged rows. Workspace rows are keyed by root
+     *  with empty session/run ids, so they survive the per-run computed-row
+     *  purge and warm every question and session type rooted at the same
+     *  directory. A throwaway `files_search` cannot substitute here: the run
+     *  executing it would purge only its own computed rows, but the workspace
+     *  rows it lazily creates are keyed identically either way — indexing
+     *  directly is simply the explicit, budget-controlled form.
+     *  @param index  Provider run's shared index.
+     *  @param root   Workspace root to index (the sweep directory).
+     */
+    private def warmWorkspaceIndex(index: SearchIndex, root: Path): Option[ujson.Value] =
+    {
+        if (!index.isAvailable) return None
+        val indexer = new WorkspaceIndexer(index)
+        var stats   = indexer.refresh(root, None, budgetMs = 30000)
+        var passes  = 1
+        while (stats.partial && passes < 5)
+        {
+            stats = indexer.refresh(root, None, budgetMs = 30000)
+            passes += 1
+        }
+        log(s"Index warm-up: indexed=${stats.indexed} pending=${stats.pending} partial=${stats.partial} passes=$passes")
+        Some(ujson.Obj(
+            "indexed" -> ujson.Num(stats.indexed.toDouble),
+            "pending" -> ujson.Num(stats.pending.toDouble),
+            "partial" -> ujson.Bool(stats.partial),
+            "passes"  -> ujson.Num(passes.toDouble)
+        ))
     }
 
     /**
@@ -1094,7 +1173,7 @@ object EvalHarness
         log(s"  Retrying timed-out question after ${delayMs}ms: ${question.take(60)}")
         Thread.sleep(delayMs)
         val retried = answerQuestion(question, markdownRelPath, agent, session, history, timeoutMs)
-        retried.copy(attempts = 2)
+        retried.copy(attempts = 2, priorAttempts = List(first))
     }
 
     /**
@@ -1102,13 +1181,23 @@ object EvalHarness
      *  tool usage, and the turn outcome.
      */
     private case class TurnResult(
-        actual:     String,
-        thoughts:   String,
-        toolCalls:  List[ToolCall],
-        toolCounts: Map[String, Int],
-        status:     AnswerStatus,
-        attempts:   Int = 1
+        actual:        String,
+        thoughts:      String,
+        toolCalls:     List[ToolCall],
+        toolCounts:    Map[String, Int],
+        status:        AnswerStatus,
+        attempts:      Int           = 1,
+        traceId:       String        = "",
+        priorAttempts: List[TurnResult] = Nil
     )
+    {
+        /** This turn and any earlier timed-out attempts, oldest first. */
+        def allAttempts: List[TurnResult] = priorAttempts ++ List(this)
+
+        /** Tool counts summed across every attempt, not just the final one. */
+        def allAttemptToolCounts: Map[String, Int] =
+            allAttempts.flatMap(_.toolCounts.toList).groupMapReduce(_._1)(_._2)(_ + _)
+    }
 
     /**
      *  Returns true if `t` or any exception in its cause chain represents a timeout
@@ -1221,14 +1310,14 @@ object EvalHarness
             terminalEvent.get() match
             {
                 case Some(AgentEvent.Final(_, _)) =>
-                    TurnResult(actual, thoughts, toolCalls, toolCounts, AnswerStatus.Answered)
+                    TurnResult(actual, thoughts, toolCalls, toolCounts, AnswerStatus.Answered, traceId = traceId)
                 case Some(AgentEvent.AgentError(message)) =>
                     log(s"Agent turn terminal error traceId=$traceId: $message")
-                    TurnResult(s"[Agent error: $message]", thoughts, toolCalls, toolCounts, AnswerStatus.Error)
+                    TurnResult(s"[Agent error: $message]", thoughts, toolCalls, toolCounts, AnswerStatus.Error, traceId = traceId)
                 case Some(AgentEvent.Cancelled) =>
-                    TurnResult("[Agent turn cancelled]", thoughts, toolCalls, toolCounts, AnswerStatus.Error)
+                    TurnResult("[Agent turn cancelled]", thoughts, toolCalls, toolCounts, AnswerStatus.Error, traceId = traceId)
                 case _ =>
-                    TurnResult("[Agent turn ended without a terminal event]", thoughts, toolCalls, toolCounts, AnswerStatus.Error)
+                    TurnResult("[Agent turn ended without a terminal event]", thoughts, toolCalls, toolCounts, AnswerStatus.Error, traceId = traceId)
             }
         }
         catch
@@ -1241,14 +1330,14 @@ object EvalHarness
                 permissionCoordinator.close()
                 val (actual, thoughts) = splitAnswer
                 val (toolCalls, toolCounts) = capturedTools
-                TurnResult(actual, thoughts, toolCalls, toolCounts, AnswerStatus.Timeout)
+                TurnResult(actual, thoughts, toolCalls, toolCounts, AnswerStatus.Timeout, traceId = traceId)
             case t: Throwable =>
                 log(s"Agent turn ERROR traceId=$traceId ${t.getClass.getSimpleName}: ${t.getMessage}")
                 future.cancel(true)
                 permissionCoordinator.close()
                 val (toolCalls, toolCounts) = capturedTools
                 val status = if (isTimeoutCause(t)) AnswerStatus.Timeout else AnswerStatus.Error
-                TurnResult(s"[Agent turn error: ${t.getClass.getSimpleName}: ${t.getMessage}]", "", toolCalls, toolCounts, status)
+                TurnResult(s"[Agent turn error: ${t.getClass.getSimpleName}: ${t.getMessage}]", "", toolCalls, toolCounts, status, traceId = traceId)
         }
     }
 
@@ -1498,12 +1587,200 @@ object EvalHarness
     // ─── High-level orchestration ──────────────────────────────────────────────────
 
     /**
+     *  Hashes text with SHA-256 and renders the digest as lowercase hex.
+     *  @param text  Content to hash.
+     *  @return      Hex digest.
+     */
+    private def sha256Hex(text: String): String =
+    {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+        digest.map("%02x".format(_)).mkString
+    }
+
+    /**
+     *  Parsed hit header from a rendered `files_search` body.
+     *
+     *  The path group is deliberately greedy and the structural suffix
+     *  (`lines a-b score s (origin)`) anchors the match from the right, so
+     *  paths containing spaces — common in real document names such as
+     *  `IT Support Analyst - India.md` — parse correctly. A pathological path
+     *  itself containing the full `lines N-M score S (origin)` suffix would
+     *  mis-split; document names do not carry that shape in practice.
+     */
+    private[eval] val SearchHitRe =
+        "^\\[(\\d+)\\]\\s+(.*\\S)\\s+lines\\s+(\\d+)-(\\d+)\\s+score\\s+([0-9.]+)\\s+\\(([^)]+)\\)$".r
+
+    /**
+     *  In-process capture of execution-level observability events, keyed by trace.
+     *
+     *  `search_executed` and `search_ranked_passes` events carry what the
+     *  model-visible output cannot: index state, per-pass hit counts, fallback
+     *  usage. The harness joins them into `tool-trace.jsonl` records by traceId
+     *  and emission order — within a trace, each search emits at most one
+     *  `search_ranked_passes` immediately before its `search_executed`.
+     */
+    private val searchEventLog = mutable.Map.empty[String, mutable.ListBuffer[(String, Map[String, String])]]
+
+    /**
+     *  Installs the [[agentica.observability.TraceLogger]] listener feeding [[searchEventLog]].
+     *  Idempotent; the listener only appends and never logs, so it cannot deadlock
+     *  the emitter lock.
+     */
+    private def installSearchEventCapture(): Unit =
+    {
+        agentica.observability.TraceLogger.setListener(Some((traceId, msg, extra) =>
+            if (msg == "search_executed" || msg == "search_ranked_passes")
+                searchEventLog.synchronized {
+                    searchEventLog.getOrElseUpdate(traceId, mutable.ListBuffer.empty) += ((msg, extra))
+                }))
+    }
+
+    /**
+     *  Extracts the per-trace search event pairs for joining into tool-trace records.
+     *  Pairs each `search_executed` with the nearest preceding `search_ranked_passes`
+     *  since the previous `search_executed`, in emission order.
+     *  @param traceId  Trace whose events to pair.
+     *  @return         `(executed, passesOrEmpty)` field maps in call order.
+     */
+    private def searchEventsFor(traceId: String): List[(Map[String, String], Map[String, String])] =
+    {
+        val events = searchEventLog.synchronized {
+            searchEventLog.get(traceId).map(_.toList).getOrElse(Nil)
+        }
+        val out = mutable.ListBuffer.empty[(Map[String, String], Map[String, String])]
+        var pendingPasses = Map.empty[String, String]
+        events.foreach {
+            case ("search_ranked_passes", extra) => pendingPasses = extra
+            case ("search_executed", extra) =>
+                out += ((extra, pendingPasses))
+                pendingPasses = Map.empty
+            case _ =>
+        }
+        out.toList
+    }
+
+    /**
+     *  Parses one rendered hit block's snippet: the 4-space-indented lines
+     *  following the header, de-indented and bounded.
+     *  @param lines      All output lines.
+     *  @param headerIdx  Index of the hit header line.
+     *  @return           Bounded snippet text.
+     */
+    private def hitSnippetAt(lines: Array[String], headerIdx: Int): String =
+    {
+        val collected = lines.drop(headerIdx + 1).takeWhile(l => l.startsWith("    "))
+            .map(_.stripPrefix("    ")).mkString("\n")
+        collected.take(160)
+    }
+
+    /**
+     *  Appends one JSON-lines record per tool call of one question's attempts to
+     *  the supplied per-sweep trace file.
+     *
+     *  Unlike `questions.json` — which keeps only the call string for backward
+     *  compatibility — this trace preserves what the model actually observed:
+     *  the rendered output's hash, size, bounded preview, inline-vs-scratch-ref
+     *  disposition, and (for searches) the displayed hit list with bounded
+     *  snippets, joined with execution-level pass counts and index state.
+     *  Emitted per question as answers complete, so a sweep crash or timeout
+     *  does not erase the evidence of the questions already processed.
+     *  Full raw outputs are opt-in via `AGENTICA_EVAL_TRACE_FULL=1` (local
+     *  diagnostic use only — they duplicate document content); the bounded
+     *  preview, hashes and hit snippets suffice by default.
+     *
+     *  @param traceFile Trace output path — must live OUTSIDE the session workspace:
+     *                    the trace contains query terms in single-line JSON records,
+     *                    so a workspace-visible copy is itself searchable and poisons
+     *                    later searches in the same sweep (observer effect).
+     *  @param q         The eval question.
+     *  @param tr        Final turn result (with all attempts retained).
+     *  @param qIdx      Zero-based question position in the sweep order.
+     *  @param agent     Eval agent whose run store retains every [[ToolRun]].
+     */
+    private def appendToolTrace(traceFile: Path, q: EvalQuestion, tr: TurnResult, qIdx: Int, agent: EvalAgent): Unit =
+    {
+        val lines = tr.allAttempts.zipWithIndex.flatMap { case (attemptTr, aIdx) =>
+            val runs = agent.runStore.forTrace(attemptTr.traceId)
+            val searchEvents = searchEventsFor(attemptTr.traceId)
+            var searchOrdinal = 0
+            runs.zipWithIndex.map { case (run, callIdx) =>
+                val out = Option(run.output).getOrElse("")
+                val isSearch = run.tool == "files_search"
+                val outLines = out.split("\n", -1)
+                val hits =
+                    if (isSearch)
+                    {
+                        ujson.Arr(outLines.zipWithIndex.collect {
+                            case (SearchHitRe(rank, path, startL, endL, score, origin), li) =>
+                                ujson.Obj(
+                                    "rank"      -> ujson.Num(rank.toInt),
+                                    "path"      -> ujson.Str(path),
+                                    "startLine" -> ujson.Num(startL.toInt),
+                                    "endLine"   -> ujson.Num(endL.toInt),
+                                    "score"     -> ujson.Num(score.toDouble),
+                                    "origin"    -> ujson.Str(origin),
+                                    "snippet"   -> ujson.Str(hitSnippetAt(outLines, li))
+                                )
+                        }*)
+                    }
+                    else ujson.Arr()
+                // Validation failures never reach FilesSearch.execute, so they
+                // emit no search_executed event — they are the one kind of
+                // search run that must NOT consume an event ordinal, or every
+                // subsequent call in the trace would join against the wrong
+                // execution. Execution-time errors (not_found, io_error) do
+                // reach execute and do emit, so they consume an ordinal as usual.
+                val searchValidationFailed = isSearch &&
+                    outLines.lift(1).exists(_.startsWith("error: invalid_args"))
+                val execFields =
+                    if (isSearch && searchValidationFailed) Map.empty[String, String]
+                    else if (isSearch && searchOrdinal < searchEvents.size)
+                    {
+                        val (executed, passes) = searchEvents(searchOrdinal)
+                        searchOrdinal += 1
+                        (executed ++ passes).filter(_._2.nonEmpty)
+                    }
+                    else if (isSearch) { searchOrdinal += 1; Map.empty[String, String] }
+                    else Map.empty[String, String]
+                val metaLines = outLines.filter(_.startsWith("─ ")).take(8).toList
+                val rec = ujson.Obj(
+                    "questionIndex" -> ujson.Num(qIdx + 1),
+                    "attempt"       -> ujson.Num(aIdx + 1),
+                    "traceId"       -> ujson.Str(attemptTr.traceId),
+                    "iteration"     -> ujson.Num(run.iteration),
+                    "callOrder"     -> ujson.Num(callIdx + 1),
+                    "tool"          -> ujson.Str(run.tool),
+                    "input"         -> ujson.Str(run.input),
+                    "status"        -> ujson.Str(run.status.toString),
+                    "durationMs"    -> ujson.Num(run.durationMs.toDouble),
+                    "outputChars"   -> ujson.Num(out.length.toDouble),
+                    "outputSha256"  -> ujson.Str(sha256Hex(out)),
+                    "outputPreview" -> ujson.Str(out.take(600)),
+                    "outputFull"    -> ujson.Str(if (sys.env.get("AGENTICA_EVAL_TRACE_FULL").contains("1")) out else ""),
+                    "scratchRef"    -> ujson.Bool(out.contains("content too large for context")),
+                    "metadataLines" -> ujson.Arr(metaLines.map(ujson.Str(_))*),
+                    "hits"          -> hits
+                )
+                execFields.foreach { case (k, v) => rec(k) = ujson.Str(v) }
+                rec.render() + "\n"
+            }
+        }
+        // Prune consumed events so the capture map does not grow across sweeps.
+        tr.allAttempts.foreach(a => searchEventLog.synchronized { searchEventLog.remove(a.traceId) })
+        val writer = Files.newBufferedWriter(traceFile,
+            java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND)
+        try writer.write(lines.mkString)
+        finally writer.close()
+    }
+
+    /**
      *  Saves all judged question/answer pairs for a sweep to a single JSON file.
      *
-     *  @param sweepDir  Directory for this provider sweep.
-     *  @param answers   All judged question results for this sweep.
+     *  @param artifactDir  Non-searchable artifact directory for this provider sweep.
+     *  @param answers      All judged question results for this sweep.
      */
-    private def saveQuestions(sweepDir: Path, answers: List[AnswerResult]): Unit =
+    private def saveQuestions(artifactDir: Path, answers: List[AnswerResult]): Unit =
     {
         val json = Arr(answers.map { a =>
             Obj(
@@ -1514,6 +1791,8 @@ object EvalHarness
                 "thoughts"        -> Str(a.thoughts),
                 "toolCalls"       -> Arr(a.toolCalls.map(tc => Obj("call" -> Str(tc.call), "iteration" -> Num(tc.iteration)))*),
                 "toolCounts"      -> Obj.from(a.toolCounts.map { case (k, v) => k -> Num(v) }),
+                "allAttemptToolCounts" -> Obj.from(a.allAttemptToolCounts.map { case (k, v) => k -> Num(v) }),
+                "llmUsage"        -> a.llmUsage.getOrElse(ujson.Null),
                 "judgeScore"      -> Num(a.judgeScore),
                 "judgeRationale"  -> Str(a.judgeRationale),
                 "verdict"         -> a.judgeVerdict.map(v => Str(v.label)).getOrElse(ujson.Null),
@@ -1523,7 +1802,7 @@ object EvalHarness
                 "judgeAttempts"   -> Num(a.judgeAttempts)
             )
         }*)
-        Files.writeString(sweepDir.resolve("questions.json"), json.render(indent = 2))
+        Files.writeString(artifactDir.resolve("questions.json"), json.render(indent = 2))
     }
 
     /**
@@ -1558,7 +1837,8 @@ object EvalHarness
                 )
             }.getOrElse(ujson.Null),
             "startTimestamp"    -> Str(manifest.startTimestamp),
-            "endTimestamp"      -> manifest.endTimestamp.map(Str(_)).getOrElse(ujson.Null)
+            "endTimestamp"      -> manifest.endTimestamp.map(Str(_)).getOrElse(ujson.Null),
+            "evalArtifactsDir"  -> manifest.evalArtifactsDir.map(Str(_)).getOrElse(ujson.Null)
         )
         Files.writeString(providerDir.resolve("manifest.json"), json.render(indent = 2))
     }
@@ -1566,7 +1846,7 @@ object EvalHarness
     /**
      *  Saves a sweep summary (Markdown score, average judge score, tool counts) as JSON.
      *
-     *  @param sweepDir      Directory for this provider sweep.
+     *  @param artifactDir   Non-searchable artifact directory for this provider sweep.
      *  @param fileStem      Document filename without extension.
      *  @param providerLabel Provider config label.
      *  @param mdScore       Markdown quality score.
@@ -1574,12 +1854,13 @@ object EvalHarness
      *  @param llmUsage      Primary-LLM call/token/latency totals for answer generation.
      */
     private def saveSummary(
-        sweepDir:          Path,
+        artifactDir:       Path,
         fileStem:      String,
         providerLabel: String,
         mdScore:       MarkdownScore,
         answers:       List[AnswerResult],
-        llmUsage:      LLMUsage
+        llmUsage:      LLMUsage,
+        indexWarmup:   Option[ujson.Value]
     ): Unit =
     {
         val judged   = answers.filter(_.judgeStatus == JudgeStatus.Judged)
@@ -1587,9 +1868,15 @@ object EvalHarness
         val totalToolCounts = answers.foldLeft(Map.empty[String, Int]) { (acc, r) =>
             r.toolCounts.foldLeft(acc) { case (m, (k, v)) => m.updated(k, m.getOrElse(k, 0) + v) }
         }
+        // Cost of the whole run including timed-out first attempts — the
+        // per-question `toolCounts` above reflects only the final attempt.
+        val allAttemptToolCounts = answers.foldLeft(Map.empty[String, Int]) { (acc, r) =>
+            r.allAttemptToolCounts.foldLeft(acc) { case (m, (k, v)) => m.updated(k, m.getOrElse(k, 0) + v) }
+        }
         val json = Obj(
             "providerLabel" -> Str(providerLabel),
             "docFile"       -> Str(fileStem),
+            "indexWarmup"  -> indexWarmup.getOrElse(ujson.Null),
             "markdownScore" -> Obj(
                 "wordCountRatio" -> Num(mdScore.wordCountRatio),
                 "tokenOverlap"   -> Num(mdScore.tokenOverlap),
@@ -1616,6 +1903,7 @@ object EvalHarness
             "retryCount"        -> Num(answers.count(_.attempts > 1)),
             "judgeRetryCount"   -> Num(answers.count(_.judgeAttempts > 1)),
             "totalToolCounts"   -> Obj.from(totalToolCounts.map { case (k, v) => k -> Num(v) }),
+            "allAttemptToolCounts" -> Obj.from(allAttemptToolCounts.map { case (k, v) => k -> Num(v) }),
             "llmUsage"          -> Obj(
                 "calls"            -> Num(llmUsage.calls),
                 "promptTokens"     -> Num(llmUsage.promptTokens),
@@ -1624,7 +1912,7 @@ object EvalHarness
             ),
             "questionsFile"     -> Str("questions.json")
         )
-        Files.writeString(sweepDir.resolve("summary.json"), json.render(indent = 2))
+        Files.writeString(artifactDir.resolve("summary.json"), json.render(indent = 2))
     }
 
     /** Default pause (ms) between answer generation and judging when the judge endpoint is local. */
@@ -1755,7 +2043,9 @@ object EvalHarness
         ensureToolIndexApplied()
 
         val rootWorkDir = createEvalWorkDir()
+        val rootLogsDir = evalLogsRoot(rootWorkDir)
         log(s"Root work directory: $rootWorkDir")
+        log(s"Eval artifacts directory: $rootLogsDir")
 
         val docName   = docPath.getFileName.toString
         val fileStem  = docName.lastIndexOf('.') match
@@ -1774,7 +2064,11 @@ object EvalHarness
             {
                 Files.createDirectory(providerDir)
             }
-            bundle.metadata.foreach { m => saveProviderManifest(providerDir, m) }
+            val providerArtifactsDir = Files.createDirectories(
+                rootLogsDir.resolve(fileStem).resolve(bundle.label))
+            def withArtifactDir(m: ProviderManifest): ProviderManifest =
+                m.copy(evalArtifactsDir = Some(providerArtifactsDir.toString))
+            bundle.metadata.foreach { m => saveProviderManifest(providerDir, withArtifactDir(m)) }
 
             val bundleResults = try
             {
@@ -1790,13 +2084,13 @@ object EvalHarness
                 val cacheHit = bundle.reuseMarkdownCache && Files.exists(cachePath) && Files.size(cachePath) > MinMarkdownCacheBytes
 
                 bundle.metadata.foreach { m =>
-                    saveProviderManifest(providerDir, m.copy(markdownCache = Some(MarkdownCacheInfo(
+                    saveProviderManifest(providerDir, withArtifactDir(m.copy(markdownCache = Some(MarkdownCacheInfo(
                         enabled   = bundle.reuseMarkdownCache,
                         hit       = cacheHit,
                         key       = cacheKey,
                         docSha256 = docHash,
                         source    = cachePath.toString
-                    ))))
+                    )))))
                 }
 
                 val (markdown, mdRelPath) = if (cacheHit)
@@ -1820,23 +2114,29 @@ object EvalHarness
                 log(s"Markdown score: ${mdScore.pretty}")
 
                 // Phase 1: generate answers for every session type.
-                // Each entry is (sessionType, sweepDir, mdSavePath, mdScore, qaPairs, llmUsage).
+                // Each entry is (sessionType, sweepDir, artifactDir, mdSavePath, mdScore, qaPairs, llmUsage, indexWarmup).
                 val phaseOneResults = bundle.sessionTypes.map { sessionType =>
                     log(s"--- Generating answers: ${bundle.label} / ${sessionType.label} ---")
-                    val sweepDir = Files.createDirectory(providerDir.resolve(sessionType.label))
+                    val sweepDir    = Files.createDirectory(providerDir.resolve(sessionType.label))
+                    val artifactDir = Files.createDirectories(providerArtifactsDir.resolve(sessionType.label))
 
-                    // Save a copy of the Markdown into each sweep directory for traceability.
+                    // The searchable workspace contains only the document pair. Copying
+                    // the source first and writing Markdown second preserves the freshness
+                    // rule by which the Markdown supersedes the raw document in the index.
+                    Files.copy(workDoc, sweepDir.resolve(docName), StandardCopyOption.REPLACE_EXISTING)
                     val mdSavePath = sweepDir.resolve(s"$fileStem.md")
                     Files.writeString(mdSavePath, markdown)
 
+                    val indexWarmup = warmWorkspaceIndex(agent.searchIndex, sweepDir)
                     log(s"Generating answers (${sessionType.label} session) for ${questions.length} questions...")
                     val callsBefore = agent.accounting.snapshot
-                    val qaPairs = generateAnswers(questions, mdRelPath, agent, sweepDir, sessionType, questionTimeoutMs, retryDelayMs)
+                    val traceFile   = artifactDir.resolve("tool-trace.jsonl")
+                    val qaPairs = generateAnswers(questions, mdRelPath, agent, sweepDir, traceFile, sessionType, questionTimeoutMs, retryDelayMs)
                     val llmUsage = agent.accounting.usageSince(callsBefore)
                     log(s"LLM usage: ${llmUsage.calls} calls, ${llmUsage.promptTokens} prompt tokens, " +
                         s"${llmUsage.completionTokens} completion tokens, ${llmUsage.latencyMs}ms total")
 
-                    (sessionType, sweepDir, mdSavePath, mdScore, qaPairs, llmUsage)
+                    (sessionType, sweepDir, artifactDir, mdSavePath, mdScore, qaPairs, llmUsage, indexWarmup)
                 }
 
                 // Phase 2: provider-specific pre-judge hook (e.g. LM-Studio model swap).
@@ -1847,7 +2147,7 @@ object EvalHarness
                 }
 
                 // Phase 3: judge all answers across all session types.
-                phaseOneResults.map { case (sessionType, sweepDir, mdSavePath, mdScore, qaPairs, llmUsage) =>
+                phaseOneResults.map { case (sessionType, sweepDir, artifactDir, mdSavePath, mdScore, qaPairs, llmUsage, indexWarmup) =>
                     try
                     {
                         log(s"--- Judging: ${bundle.label} / ${sessionType.label} (${qaPairs.length} answers) ---")
@@ -1859,11 +2159,20 @@ object EvalHarness
                                     (None, s"Not judged — agent turn ${tr.status.label}", JudgeStatus.Skipped, 0)
                             println(s"    Verdict: ${verdict.map(_.label).getOrElse("n/a")} — $rationale")
                             val score = verdict.map(JudgeVerdict.score).getOrElse(0.0)
-                            AnswerResult(q.question, q.category, q.referenceAnswer, tr.actual, tr.thoughts, tr.toolCalls, score, rationale, tr.toolCounts, tr.status, jStatus, verdict, tr.attempts, judgeAttempts)
+                            val qUsage = tr.allAttempts.map(a => agent.accounting.usageForTrace(a.traceId))
+                            val usageJson = ujson.Obj(
+                                "calls"             -> ujson.Num(qUsage.map(_.calls).sum.toDouble),
+                                "promptTokens"      -> ujson.Num(qUsage.map(_.promptTokens).sum.toDouble),
+                                "completionTokens"  -> ujson.Num(qUsage.map(_.completionTokens).sum.toDouble),
+                                "latencyMs"         -> ujson.Num(qUsage.map(_.latencyMs).sum.toDouble)
+                            )
+                            AnswerResult(q.question, q.category, q.referenceAnswer, tr.actual, tr.thoughts, tr.toolCalls, score, rationale, tr.toolCounts, tr.status, jStatus, verdict, tr.attempts, judgeAttempts,
+                                allAttemptToolCounts = tr.allAttemptToolCounts,
+                                llmUsage             = Some(usageJson))
                         }
 
-                        saveQuestions(sweepDir, answerResults)
-                        saveSummary(sweepDir, fileStem, bundle.label, mdScore, answerResults, llmUsage)
+                        saveQuestions(artifactDir, answerResults)
+                        saveSummary(artifactDir, fileStem, bundle.label, mdScore, answerResults, llmUsage, indexWarmup)
 
                         EvalResult(bundle.label, sessionType.label, mdSavePath, mdScore, answerResults)
                     }
@@ -1890,7 +2199,7 @@ object EvalHarness
 
             // Record the sweep end timestamp in the provider manifest.
             val endTs = Instant.now().toString
-            bundle.metadata.foreach { m => saveProviderManifest(providerDir, m.copy(endTimestamp = Some(endTs))) }
+            bundle.metadata.foreach { m => saveProviderManifest(providerDir, withArtifactDir(m.copy(endTimestamp = Some(endTs)))) }
 
             bundleResults
         }
@@ -1903,8 +2212,9 @@ object EvalHarness
      *  Runs the full evaluation pipeline for one document against all provider configs.
      *
      *  For each provider, every session type configured on that provider is executed,
-     *  producing one [[EvalResult]] per (provider, sessionType) combination.  Output
-     *  artifacts land in `<provider-label>/<sessionType>/` under the document's directory.
+     *  producing one [[EvalResult]] per (provider, sessionType) combination. Searchable
+     *  document workspaces remain in the state tree; questions, summaries, traces, and
+     *  the run report land in the parallel per-run artifact tree under the logs directory.
      *
      *  @param docPath              Source document (PDF, DOCX, or PPTX) to evaluate.
      *  @param questions            List of EvalQuestion entries.
@@ -1978,7 +2288,8 @@ object EvalHarness
      *  @param questions        Questions to answer.
      *  @param mdRelPath        Relative path to the Markdown file.
      *  @param agent            Pre-built eval agent and its tool-run store.
-     *  @param sweepDir         Sweep directory (used to create sessions).
+     *  @param sweepDir         Searchable sweep workspace (used to create sessions).
+     *  @param traceFile        Tool-trace output path outside `sweepDir`.
      *  @param sessionType      Session mode.
      *  @param questionTimeoutMs Timeout for each QA agent turn.
      *  @param retryDelayMs      Optional fixed delay before retrying a timed-out turn.
@@ -1989,30 +2300,33 @@ object EvalHarness
         mdRelPath:         String,
         agent:             EvalAgent,
         sweepDir:          Path,
+        traceFile:         Path,
         sessionType:       EvalSessionType,
         questionTimeoutMs: Long,
         retryDelayMs:      Option[Long]
     ): List[(EvalQuestion, TurnResult)] =
     {
+        installSearchEventCapture()
         sessionType match
         {
             case EvalSessionType.OneQuestionPerSession =>
-                questions.map { q =>
+                questions.zipWithIndex.map { case (q, qIdx) =>
                     val t0 = System.currentTimeMillis()
                     log(s"  Q (isolated): ${q.question}")
                     val tr = answerQuestionWithRetry(q.question, mdRelPath, agent, makeSession(sweepDir),
                         Nil, questionTimeoutMs, retryDelayMs)
                     log(s"  A (isolated, elapsed=${System.currentTimeMillis() - t0}ms): ${tr.actual.take(200).replaceAll("\\s+", " ")}")
+                    appendToolTrace(traceFile, q, tr, qIdx, agent)
                     (q, tr)
                 }
 
             case EvalSessionType.AllQuestionsPerSession =>
-                generateAllQuestionsPerSession(questions, mdRelPath, agent, sweepDir, questionTimeoutMs, retryDelayMs)
+                generateAllQuestionsPerSession(questions, mdRelPath, agent, sweepDir, traceFile, questionTimeoutMs, retryDelayMs)
 
             case EvalSessionType.AllQuestionsPerSessionShuffled =>
                 val shuffled = new scala.util.Random(ShuffleSeed).shuffle(questions)
                 log(s"  AllQuestionsPerSessionShuffled order (seed=$ShuffleSeed): ${shuffled.map(_.question.take(40)).mkString(" | ")}")
-                generateAllQuestionsPerSession(shuffled, mdRelPath, agent, sweepDir, questionTimeoutMs, retryDelayMs)
+                generateAllQuestionsPerSession(shuffled, mdRelPath, agent, sweepDir, traceFile, questionTimeoutMs, retryDelayMs)
         }
     }
 
@@ -2025,6 +2339,7 @@ object EvalHarness
      *  @param mdRelPath        Relative path to the Markdown file.
      *  @param agent            Pre-built eval agent and its tool-run store.
      *  @param sweepDir         Sweep directory (used to create sessions).
+     *  @param traceFile        Trace output path (outside the session workspace).
      *  @param questionTimeoutMs Timeout for each QA agent turn.
      *  @param retryDelayMs      Optional fixed delay before retrying a timed-out turn.
      *  @return                  List of (question, TurnResult) pairs.
@@ -2034,18 +2349,20 @@ object EvalHarness
         mdRelPath:         String,
         agent:             EvalAgent,
         sweepDir:          Path,
+        traceFile:         Path,
         questionTimeoutMs: Long,
         retryDelayMs:      Option[Long]
     ): List[(EvalQuestion, TurnResult)] =
     {
         val session = makeSession(sweepDir)
         val historyBuf = mutable.ListBuffer.empty[Message]
-        questions.map { q =>
+        questions.zipWithIndex.map { case (q, qIdx) =>
             val t0 = System.currentTimeMillis()
             log(s"  Q (shared): ${q.question}")
             val tr = answerQuestionWithRetry(q.question, mdRelPath, agent, session, historyBuf.toList,
                 questionTimeoutMs, retryDelayMs)
             log(s"  A (shared, elapsed=${System.currentTimeMillis() - t0}ms): ${tr.actual.take(200).replaceAll("\\s+", " ")}")
+            appendToolTrace(traceFile, q, tr, qIdx, agent)
             // Append user message and assistant reply to the conversation history.
             historyBuf += Message(
                 id = s"hist-user-${historyBuf.size}", sessionId = session.id,
@@ -2117,7 +2434,7 @@ object EvalHarness
     }
 
     /**
-     *  Writes an aggregated result summary to `result_summary.txt` in the given directory.
+     *  Writes an aggregated result summary to `result_summary.txt` in the run's logs artifact root.
      *
      *  Includes per-provider score distributions by category, wrong-answer listings,
      *  unanswered questions, and a tool-call summary table.  Also prints the summary
@@ -2125,7 +2442,8 @@ object EvalHarness
      *
      *  @param docName  Document filename (used as the summary header).
      *  @param results  All [[EvalResult]] entries for this document.
-     *  @param workDir  Root work directory where `result_summary.txt` is written.
+     *  @param workDir  State workspace root; the summary is written beside the
+     *                  other measurement artifacts in [[evalLogsRoot]].
      */
     def writeResultSummary(
         docName: String,
@@ -2137,9 +2455,11 @@ object EvalHarness
         println(s"SUMMARY: $docName")
         println("-" * 72)
 
+        val artifactsDir = evalLogsRoot(workDir)
         val summaryBuf = new StringBuilder()
         summaryBuf.append(s"File: $docName\n")
-        summaryBuf.append(s"Work directory: $workDir\n\n")
+        summaryBuf.append(s"Work directory: $workDir\n")
+        summaryBuf.append(s"Artifacts directory: $artifactsDir\n\n")
         summaryBuf.append("Verdicts are mapped to numeric scores for the average: correct=1.0, partial=0.5, wrong=0.0\n\n")
 
         results.foreach { r =>
@@ -2242,7 +2562,7 @@ object EvalHarness
         output.append(s"${"-" * 72}\n\n")
         output.append(summaryBuf.toString())
 
-        val summaryPath = workDir.resolve("result_summary.txt")
+        val summaryPath = artifactsDir.resolve("result_summary.txt")
         Files.writeString(summaryPath, output.toString())
         println(s"\n  Summary written to: $summaryPath")
     }

@@ -32,6 +32,21 @@ launch.bat
 REM Open the http://localhost:8080/#token=... URL printed by the script
 ```
 
+### Choosing a local model
+
+Agentica works with any OpenAI-compatible server. Two local models are validated against its document-Q&A workload — start with one and bring in the second only when the first falls short:
+
+- **Start with `google/gemma-4-12b-qat`** — a good default for document Q&A, evidence lookup, and grounded summaries. In eval runs it answered every question with the fewest tool calls.
+- **Try `qwen3.5-9b-mtp`** when interactive speed or batch throughput matters — MTP speculative decoding roughly doubles decode speed on supporting servers. It handles multi-step questions well but occasionally returns an empty final response after reasoning; Agentica retries those automatically. MTP acceleration requires an MTP-capable model download — it is a serving feature, not an accuracy feature.
+
+How to combine them:
+
+- **Run one model per task** and switch under *Settings → LLM* when the current model returns no answer or can't point to its evidence. For a clean second pass, start a new session and give the other model the source paths or extracted evidence explicitly — don't rely on a continued chat's in-flight context.
+- **Fast pass, then verify**: run Qwen over a batch of questions, then send only empty, incomplete, or unsourced answers to Gemma. For consequential answers, give the second model the original question and source — not the first model's conclusion — and compare the cited passages.
+- **Neither model is an arithmetic authority**: verify important numbers against the original document and use a calculator or spreadsheet for derived figures. If a digit looks wrong in a converted Markdown file, check the source PDF — the transcription, not the reasoning, may be at fault.
+
+On memory-constrained GPUs, load models one at a time rather than keeping both resident. For validated LM Studio load settings (context length, GPU offload, MTP), see [docs/serving_optimization.md](docs/serving_optimization.md).
+
 ### Configuration
 
 Most configuration lives in the **Settings** modal (gear/menu icon in the sidebar). Settings are persisted to `settings.json` in the OS app-data directory, next to the SQLite database.

@@ -182,26 +182,48 @@ The cache directory can be relocated with the `AGENTICA_MARKDOWN_CACHE_DIR` syst
 
 ### Output files
 
-For every PDF run, the harness creates a persistent root directory under
-`~/.local/state/Agentica/evals/pdf-eval-YYYYMMDD-HHMMSS` and lays out artifacts like this:
+For every document run, the harness creates a persistent state workspace under
+`~/.local/state/Agentica/evals/doc-eval-YYYYMMDD-HHMMSS` and a parallel measurement-artifact
+tree under `~/.local/share/Agentica/logs/doc-eval-YYYYMMDD-HHMMSS` (or the corresponding
+`AGENTICA_STATE_DIR`/`AGENTICA_DATA_DIR` locations). The important separation is that the
+session workspace contains only searchable document content, while eval records live outside it:
 
 ```
-~/.local/state/Agentica/evals/pdf-eval-20261003-002836/
+~/.local/state/Agentica/evals/doc-eval-20261003-002836/
 └── IT Support Analyst - India/
     └── valar-qwen/
-        ├── IT Support Analyst - India.pdf
         ├── manifest.json
         ├── all-questions-per-session/
-        │   ├── IT Support Analyst - India.md
-        │   ├── questions.json
-        │   └── summary.json
+        │   ├── IT Support Analyst - India.pdf
+        │   └── IT Support Analyst - India.md
         └── one-question-per-session/
-            ├── IT Support Analyst - India.md
+            ├── IT Support Analyst - India.pdf
+            └── IT Support Analyst - India.md
+
+~/.local/share/Agentica/logs/doc-eval-20261003-002836/
+├── result_summary.txt
+└── IT Support Analyst - India/
+    └── valar-qwen/
+        ├── all-questions-per-session/
+        │   ├── questions.json
+        │   ├── summary.json
+        │   └── tool-trace.jsonl
+        └── one-question-per-session/
             ├── questions.json
-            └── summary.json
+            ├── summary.json
+            └── tool-trace.jsonl
 ```
 
-`manifest.json` records the models, endpoints, and session modes used for that provider sweep (no API keys are written).  It lets reporting tools recover which LLM/VLM/judge were used without re-reading the original provider config.
+The source document copy at the document/provider level is used for conversion and scoring;
+the copy inside each session-type directory is there so the raw document and its converted
+Markdown sibling follow the normal workspace indexing rules. Copying the document first and
+then writing Markdown keeps the Markdown fresh enough to supersede the raw document in ranked
+search, while searches addressed at the document path redirect to that Markdown evidence.
+
+`manifest.json` remains in the state tree, outside the searchable session workspace. It records
+the models, endpoints, and session modes used for that provider sweep (no API keys are written),
+plus `evalArtifactsDir`, the provider-level artifact directory in the parallel logs tree. It lets
+reporting tools recover which LLM/VLM/judge were used without re-reading the original provider config.
 
 `questions.json` is an array of objects, each containing:
 
@@ -219,17 +241,21 @@ For every PDF run, the harness creates a persistent root directory under
 - `judgeScore` — numeric score derived from `verdict` for averaging
 - `judgeRationale`
 
-`summary.json` contains the Markdown score breakdown, the average judge score (over judged answers only), verdict counts, status counts, retry counts, total tool counts, and a reference to `questions.json`.
+`summary.json` contains the Markdown score breakdown, the average judge score (over judged answers only), verdict counts, status counts, retry counts, final-attempt and all-attempt tool counts, LLM usage, index warm-up state, and a reference to `questions.json`.
+
+`tool-trace.jsonl` is appended as questions complete. It records one bounded JSON-lines record per tool call, including the rendered-output hash and preview, inline-vs-scratch-reference disposition, displayed search-hit metadata, and execution-level search pass counts. Full raw outputs are opt-in for local diagnosis with `AGENTICA_EVAL_TRACE_FULL=1`.
+
+`result_summary.txt` is the human-readable cross-sweep report for the run. The Maven/Test runner may additionally capture console output in `backend/logs/eval-<provider>.log`; that file is runner diagnostics, not an eval result artifact.
 
 ### Aggregating results across runs
 
-`backend/src/test/scala/agentica/eval/eval-report.sc` is a standalone Scala-CLI script that scans all persisted eval run folders and prints a summary for each sweep, including the models used and the same statistics shown in `summary.json`:
+`backend/src/test/scala/agentica/eval/eval-report.sc` is a standalone Scala-CLI script that scans persisted eval run folders and their parallel per-run logs artifact trees, supporting both the current layout and legacy state-tree-only runs. It prints a summary for each sweep, including the models used and the same statistics shown in `summary.json`:
 
 ```bash
-scala-cli backend/src/test/scala/agentica/eval/eval-report.sc
+scala run backend/src/test/scala/agentica/eval/eval-report.sc --
 
 # or point it at a custom evals root:
-scala-cli backend/src/test/scala/agentica/eval/eval-report.sc /path/to/evals
+scala run backend/src/test/scala/agentica/eval/eval-report.sc -- /path/to/evals
 ```
 
 ### Re-scoring persisted answers (`EvalRescorer`)
@@ -277,6 +303,9 @@ Behaviour notes:
   `judgeHistory` array so original scores are never lost.
 - Compare mode re-scores all `status=answered` questions; repair mode only touches
   answered questions whose `judgeStatus` is `judge-timeout` or `judge-error`.
+- The run argument may be either the state run directory or its parallel
+  `~/.local/share/Agentica/logs/<run-id>` artifact directory. Repair backups and
+  compare-mode files are written beside whichever canonical `questions.json` was found.
 
 ### Adding a new evaluation suite
 

@@ -9,6 +9,7 @@ import org.apache.pdfbox.pdmodel.font.{PDType1Font, Standard14Fonts}
 import org.scalatest.funsuite.AnyFunSuite
 
 import java.nio.file.{Files, Path}
+import scala.jdk.CollectionConverters.*
 
 /**
  *  Fast, network-free smoke test for the evaluation harness.
@@ -45,6 +46,11 @@ class EvalHarnessSmokeTest extends AnyFunSuite
         questions.flatMap { _ =>
             val args: ujson.Obj = ujson.Obj("path" -> mdRelPath)
             List(
+                ScriptedResponse.toolCall("files_list", ujson.write(ujson.Obj("path" -> "."))),
+                ScriptedResponse.toolCall("files_search", ujson.write(ujson.Obj(
+                    "query" -> "answer", "path" -> "smoke.pdf"))),
+                ScriptedResponse.toolCall("files_search", ujson.write(ujson.Obj(
+                    "query" -> "answer", "mode" -> "exact"))),
                 ScriptedResponse.toolCall("files_read", ujson.write(args)),
                 ScriptedResponse("The answer is 42.")
             )
@@ -129,6 +135,29 @@ class EvalHarnessSmokeTest extends AnyFunSuite
         }
     }
 
+    test("Search hit regex parses paths containing spaces") {
+        val line = "[2] IT Support Analyst - India.md  lines 34-38  score 0.123  (exact+ranked)"
+        line match
+        {
+            case EvalHarness.SearchHitRe(rank, path, startL, endL, score, origin) =>
+                assert(rank == "2")
+                assert(path == "IT Support Analyst - India.md",
+                    s"spaced path must parse whole, got: $path")
+                assert(startL == "34" && endL == "38")
+                assert(score == "0.123")
+                assert(origin == "exact+ranked")
+            case _ => fail(s"hit header with spaced path must parse: $line")
+        }
+
+        val compact = "[1] plain.md  lines 1-2  score 1.000  (exact)"
+        compact match
+        {
+            case EvalHarness.SearchHitRe(_, path, _, _, _, _) =>
+                assert(path == "plain.md", "unspaced paths must still parse")
+            case _ => fail(s"unspaced hit header must parse: $compact")
+        }
+    }
+
     test("Judge rejects malformed JSON after bounded attempts") {
         val provider = new ScriptedLLMProvider(List("{not JSON}", "{still not JSON}"))
         val (verdict, _, status, attempts) =
@@ -161,7 +190,20 @@ class EvalHarnessSmokeTest extends AnyFunSuite
                 judge        = new ScriptedLLMProvider(
                     questions.map(_ => """{"verdict": "correct", "rationale": "ok"}""")
                 ),
-                sessionTypes = sessionTypes
+                sessionTypes = sessionTypes,
+                metadata     = Some(ProviderManifest(
+                    providerLabel        = label,
+                    llmBaseURL           = "http://stub.invalid",
+                    llmModel             = "scripted-test-model",
+                    vlmBaseURL           = Some("http://stub.invalid"),
+                    vlmModel             = Some("stub-vision"),
+                    judgeBaseURL         = Some("http://stub.invalid"),
+                    judgeModel           = Some("scripted-judge"),
+                    sessionTypes         = sessionTypes.map(_.label),
+                    questionTimeoutMs    = 30000L,
+                    conversionTimeoutMs  = 30000L,
+                    reuseMarkdownCache   = true
+                ))
             )
 
         val bundles = List(
@@ -172,7 +214,7 @@ class EvalHarnessSmokeTest extends AnyFunSuite
 
         val settings = AppSettings(
             apiMode        = agentica.settings.APIMode.ChatCompletions,
-            maxIterations  = 5,
+            maxIterations  = 8,
             vlmParallelism = 1
         )
 
@@ -189,6 +231,32 @@ class EvalHarnessSmokeTest extends AnyFunSuite
 
         results.foreach { r =>
             assert(Files.exists(r.markdownPath), s"expected Markdown inside sweep workspace: ${r.markdownPath}")
+            val workspaceFiles = scala.util.Using.resource(Files.list(r.markdownPath.getParent)) { stream =>
+                stream.iterator().asScala.map(_.getFileName.toString).toList.sorted
+            }
+            assert(workspaceFiles == List("smoke.md", "smoke.pdf"),
+                s"${r.providerLabel}/${r.sessionType}: searchable workspace must contain only the document pair, got $workspaceFiles")
+
+            val artifactDir = EvalHarness.evalLogsRoot(rootDir)
+                .resolve("smoke").resolve(r.providerLabel).resolve(r.sessionType)
+            assert(Files.isDirectory(artifactDir),
+                s"${r.providerLabel}/${r.sessionType}: expected eval artifact directory $artifactDir")
+            val manifestJson = ujson.read(Files.readString(
+                r.markdownPath.getParent.getParent.resolve("manifest.json")))
+            assert(manifestJson("evalArtifactsDir").str == artifactDir.getParent.toString,
+                "provider manifest must link the state workspace to its artifact tree")
+
+            // Regression guard: the harness must wire a live search index and warm it
+            // per sweep — a disabled index previously slipped through silently.
+            val summaryJson = ujson.read(Files.readString(artifactDir.resolve("summary.json")))
+            val warmup      = summaryJson.obj.get("indexWarmup").filterNot(_ == ujson.Null)
+            assert(warmup.isDefined,
+                s"${r.providerLabel}/${r.sessionType}: summary.json must carry indexWarmup stats")
+            val indexed = warmup.get("indexed").num.toInt
+            assert(indexed >= 1,
+                s"${r.providerLabel}/${r.sessionType}: warm-up must index the sweep workspace, got indexed=$indexed")
+            assert(!warmup.get("partial").bool,
+                s"${r.providerLabel}/${r.sessionType}: warm-up must converge within budget")
             assert(r.markdownPath.getParent.getFileName.toString == r.sessionType,
                 s"Markdown parent must be the session-type workspace for ${r.providerLabel}/${r.sessionType}")
             assert(r.answers.length == questions.length,
@@ -205,7 +273,83 @@ class EvalHarnessSmokeTest extends AnyFunSuite
                 assert(a.toolCounts.getOrElse("files_read", 0) >= 1,
                     s"${r.providerLabel}/${r.sessionType}: expected at least one files_read call")
             }
+
+            // Instrumentation regression guard: tool-trace.jsonl must record every
+            // tool call with the model-visible output hash and structural fields.
+            val tracePath = artifactDir.resolve("tool-trace.jsonl")
+            assert(Files.exists(tracePath),
+                s"${r.providerLabel}/${r.sessionType}: tool-trace.jsonl must exist in the non-searchable artifact directory")
+            assert(Files.exists(artifactDir.resolve("questions.json")),
+                s"${r.providerLabel}/${r.sessionType}: questions.json must exist in the artifact directory")
+            assert(!Files.exists(r.markdownPath.getParent.resolve("tool-trace.jsonl")),
+                "tool-trace.jsonl must not be searchable workspace content")
+            assert(!Files.exists(r.markdownPath.getParent.resolve("questions.json")),
+                "questions.json must not be searchable workspace content")
+            assert(!Files.exists(r.markdownPath.getParent.resolve("summary.json")),
+                "summary.json must not be searchable workspace content")
+            val records = Files.readString(tracePath).split("\n").filter(_.nonEmpty).map(ujson.read(_)).toList
+            val questionToolCalls = r.answers.map(_.toolCounts.values.sum).sum
+            assert(records.length >= questionToolCalls,
+                s"${r.providerLabel}/${r.sessionType}: trace has ${records.length} records but " +
+                s"questions.json reports $questionToolCalls final-attempt calls — all attempts must be retained")
+            records.foreach { rec =>
+                assert(rec("outputSha256").str.matches("[0-9a-f]{64}"),
+                    s"outputSha256 must be a hex digest, got ${rec("outputSha256").str}")
+                val required = List("questionIndex", "attempt", "traceId",
+                    "iteration", "callOrder", "tool", "input", "status", "durationMs",
+                    "outputChars", "outputPreview", "scratchRef", "hits")
+                assert(required.forall(rec.obj.keySet.contains),
+                    s"trace record missing structural fields: ${rec.obj.keySet}")
+            }
+            val listRecords = records.filter(_("tool").str == "files_list")
+            assert(listRecords.nonEmpty, "scripted files_list calls must appear in the trace")
+            listRecords.foreach { rec =>
+                val preview = rec("outputPreview").str
+                assert(preview.contains("smoke.md") && preview.contains("smoke.pdf"),
+                    s"files_list must show the document pair, got: $preview")
+                assert(!preview.contains("tool-trace.jsonl") && !preview.contains("questions.json") && !preview.contains("summary.json"),
+                    s"files_list must not expose eval artifacts, got: $preview")
+            }
+
+            val readRecords = records.filter(_("tool").str == "files_read")
+            assert(readRecords.nonEmpty, "scripted files_read calls must appear in the trace")
+            assert(readRecords.forall(!_("scratchRef").bool),
+                "small scripted reads must be inline, not scratch references")
+
+            // Scripted search coverage: hit metadata parsed from the rendered
+            // output, execution-level fields merged from the event listener.
+            val searchRecords = records.filter(_("tool").str == "files_search")
+            assert(searchRecords.nonEmpty, "scripted files_search calls must appear in the trace")
+            searchRecords.foreach { rec =>
+                assert(rec.obj.contains("hits"), "search records must carry a hits array")
+                rec("hits").arr.foreach { hit =>
+                    List("rank", "path", "startLine", "endLine", "score", "origin", "snippet").foreach { k =>
+                        assert(hit.obj.contains(k), s"hit missing $k")
+                    }
+                    assert(hit("path").str == "smoke.md",
+                        s"PDF and workspace searches must resolve to Markdown evidence, got ${hit("path").str}")
+                }
+            }
+            assert(searchRecords.exists(_("hits").arr.nonEmpty),
+                "scripted searches must expose at least one Markdown hit")
+            assert(searchRecords.exists(_.obj.contains("displayed")),
+                "at least one search record must join its search_executed event fields")
+            // All-attempt accounting: totals can only be >= final-attempt totals.
+            val aa = summaryJson.obj.get("allAttemptToolCounts")
+            assert(aa.isDefined, "summary.json must carry allAttemptToolCounts")
+            val finalReads    = summaryJson("totalToolCounts").obj.get("files_read").map(_.num.toInt).getOrElse(0)
+            val allReads      = aa.get.obj.get("files_read").map(_.num.toInt).getOrElse(0)
+            assert(allReads >= finalReads,
+                s"all-attempt files_read ($allReads) must be >= final-attempt ($finalReads)")
         }
+
+        EvalHarness.writeResultSummary("smoke.pdf", results, rootDir)
+        val reportPath = EvalHarness.evalLogsRoot(rootDir).resolve("result_summary.txt")
+        assert(Files.exists(reportPath), s"result_summary.txt must exist in the logs artifact root: $reportPath")
+        assert(!Files.exists(rootDir.resolve("result_summary.txt")),
+            "result_summary.txt must not be written into the state workspace root")
+        assert(Files.readString(reportPath).contains("Artifacts directory:"),
+            "result summary must identify the artifact tree")
     }
 
     /** Provider that blocks until the calling thread is interrupted — simulates a hung endpoint. */
@@ -237,7 +381,7 @@ class EvalHarnessSmokeTest extends AnyFunSuite
 
     private val smokeSettings = AppSettings(
         apiMode        = agentica.settings.APIMode.ChatCompletions,
-        maxIterations  = 5,
+        maxIterations  = 8,
         vlmParallelism = 1
     )
 
@@ -278,7 +422,8 @@ class EvalHarnessSmokeTest extends AnyFunSuite
         assert(judge.remainingResponses == 1, "judge should not have been invoked for a timed-out answer")
 
         // The sweep summary on disk must record the timeout distinctly.
-        val summaryPath = rootDir.resolve("smoke").resolve("hanging").resolve("one-question-per-session").resolve("summary.json")
+        val summaryPath = EvalHarness.evalLogsRoot(rootDir)
+            .resolve("smoke").resolve("hanging").resolve("one-question-per-session").resolve("summary.json")
         val summary = ujson.read(Files.readString(summaryPath))
         assert(summary.obj("timeoutCount").num == 1.0, s"expected timeoutCount=1 in $summaryPath")
         assert(summary.obj("judgedCount").num == 0.0, s"expected judgedCount=0 in $summaryPath")

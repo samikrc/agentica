@@ -24,6 +24,10 @@ class ScriptedLLMProvider(responses: Seq[ScriptedResponse]) extends LLMProvider
 
     private val queue = scala.collection.mutable.Queue(responses*)
 
+    /** Inputs received by each call in order, for assertions on what was sent. */
+    val recordedInputs: scala.collection.mutable.ListBuffer[List[Message]] =
+        scala.collection.mutable.ListBuffer.empty
+
     val modelName: String = "scripted-test-model"
 
     /** Emits the next scripted Chat Completions response. */
@@ -37,6 +41,7 @@ class ScriptedLLMProvider(responses: Seq[ScriptedResponse]) extends LLMProvider
         {
             throw IllegalStateException("ScriptedLLMProvider: no more scripted responses")
         }
+        recordedInputs.append(messages)
         val response = queue.dequeue()
         response.content.split("(?<=\\n)|(?=\\n)").filter(_.nonEmpty).foreach(onToken)
         LLMResponse(
@@ -53,7 +58,11 @@ class ScriptedLLMProvider(responses: Seq[ScriptedResponse]) extends LLMProvider
         onToken: String => Unit,
         previousResponseId: Option[String],
         tools: List[ToolSpec]
-    ): LLMResponse = streamChatCompletions(Nil, onToken, tools)
+    ): LLMResponse =
+    {
+        // Delegates to the chat path with the real input, which records it.
+        streamChatCompletions(input, onToken, tools)
+    }
 
     /** Returns the number of scripted responses not yet emitted. */
     def remainingResponses: Int = queue.size

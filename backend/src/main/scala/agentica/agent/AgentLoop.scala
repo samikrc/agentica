@@ -4,6 +4,7 @@ import agentica.agent.AgentEvent
 import agentica.llm.{LLMProvider, LLMResponse, NativeToolCall}
 import agentica.observability.{TokenAccounting, TraceLogger}
 import agentica.permissions.{PermissionCoordinator, ScopeStore}
+import agentica.search.{SearchIndex, SearchIndexDisabled}
 import agentica.session.{AgentTurn, AgentTurnStep, AgentTurnStore, MemoryStore, Message, MessageRole, MessageStore, RunStatus, RunStore, Session, SessionStore, ToolRun}
 import agentica.settings.{APIMode, AppSettings}
 import agentica.shell.{SessionScratchpad, VirtualShell}
@@ -29,6 +30,21 @@ import java.util.concurrent.atomic.AtomicBoolean
  *  @param memoryStore              Session-scoped key-value memory store.
  *  @param sessionStore             Persistence layer for session records; used to persist response IDs.
  */
+object AgentLoop
+{
+    /**
+     *  User-role message appended to the single retry issued after an empty LLM
+     *  response. The retry must differ from the failed call: at low temperature
+     *  the model is near-deterministic and an identical input reproduces the same
+     *  empty output, so the nudge both perturbs the input and tells the model
+     *  explicitly that nothing visible arrived.
+     */
+    val EmptyResponseNudgeText: String =
+        "Your previous response contained no visible output — no text and no tool calls " +
+        "arrived, only internal reasoning at most. Respond now: if you need to call tools, " +
+        "emit those tool calls; otherwise write your complete answer as visible text."
+}
+
 class AgentLoop(
     initialLLMProvider: LLMProvider,
     initialVLMProvider: Option[LLMProvider],
@@ -40,7 +56,8 @@ class AgentLoop(
     settings:           AppSettings,
     scopeStore:         ScopeStore,
     memoryStore:        MemoryStore,
-    sessionStore:       SessionStore
+    sessionStore:       SessionStore,
+    searchIndex:        SearchIndex = SearchIndexDisabled
 ) extends AgentEngine
 {
 
@@ -108,7 +125,7 @@ class AgentLoop(
         // Accumulates ordered trajectory steps for AgentTurn persistence.
         val turnSteps       = scala.collection.mutable.ListBuffer.empty[AgentTurnStep]
         // Shared context for all tool calls within this run
-        val sharedScratchpad = SessionScratchpad()
+        val sharedScratchpad = SessionScratchpad(Some(searchIndex), Some(session.id), Some(traceId))
         val sharedCtx = ExecutionContext(
             session         = session,
             traceId         = traceId,
@@ -120,7 +137,8 @@ class AgentLoop(
             onEvent         = emitEvent,
             permissionCoordinator = permissionCoordinator,
             debugMode       = settings.debugMode,
-            vlmParallelism  = settings.vlmParallelism
+            vlmParallelism  = settings.vlmParallelism,
+            searchIndex     = searchIndex
         )
         var iteration = 1
         // Tracks the last Responses API response ID across all iterations in this run.
@@ -143,9 +161,16 @@ class AgentLoop(
         }
 
         // Some models intermittently return finishReason=stop with reasoning but
-        // no content and no tool calls. Retry the identical call once before
-        // surfacing empty_llm_response; a persistent empty response still fails.
+        // no content and no tool calls. Each episode is retried once with a nudge
+        // appended to the input before surfacing empty_llm_response; a persistent
+        // empty response still fails. The nudge is essential: at low temperature
+        // the model is near-deterministic, so re-issuing the bit-identical call
+        // almost always reproduces the same empty response (observed with qwen3.5
+        // in evals). The allowance is per-episode — a model that hits this flake
+        // once tends to hit it again later in the run — and resets whenever any
+        // non-empty response arrives.
         var emptyResponseRetried = false
+        var emptyResponseNudge: Option[Message] = None
 
         var running = true
         while (running)
@@ -157,6 +182,8 @@ class AgentLoop(
                 // Hard cap: prevents runaway loops on models that keep requesting tools.
                 TraceLogger.warn(traceId, "max_iterations_exceeded",
                     Map("maxIterations" -> settings.maxIterations.toString))
+                // Terminal path (runaway loop): drop this run's computed rows.
+                purgeRunIndex(traceId)
                 emitEvent(AgentEvent.AgentError("max_iterations_exceeded"))
                 running = false
             }
@@ -164,6 +191,8 @@ class AgentLoop(
             {
                 // The UI sent a cancel request (DELETE /runs/:runId sets this flag).
                 TraceLogger.info(traceId, "agent_cancelled", Map("iteration" -> iteration.toString))
+                // Terminal path (cancelled before the next LLM call): drop this run's computed rows.
+                purgeRunIndex(traceId)
                 emitEvent(AgentEvent.Cancelled)
                 running = false
             }
@@ -179,12 +208,18 @@ class AgentLoop(
                 val wrappedEmitToken = (tok: String) => { buf.append(tok); emitToken(tok) }
 
                 val context = buildContext()
-                emitEvent(AgentEvent.LLMCallStart(iteration, llmProvider.modelName, context.length))
+                // A pending empty-response nudge rides along on exactly one call:
+                // appended at the end of the context (where the invisible response
+                // would have been), then cleared. It is never persisted to history.
+                val nudge = emptyResponseNudge
+                emptyResponseNudge = None
+                val callContext = nudge.fold(context)(n => context ++ List(n))
+                emitEvent(AgentEvent.LLMCallStart(iteration, llmProvider.modelName, callContext.length))
                 TraceLogger.info(traceId, "llm_call_start", Map(
                     "iteration" -> iteration.toString,
                     "model"     -> llmProvider.modelName,
                     "msgCount"  -> context.length.toString,
-                    "context"   -> context.map(m =>
+                    "context"   -> callContext.map(m =>
                         s"[${m.role.value}] ${m.content}"
                     ).mkString("\n---\n")
                 ))
@@ -198,9 +233,10 @@ class AgentLoop(
                 //    assistant function-call items — send only the correlated tool outputs.
                 val llmInput: List[Message] = lastResponseId match
                 {
-                    case None    => context
+                    case None    => callContext
                     case Some(_) =>
-                        if (iteration == 1) List(userMsg)
+                        if (nudge.isDefined) nudge.toList
+                        else if (iteration == 1) List(userMsg)
                         else lastTurnDelta.filter(_.role == MessageRole.Tool)
                 }
 
@@ -211,7 +247,7 @@ class AgentLoop(
                             llmProvider.streamResponses(llmInput, wrappedEmitToken, lastResponseId,
                                 virtualShell.toolSchemas)
                         case APIMode.ChatCompletions =>
-                            llmProvider.streamChatCompletions(context, wrappedEmitToken,
+                            llmProvider.streamChatCompletions(callContext, wrappedEmitToken,
                                 virtualShell.toolSchemas)
                     Some(response)
                 }
@@ -220,6 +256,8 @@ class AgentLoop(
                     case ex: Exception =>
                         TraceLogger.error(traceId, "llm_stream_error",
                             Map("iteration" -> iteration.toString, "error" -> ex.getMessage))
+                        // Terminal path (provider failure): drop this run's computed rows.
+                        purgeRunIndex(traceId)
                         emitEvent(AgentEvent.AgentError(ex.getMessage))
                         running = false
                         None
@@ -245,6 +283,13 @@ class AgentLoop(
                     val toolCalls = llmResponse.toolCalls
                         .distinctBy(c => (c.name, c.argumentsJson))
 
+                    // A non-empty response proves the model is producing output
+                    // again: re-arm the per-episode empty-response retry allowance.
+                    if (toolCalls.nonEmpty || responseText.trim.nonEmpty)
+                    {
+                        emptyResponseRetried = false
+                    }
+
                     if (toolCalls.nonEmpty)
                     {
                         TraceLogger.info(traceId, "tool_calls_received", Map(
@@ -257,13 +302,22 @@ class AgentLoop(
                     if (toolCalls.isEmpty && responseText.trim.isEmpty && !emptyResponseRetried)
                     {
                         emptyResponseRetried = true
+                        emptyResponseNudge = Some(Message(
+                            id        = "",
+                            sessionId = session.id,
+                            role      = MessageRole.User,
+                            content   = AgentLoop.EmptyResponseNudgeText,
+                            timestamp = ""
+                        ))
                         TraceLogger.warn(traceId, "empty_llm_response_retry", Map(
                             "iteration"        -> iteration.toString,
                             "finishReason"     -> llmResponse.finishReason.getOrElse("unknown"),
                             "reasoningChars"   -> llmResponse.reasoningContent.fold(0)(_.length).toString,
-                            "completionTokens" -> llmResponse.completionTokens.toString
+                            "completionTokens" -> llmResponse.completionTokens.toString,
+                            "nudge"            -> "true"
                         ))
-                        // Fall through to the next iteration, which re-issues the same call.
+                        // Fall through to the next iteration, which re-issues the
+                        // call with the nudge appended to the input.
                     }
                     else if (toolCalls.isEmpty && responseText.trim.isEmpty)
                     {
@@ -277,6 +331,8 @@ class AgentLoop(
                             "reasoningChars"   -> llmResponse.reasoningContent.fold(0)(_.length).toString,
                             "completionTokens" -> llmResponse.completionTokens.toString
                         ))
+                        // Terminal path (empty/unusable model response): drop this run's computed rows.
+                        purgeRunIndex(traceId)
                         emitEvent(AgentEvent.AgentError(diagnostic))
                         running = false
                     }
@@ -310,6 +366,8 @@ class AgentLoop(
                                 None
                             }
                         emitEvent(AgentEvent.Final(assistantMsg.id, generatedTitle))
+                        // Terminal path (successful final answer): drop this run's computed rows.
+                        purgeRunIndex(traceId)
                         running = false
                     }
                     else
@@ -340,6 +398,8 @@ class AgentLoop(
                                 // Check for cancellation between individual tool dispatches.
                                 TraceLogger.info(traceId, "agent_cancelled_in_tool",
                                     Map("iteration" -> iteration.toString))
+                                // Terminal path (cancelled between tool dispatches): drop this run's computed rows.
+                                purgeRunIndex(traceId)
                                 emitEvent(AgentEvent.Cancelled)
                                 cancelled = true
                                 running   = false
@@ -421,8 +481,23 @@ class AgentLoop(
     }
 
     /**
+     *  Drops the chunk-index rows produced by this run's computed scratch entries.
+     *
+     *  `SessionScratchpad` computed keys (`__result_N__`) restart their counter every
+     *  run, and stored rows are run-qualified, so rows left behind by a finished run
+     *  can never be read again — they would only accumulate. Every terminal path
+     *  (final answer, cancellation, max iterations, provider failure) therefore purges
+     *  them; file-backed stored rows are session-scoped and deliberately kept.
+     *
+     *  @param traceId  Trace identifier doubling as the run id for index rows.
+     */
+    private def purgeRunIndex(traceId: String): Unit = searchIndex.deleteRun(traceId)
+
+    /**
      *  Serialises native tool calls into the OpenAI `tool_calls` wire shape, stored on
      *  the assistant message so it can be echoed verbatim to providers on resend.
+     *  @param calls  Tool calls requested by the model in one response.
+     *  @return       JSON array string in the provider's `tool_calls` shape.
      */
     private def nativeCallsJSON(calls: List[NativeToolCall]): String =
     {
