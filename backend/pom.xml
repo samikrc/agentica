@@ -19,6 +19,7 @@
         <exec.mainClass>agentica.BackendServer</exec.mainClass>
         <javafx.version>25</javafx.version>
         <javafx.platform>linux</javafx.platform>
+        <opentelemetry.version>1.45.0</opentelemetry.version>
     </properties>
 
     <dependencies>
@@ -123,6 +124,29 @@
             <artifactId>javafx-web</artifactId>
             <version>${javafx.version}</version>
             <classifier>${javafx.platform}</classifier>
+        </dependency>
+
+        <!-- OpenTelemetry Java SDK + OTLP exporter for dev-time trace export (AG-35) -->
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-api</artifactId>
+            <version>${opentelemetry.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-sdk</artifactId>
+            <version>${opentelemetry.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-exporter-otlp</artifactId>
+            <version>${opentelemetry.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-sdk-testing</artifactId>
+            <version>${opentelemetry.version}</version>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 

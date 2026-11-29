@@ -2,7 +2,7 @@ package agentica.agent
 
 import agentica.agent.AgentEvent
 import agentica.llm.{LLMProvider, LLMResponse, NativeToolCall}
-import agentica.observability.{TokenAccounting, TraceLogger}
+import agentica.observability.{NoOpOTelTracer, OTelService, OTelSpan, OTelTracer, TokenAccounting, TraceLogger}
 import agentica.permissions.{PermissionCoordinator, ScopeStore}
 import agentica.search.{SearchIndex, SearchIndexDisabled}
 import agentica.session.{AgentTurn, AgentTurnStep, AgentTurnStore, MemoryStore, Message, MessageRole, MessageStore, RunStatus, RunStore, Session, SessionStore, ToolRun}
@@ -23,12 +23,15 @@ import java.util.concurrent.atomic.AtomicBoolean
  *  @param initialVLMProvider      Initial optional Vision LLM provider; replaceable via [[updateProviders]].
  *  @param messageStore             Persistence layer for chat messages.
  *  @param runStore                 Persistence layer for tool runs.
+ *  @param agentTurnStore           Persistence layer for turn step trajectories.
  *  @param tokenAccounting          Records LLM token usage per call.
  *  @param virtualShell             Dispatches tool calls through the command registry.
  *  @param settings                 Application settings (maxIterations, etc.).
  *  @param scopeStore               Permission grant store for sensitive tools.
  *  @param memoryStore              Session-scoped key-value memory store.
  *  @param sessionStore             Persistence layer for session records; used to persist response IDs.
+ *  @param searchIndex              Optional hybrid search index for workspace indexing.
+ *  @param otelTracer               Optional OpenTelemetry tracer for dev-time span export.
  */
 object AgentLoop
 {
@@ -57,7 +60,8 @@ class AgentLoop(
     scopeStore:         ScopeStore,
     memoryStore:        MemoryStore,
     sessionStore:       SessionStore,
-    searchIndex:        SearchIndex = SearchIndexDisabled
+    searchIndex:        SearchIndex = SearchIndexDisabled,
+    otelTracer:         OTelTracer  = OTelService.tracer
 ) extends AgentEngine
 {
 
@@ -92,6 +96,7 @@ class AgentLoop(
      *  @param permissionCoordinator  Coordinates one-shot UI permission requests for this run.
      *  @param emitToken        Called to emit each streamed text token from the LLM.
      *  @param emitEvent        Called to emit structured lifecycle SSE events.
+     *  @param runId            Optional run identifier (defaults to `traceId` if omitted).
      */
     def run(
         session:         Session,
@@ -101,7 +106,8 @@ class AgentLoop(
         cancelFlag:      AtomicBoolean,
         permissionCoordinator: PermissionCoordinator,
         emitToken:       String => Unit,
-        emitEvent:       AgentEvent => Unit
+        emitEvent:       AgentEvent => Unit,
+        runId:           String = ""
     ): Unit =
     {
         val vlmModel = vlmProvider.map(_.modelName).getOrElse("(none; falling back to primary LLM)")
@@ -115,6 +121,53 @@ class AgentLoop(
                 "vlmModel" -> vlmModel
             ))
 
+        val effectiveRunId = if (runId.nonEmpty) runId else traceId
+        val runSpan        = otelTracer.startRunSpan(session.id, effectiveRunId, userMsg.content)
+
+        try
+        {
+            runLoop(session, history, userMsg, traceId, cancelFlag, permissionCoordinator,
+                emitToken, emitEvent, effectiveRunId, runSpan)
+        }
+        catch
+        {
+            case t: Throwable =>
+                runSpan.recordError(Option(t.getMessage).getOrElse(t.getClass.getName))
+                throw t
+        }
+        finally
+        {
+            runSpan.end()
+        }
+    }
+
+    /**
+     *  Executes the plan→act→observe iteration loop (body of [[run]]), with span
+     *  instrumentation for each iteration, LLM call, and tool dispatch.
+     *  @param session     Active session metadata.
+     *  @param history     Prior message history (assembled by caller).
+     *  @param userMsg     New user message appended to the history.
+     *  @param traceId     Trace ID for this run.
+     *  @param cancelFlag       Polled between iterations and tool calls for external cancellation.
+     *  @param permissionCoordinator  Coordinates one-shot UI permission requests for this run.
+     *  @param emitToken        Called to emit each streamed text token from the LLM.
+     *  @param emitEvent        Called to emit structured lifecycle SSE events.
+     *  @param effectiveRunId   Run identifier recorded on every span.
+     *  @param runSpan          Root span for this run; iteration/LLM/tool spans parent under it.
+     */
+    private def runLoop(
+        session:         Session,
+        history:         List[Message],
+        userMsg:         Message,
+        traceId:         String,
+        cancelFlag:      AtomicBoolean,
+        permissionCoordinator: PermissionCoordinator,
+        emitToken:       String => Unit,
+        emitEvent:       AgentEvent => Unit,
+        effectiveRunId:  String,
+        runSpan:         OTelSpan
+    ): Unit =
+    {
         // Accumulates assistant tool-call turns + tool-result messages added during the
         // current run. These are appended after the budget-windowed history on every
         // buildContext() call so the model always sees the full in-flight tool exchange.
@@ -185,6 +238,7 @@ class AgentLoop(
                 // Terminal path (runaway loop): drop this run's computed rows.
                 purgeRunIndex(traceId)
                 emitEvent(AgentEvent.AgentError("max_iterations_exceeded"))
+                runSpan.recordError("max_iterations_exceeded")
                 running = false
             }
             else if (cancelFlag.get())
@@ -194,12 +248,13 @@ class AgentLoop(
                 // Terminal path (cancelled before the next LLM call): drop this run's computed rows.
                 purgeRunIndex(traceId)
                 emitEvent(AgentEvent.Cancelled)
+                runSpan.setAttribute("status", "cancelled")
                 running = false
             }
             else
             {
                 // --- PLAN: signal iteration start, then call the LLM ---
-
+                val iterSpan = otelTracer.startIterationSpan(runSpan, session.id, effectiveRunId, iteration)
                 emitEvent(AgentEvent.IterationBoundary(iteration))
 
                 val buf = StringBuilder()
@@ -240,6 +295,15 @@ class AgentLoop(
                         else lastTurnDelta.filter(_.role == MessageRole.Tool)
                 }
 
+                val llmSpan = otelTracer.startLLMSpan(
+                    parent    = iterSpan,
+                    sessionId = session.id,
+                    runId     = effectiveRunId,
+                    iteration = iteration,
+                    system    = "agentica",
+                    model     = llmProvider.modelName
+                )
+
                 val llmResponseOpt: Option[LLMResponse] = try
                 {
                     val response = settings.apiMode match
@@ -254,16 +318,30 @@ class AgentLoop(
                 catch
                 {
                     case ex: Exception =>
+                        llmSpan.recordError(ex.getMessage)
+                        llmSpan.end()
                         TraceLogger.error(traceId, "llm_stream_error",
                             Map("iteration" -> iteration.toString, "error" -> ex.getMessage))
                         // Terminal path (provider failure): drop this run's computed rows.
                         purgeRunIndex(traceId)
                         emitEvent(AgentEvent.AgentError(ex.getMessage))
+                        iterSpan.recordError(ex.getMessage)
+                        iterSpan.end()
+                        runSpan.recordError(ex.getMessage)
                         running = false
                         None
                 }
 
                 llmResponseOpt.foreach { llmResponse =>
+                    llmSpan.setAttribute("gen_ai.usage.input_tokens", llmResponse.promptTokens.toLong)
+                    llmSpan.setAttribute("gen_ai.usage.output_tokens", llmResponse.completionTokens.toLong)
+                    llmSpan.setAttribute("gen_ai.usage.total_tokens", (llmResponse.promptTokens + llmResponse.completionTokens).toLong)
+                    llmResponse.finishReason.foreach(fr => llmSpan.setAttribute("gen_ai.response.finish_reasons", fr))
+                    llmSpan.setAttribute("llm.token_count.prompt", llmResponse.promptTokens.toLong)
+                    llmSpan.setAttribute("llm.token_count.completion", llmResponse.completionTokens.toLong)
+                    llmSpan.setAttribute("llm.token_count.total", (llmResponse.promptTokens + llmResponse.completionTokens).toLong)
+                    llmSpan.end()
+
                     // Persist the new response ID so the next iteration (and next run) can use it.
                     llmResponse.responseId.foreach { rid =>
                         lastResponseId = Some(rid)
@@ -316,6 +394,8 @@ class AgentLoop(
                             "completionTokens" -> llmResponse.completionTokens.toString,
                             "nudge"            -> "true"
                         ))
+                        iterSpan.setAttribute("empty_response_retry", true)
+                        iterSpan.end()
                         // Fall through to the next iteration, which re-issues the
                         // call with the nudge appended to the input.
                     }
@@ -334,6 +414,9 @@ class AgentLoop(
                         // Terminal path (empty/unusable model response): drop this run's computed rows.
                         purgeRunIndex(traceId)
                         emitEvent(AgentEvent.AgentError(diagnostic))
+                        iterSpan.recordError(diagnostic)
+                        iterSpan.end()
+                        runSpan.recordError(diagnostic)
                         running = false
                     }
                     else if (toolCalls.isEmpty)
@@ -368,6 +451,10 @@ class AgentLoop(
                         emitEvent(AgentEvent.Final(assistantMsg.id, generatedTitle))
                         // Terminal path (successful final answer): drop this run's computed rows.
                         purgeRunIndex(traceId)
+                        iterSpan.end()
+                        runSpan.setAttribute("status", "ok")
+                        runSpan.setAttribute("assistant_message_id", assistantMsg.id)
+                        runSpan.setAttribute("iterations", iteration.toLong)
                         running = false
                     }
                     else
@@ -401,11 +488,22 @@ class AgentLoop(
                                 // Terminal path (cancelled between tool dispatches): drop this run's computed rows.
                                 purgeRunIndex(traceId)
                                 emitEvent(AgentEvent.Cancelled)
+                                iterSpan.setAttribute("status", "cancelled")
+                                iterSpan.end()
+                                runSpan.setAttribute("status", "cancelled")
                                 cancelled = true
                                 running   = false
                             }
                             else
                             {
+                                val toolSpan = otelTracer.startToolSpan(
+                                    parent    = iterSpan,
+                                    sessionId = session.id,
+                                    runId     = effectiveRunId,
+                                    iteration = iteration,
+                                    toolName  = tc.name,
+                                    argsHash  = OTelTracer.hashArgs(tc.argumentsJson)
+                                )
                                 val nativeDisplay = virtualShell.describeNative(tc.name, tc.argumentsJson)
                                 emitEvent(AgentEvent.ToolCallStart(nativeDisplay, ""))
                                 val t0 = System.currentTimeMillis()
@@ -415,6 +513,11 @@ class AgentLoop(
                                 val (displayCmd, response) = virtualShell.executeNative(
                                     tc.name, tc.argumentsJson, sharedCtx)
                                 val durMs = System.currentTimeMillis() - t0
+                                val isErr = response.text.contains("\nerror:")
+                                toolSpan.setAttribute("tool.duration_ms", durMs)
+                                toolSpan.setAttribute("tool.status", if (isErr) "error" else "success")
+                                if (isErr) toolSpan.recordError("tool_execution_error")
+                                toolSpan.end()
                                 emitEvent(AgentEvent.ToolCallResult(displayCmd, response.text, durMs))
 
                                 val toolMsg = messageStore.appendMessage(Message(
@@ -431,7 +534,6 @@ class AgentLoop(
                                 // Persist the tool run immediately (per-call, not end-of-run)
                                 // so partial runs survive cancellation or JVM crash.
                                 val toolName = tc.name
-                                val isErr    = response.text.contains("\nerror:")
                                 runStore.insertRun(ToolRun(
                                     id         = UUID.randomUUID().toString,
                                     sessionId  = session.id,
@@ -471,6 +573,7 @@ class AgentLoop(
                                 durationMs = 0L
                             ))
                             lastTurnDelta = newTurns.toList
+                            iterSpan.end()
                             iteration += 1
                             // Loop back to PLAN: the model will read the tool results and decide next action.
                         }

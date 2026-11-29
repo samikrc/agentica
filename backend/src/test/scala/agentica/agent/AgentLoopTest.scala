@@ -1,7 +1,7 @@
 package agentica.agent
 
 import agentica.llm.{LLMResponse, NativeToolCall, ToolSpec}
-import agentica.observability.TokenAccounting
+import agentica.observability.{LiveOTelTracer, OTelTracer, TokenAccounting}
 import agentica.permissions.{GrantDecision, ScopeStore}
 import agentica.session.{AgentTurn, AgentTurnStore, MemoryEntry, MemoryStore, Message, MessageRole, MessageStore, RunStatus, RunStore, Session, ToolRun}
 import agentica.settings.{APIMode, AppSettings}
@@ -12,6 +12,11 @@ import org.scalatest.funsuite.AnyFunSuite
 import agentica.permissions.PermissionCoordinator
 import java.util.concurrent.atomic.AtomicBoolean
 import scala.collection.mutable
+import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter
+import io.opentelemetry.sdk.trace.SdkTracerProvider
+import io.opentelemetry.sdk.trace.`export`.SimpleSpanProcessor
+import scala.jdk.CollectionConverters.*
 
 /**
  *  Unit tests for [[AgentLoop]].
@@ -1583,5 +1588,77 @@ class AgentLoopTest extends AnyFunSuite
         )
 
         assert(chatCallCount == 1, "streamChatCompletions must have been called exactly once")
+    }
+
+    test("AgentLoop emits full GenAI span hierarchy when LiveOTelTracer is active") {
+        val exporter = InMemorySpanExporter.create()
+        val tracerProvider = SdkTracerProvider.builder()
+            .addSpanProcessor(SimpleSpanProcessor.create(exporter))
+            .build()
+        val tracer = new LiveOTelTracer(tracerProvider.get("test"), tracerProvider)
+
+        val responses = List(
+            toolCallResp("echo", """{"text":"hello"}"""),
+            ScriptedResponse("All done.")
+        )
+        val shell = new EchoVirtualShell()
+        val store = new StubMessageStore()
+
+        val loop = new AgentLoop(
+            new ScriptedLLMProvider(responses),
+            None,
+            store,
+            new StubRunStore(),
+            new AgentTurnStore(null) { override def insert(t: AgentTurn): Unit = () },
+            new StubTokenAccounting(),
+            shell,
+            defaultSettings,
+            null.asInstanceOf[ScopeStore],
+            null.asInstanceOf[MemoryStore],
+            new StubSessionStore(),
+            searchIndex = agentica.search.SearchIndexDisabled,
+            otelTracer = tracer
+        )
+
+        val userMsg = Message("m1", session.id, MessageRole.User, "Run echo tool", "2026-01-01")
+
+        loop.run(
+            session               = session,
+            history               = Nil,
+            userMsg               = userMsg,
+            traceId               = "trace-otel-1",
+            cancelFlag            = new AtomicBoolean(false),
+            permissionCoordinator = new PermissionCoordinator("run-otel-1"),
+            emitToken             = _ => (),
+            emitEvent             = _ => (),
+            runId                 = "run-otel-1"
+        )
+
+        val spans = exporter.getFinishedSpanItems.asScala.toList
+        assert(spans.nonEmpty)
+
+        // Find spans
+        val runSpan  = spans.find(_.getName == "agent_run").get
+        val iter1    = spans.find(_.getName == "agent_iteration 1").get
+        val iter2    = spans.find(_.getName == "agent_iteration 2").get
+        val llmSpans = spans.filter(_.getName.startsWith("chat "))
+        val toolSpan = spans.find(_.getName == "tool echo").get
+
+        assert(llmSpans.length == 2)
+        assert(toolSpan.getAttributes.get(AttributeKey.stringKey("tool.name")) == "echo")
+
+        // Mandatory attributes on every span
+        for (s <- spans) {
+            assert(s.getAttributes.get(AttributeKey.stringKey("session_id")) == session.id)
+            assert(s.getAttributes.get(AttributeKey.stringKey("run_id")) == "run-otel-1")
+        }
+
+        // Parent hierarchy
+        assert(!runSpan.getParentSpanContext.isValid)
+        assert(iter1.getParentSpanId == runSpan.getSpanId)
+        assert(iter2.getParentSpanId == runSpan.getSpanId)
+        assert(toolSpan.getParentSpanId == iter1.getSpanId)
+
+        tracer.shutdown()
     }
 }

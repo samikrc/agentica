@@ -1,0 +1,29 @@
+# docker-compose.dev.yml
+# Development-time Arize Phoenix instance for agent trace debugging (AG-35).
+# Start with:
+#   docker compose -f docker-compose.dev.yml up -d
+# Then launch Agentica with either:
+#   AGENTICA_OTLP=http://localhost:6006 ./launch.sh   (OTLP HTTP)
+#   AGENTICA_OTLP=http://localhost:4317 ./launch.sh   (OTLP gRPC)
+# Open the Phoenix trace UI at:
+#   http://localhost:6006
+#
+# Auth is disabled because this is a loopback-only dev container; never expose
+# these ports beyond localhost. Traces may contain confidential document content.
+#
+# Alternative: Langfuse self-hosted (heavier alternative with session dashboards):
+#   https://langfuse.com/self-hosting
+
+services:
+  phoenix:
+    image: arizephoenix/phoenix:latest
+    container_name: agentica-phoenix
+    ports:
+      - "127.0.0.1:6006:6006"   # Phoenix Web UI + OTLP HTTP collector (/v1/traces)
+      - "127.0.0.1:4317:4317"   # OTLP gRPC collector
+    environment:
+      - PHOENIX_PORT=6006
+      - PHOENIX_GRPC_PORT=4317
+      # Loopback-only dev instance — skip login/API-key friction.
+      - PHOENIX_ENABLE_AUTH=false
+    restart: unless-stopped
