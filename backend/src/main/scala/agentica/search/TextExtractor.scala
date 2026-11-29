@@ -150,6 +150,27 @@ object TextExtractor
     }
 
     /**
+     *  Whether extracted text contains useful searchable content rather than
+     *  only whitespace, Markdown horizontal rules, or whole-document failure
+     *  placeholders. This deliberately does not require a minimum length:
+     *  short legitimate documents remain searchable, while `---` artifacts
+     *  from failed conversions do not supersede their source documents.
+     *
+     *  @param text  Extracted text to inspect.
+     *  @return      `true` when the text carries searchable content.
+     */
+    def hasSearchableText(text: String): Boolean =
+    {
+        val withoutRules = text.replaceAll("(?m)^\\s*[-*_](?:\\s*[-*_]){2,}\\s*$", " ").trim
+        if (!withoutRules.exists(_.isLetterOrDigit)) false
+        else
+        {
+            val placeholderOnly = "(?is)\\s*(?:\\[(?:empty page|no pages found in document|page\\s+\\d+:\\s*transcription failed[^\\]]*)\\]\\s*)+".r
+            !placeholderOnly.matches(withoutRules)
+        }
+    }
+
+    /**
      *  Extracts indexable text from a file.
      *
      *  PDF/DOCX/PPTX are read from their text layer; every other file is read

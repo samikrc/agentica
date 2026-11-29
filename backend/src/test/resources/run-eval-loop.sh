@@ -59,9 +59,10 @@ trap restore_config EXIT
 # llmAPIKey may be a ${VAR} placeholder resolved from the environment at runtime.
 MODELS=(
     # "local-qwen-3.5|qwen3.5-9b-mtp|${LM_STUDIO_URL}|lm-studio"
+    "local-ornith-1.5-9b-uncensored|ornith-1.5-9b-uncensored|${LM_STUDIO_URL}|lm-studio"
     # "local-ministral-3|mistralai/ministral-3-14b-reasoning|${LM_STUDIO_URL}|lm-studio"
     # "local-gemma4-it|google/gemma-4-12b|${LM_STUDIO_URL}|lm-studio"
-    "local-gemma4-qat|google/gemma-4-12b-qat|${LM_STUDIO_URL}|lm-studio"
+    # "local-gemma4-qat|google/gemma-4-12b-qat|${LM_STUDIO_URL}|lm-studio"
     # "local-gemma4-26b-a4b-qat|google/gemma-4-26b-a4b-qat|${LM_STUDIO_URL}|lm-studio"
     # "local-gemma4-e4b|google/gemma-4-e4b|${LM_STUDIO_URL}|lm-studio"
     # "valar-glm-5.3|zai-org/GLM-5.3|https://api.valarhq.ai|\${VALAR_API_KEY}"

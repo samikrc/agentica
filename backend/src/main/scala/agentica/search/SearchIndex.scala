@@ -169,11 +169,16 @@ trait SearchIndex
      *                     must never exclude a row the glob would accept, so
      *                     out-of-filter rows cannot consume the hit budget
      *                     ahead of in-filter rows.
+     *  @param maxDepth    Optional maximum number of `/` separators in
+     *                     `sourcePath`. Workspace callers use this to push a
+     *                     non-recursive directory constraint into the query so
+     *                     nested rows cannot consume the hit budget.
      *  @return            Hits ordered best-first by BM25.
      */
     def search(scope: IndexScope, matchExpr: String, limit: Int,
                pathPrefix: Option[String] = None,
-               nameLike: Option[String] = None): List[SearchHit]
+               nameLike: Option[String] = None,
+               maxDepth: Option[Int] = None): List[SearchHit]
 
     /**
      *  Counts matches for a sanitised FTS5 expression within the given scope.

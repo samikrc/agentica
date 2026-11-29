@@ -295,7 +295,8 @@ class SearchIndexImpl(conn: () => Connection) extends SearchIndex
      */
     def search(scope: IndexScope, matchExpr: String, limit: Int,
                pathPrefix: Option[String] = None,
-               nameLike: Option[String] = None): List[SearchHit] =
+               nameLike: Option[String] = None,
+               maxDepth: Option[Int] = None): List[SearchHit] =
     {
         if (!available) return Nil
         val c = conn()
@@ -311,13 +312,18 @@ class SearchIndexImpl(conn: () => Connection) extends SearchIndex
             // supersets of the caller's glob semantics.
             val nameClause = nameLike.map(_ =>
                 " AND (source_path LIKE ? ESCAPE '#' OR source_path LIKE ? ESCAPE '#')").getOrElse("")
+            // Counting `/` separators is sufficient because workspace paths
+            // are stored relative with forward slashes; direct children of the
+            // root have depth zero, direct children of `sub/` have depth one.
+            val depthClause = maxDepth.map(_ =>
+                " AND (length(source_path) - length(replace(source_path, '/', ''))) <= ?").getOrElse("")
             val ps = c.prepareStatement(
                 s"""SELECT source_path, chunk_index, start_line, end_line,
                    |       snippet(chunk_fts, 0, '«', '»', '…', 12) AS snip,
                    |       bm25(chunk_fts) AS rank
                    |FROM chunk_fts
                    |WHERE chunk_fts MATCH ?
-                   |  AND kind = ? AND root_id = ? AND session_id = ? AND run_id = ?$pathClause$nameClause
+                   |  AND kind = ? AND root_id = ? AND session_id = ? AND run_id = ?$pathClause$nameClause$depthClause
                    |ORDER BY rank
                    |LIMIT ?""".stripMargin)
             ps.setString(1, matchExpr)
@@ -334,6 +340,11 @@ class SearchIndexImpl(conn: () => Connection) extends SearchIndex
                 ps.setString(i, pattern)
                 ps.setString(i + 1, "%/" + pattern)
                 i += 2
+            }
+            for (depth <- maxDepth)
+            {
+                ps.setInt(i, depth)
+                i += 1
             }
             ps.setInt(i, limit)
             val rs  = ps.executeQuery()

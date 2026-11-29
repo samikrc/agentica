@@ -101,6 +101,15 @@ class TextExtractorTest extends AnyFunSuite
         }
     }
 
+
+    test("searchable-text validation rejects separator-only and failure-placeholder artifacts") {
+        assert(!agentica.search.TextExtractor.hasSearchableText(""))
+        assert(!agentica.search.TextExtractor.hasSearchableText("---\n\n---\n"))
+        assert(!agentica.search.TextExtractor.hasSearchableText("[Empty page]\n\n---\n\n[Page 2: transcription failed — timeout]"))
+        assert(agentica.search.TextExtractor.hasSearchableText("# Short"))
+        assert(agentica.search.TextExtractor.hasSearchableText("---\n\nReal content\n\n---"))
+    }
+
     test("PDF text layer is extracted from the fixture") {
         withTempDir { dir =>
             val pdf = copyFixture("/files/IT Support Analyst - India.pdf", dir, "doc.pdf")

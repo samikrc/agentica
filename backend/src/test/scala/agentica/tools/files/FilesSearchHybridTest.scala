@@ -283,6 +283,84 @@ class FilesSearchHybridTest extends AnyFunSuite with BeforeAndAfterEach
             s"non-matching files must be filtered, got ${out.hits.map(_.sourcePath)}")
     }
 
+    test("workspace root symlinks are searchable in both exact and hybrid modes") {
+        val real = Files.createDirectory(ws.resolve("real-root"))
+        val link = ws.resolve("linked-root")
+        try Files.createSymbolicLink(link, real)
+        catch { case _: Exception => cancel("symlink creation unsupported") }
+        Files.writeString(real.resolve("a.md"), "needle in symlinked root")
+        val ctx = mkCtxAt(link, SessionScratchpad())
+
+        val exact = FilesSearch.execute(input("query" -> "needle", "mode" -> "exact"), ctx)
+        assert(exact.hits.exists(_.sourcePath == "a.md"),
+            s"exact search must work through a symlinked root, got ${exact.hits}")
+
+        val hybrid = FilesSearch.execute(input("query" -> "needle", "mode" -> "hybrid"), ctx)
+        assert(hybrid.hits.exists(_.sourcePath == "a.md"),
+            s"hybrid search must work through a symlinked root, got ${hybrid.hits}")
+    }
+
+    test("ranked recursive=false is not crowded out by nested hits") {
+        write("top.md", "needle in the direct child")
+        for (i <- 1 to 210)
+            write(f"sub/nested$i%03d.md", ("needle " * 8) + s" nested $i")
+        new WorkspaceIndexer(index).refresh(ws, None)
+        val ctx = mkCtx(SessionScratchpad())
+
+        val out = FilesSearch.execute(input("query" -> "needle", "mode" -> "ranked",
+            "recursive" -> "false"), ctx)
+
+        assert(out.hits.exists(_.sourcePath == "top.md"),
+            s"the direct-child hit must survive nested ranked volume, got ${out.hits.map(_.sourcePath).take(10)}")
+        assert(out.hits.forall(h => !h.sourcePath.contains("/")),
+            s"nested hits must be pushed out in SQL, got ${out.hits.map(_.sourcePath).take(10)}")
+    }
+
+    test("file-targeted hybrid search refreshes only that file") {
+        write("target.md", "needle in target")
+        for (i <- 1 to 20)
+            write(f"other$i%02d.md", "needle elsewhere")
+        val ctx = mkCtx(SessionScratchpad())
+
+        val out = FilesSearch.execute(input("query" -> "needle", "path" -> "target.md"), ctx)
+
+        assert(out.hits.exists(_.sourcePath == "target.md"))
+        val rows = index.listSources(agentica.search.IndexScope(agentica.search.IndexKind.Workspace,
+            ws.toRealPath().toString, None, None))
+        assert(rows.map(_.key.sourcePath) == List("target.md"),
+            s"only the target file should have been indexed, got ${rows.map(_.key.sourcePath)}")
+    }
+
+    test("unextractable markdown sibling does not supersede an office document") {
+        Files.copy(getClass.getResourceAsStream("/files/sample.docx"), ws.resolve("sample.docx"))
+        Files.write(ws.resolve("sample.md"), Array[Byte](0, 1, 2))
+        Files.setLastModifiedTime(ws.resolve("sample.md"),
+            java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 2000))
+
+        new WorkspaceIndexer(index).refresh(ws, None)
+
+        val key = agentica.search.SourceKey(agentica.search.IndexKind.Workspace,
+            ws.toRealPath().toString, None, None, "sample.docx")
+        val meta = index.meta(key).getOrElse(fail("sample.docx must be indexed"))
+        assert(meta.replacedBy.isEmpty,
+            "an invalid markdown sibling must not alias away the raw document")
+        assert(meta.chunkCount > 0,
+            "the raw document text layer must remain indexed")
+
+        Files.writeString(ws.resolve("sample.md"), "---\n\n---\n")
+        Files.setLastModifiedTime(ws.resolve("sample.md"),
+            java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 3000))
+        new WorkspaceIndexer(index).refresh(ws, None)
+        val afterDashes = index.meta(key).getOrElse(fail("sample.docx must remain indexed"))
+        assert(afterDashes.replacedBy.isEmpty,
+            "a separator-only conversion artifact must not alias away the raw document")
+
+        val ctx = mkCtx(SessionScratchpad())
+        val out = FilesSearch.execute(input("query" -> "First paragraph", "path" -> "sample.docx"), ctx)
+        assert(out.hits.exists(_.sourcePath == "sample.docx"),
+            s"the raw document path must not redirect to the invalid artifact, got ${out.hits}")
+    }
+
     // ── Stored scope ─────────────────────────────────────────────────────────
 
     test("stored scope searches this run's scratch entries and supports ref drill-down") {

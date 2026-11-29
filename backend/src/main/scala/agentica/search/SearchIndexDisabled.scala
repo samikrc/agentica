@@ -61,11 +61,13 @@ object SearchIndexDisabled extends SearchIndex
      *  @param limit       Maximum hits.
      *  @param pathPrefix  Optional path constraint.
      *  @param nameLike    Optional file-name constraint.
+     *  @param maxDepth    Optional source-path depth constraint.
      *  @return            `Nil`.
      */
     def search(scope: IndexScope, matchExpr: String, limit: Int,
                pathPrefix: Option[String] = None,
-               nameLike: Option[String] = None): List[SearchHit] = Nil
+               nameLike: Option[String] = None,
+               maxDepth: Option[Int] = None): List[SearchHit] = Nil
 
     /**
      *  Always zero.

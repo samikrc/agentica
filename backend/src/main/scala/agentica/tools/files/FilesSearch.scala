@@ -361,8 +361,13 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
                     Some(FilesError.PathEscaped))
             case Right(rawStart) =>
                 val startPath = redirectedMarkdown(rawStart)
-                val rootAbs   = java.nio.file.Paths.get(rootStr).toAbsolutePath.normalize()
-                val scopeAbs  = if (Files.isRegularFile(startPath)) startPath.getParent else startPath
+                // PathSandbox returns canonical real paths; use the same canonical
+                // root here so symlinked workspace roots relativize correctly.
+                val rootAbs   = agentica.shell.PathSandbox.canonicalRoot(rootStr)
+                // A file-targeted search only needs that file refreshed. Widening
+                // the refresh scope to its parent makes a root-level file index
+                // the entire workspace before returning a one-file result.
+                val scopeAbs  = startPath
                 val rootId    = rootAbs.toString
                 val scope     = IndexScope(IndexKind.Workspace, rootId, None, None)
 
@@ -404,8 +409,15 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
                 // consume the FTS hit budget ahead of in-filter rows. Exact
                 // glob semantics are still enforced by passesFilters below.
                 val nameLike   = input.include.flatMap(includeNameLike)
+                // Push non-recursive depth into SQLite. `sourcePath` is always
+                // workspace-relative with forward slashes: direct children of
+                // the root have depth zero, direct children of `sub/` depth one.
+                val maxDepth =
+                    if (input.recursive) None
+                    else if (startRel.isEmpty || startRel == ".") Some(0)
+                    else Some(startRel.count(_ == '/') + 1)
                 val rankedHits = anchorRankedHits(input,
-                    rankedArm(input, ctx, scope, None, pathConstraint, nameLike), workspaceLines)
+                    rankedArm(input, ctx, scope, None, pathConstraint, nameLike, maxDepth), workspaceLines)
 
                 // Depth and filename filters are applied to each arm *before*
                 // fusion, so out-of-filter hits cannot consume the fused hit
@@ -425,7 +437,7 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
      *  sibling exists, is at least as new as the document, and is itself
      *  searchable — the same rule the indexer applies for superseding. A stale
      *  `.md` left behind by an older conversion must not shadow the document,
-     *  and an oversized `.md` must not either: it is never indexed and the
+     *  nor may an oversized, malformed, or separator-only failure artifact: it is never indexed and the
      *  exact arm skips it, so redirecting would hide the document's own
      *  indexed text layer.
      *  @param path  Resolved start path.
@@ -444,7 +456,8 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
             Files.isRegularFile(mdPath) &&
                 !Files.isSymbolicLink(mdPath) &&
                 Files.size(mdPath) <= agentica.search.TextExtractor.MaxFileBytes &&
-                Files.getLastModifiedTime(mdPath).toMillis >= Files.getLastModifiedTime(path).toMillis
+                Files.getLastModifiedTime(mdPath).toMillis >= Files.getLastModifiedTime(path).toMillis &&
+                agentica.search.TextExtractor.extract(mdPath).exists(agentica.search.TextExtractor.hasSearchableText)
         catch
         {
             case _: Throwable => false
@@ -789,16 +802,18 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
      *  @param prefix        Optional display prefix for hits.
      *  @param pathConstraint Optional workspace-relative path constraint pushed into the query.
      *  @param nameLike      Optional file-name `LIKE` constraint pushed into the query.
+     *  @param maxDepth      Optional source-path depth constraint pushed into the query.
      *  @return              Raw ranked hits.
      */
     private def rankedArm(input: FilesSearchInput, ctx: ExecutionContext, scope: IndexScope,
                           prefix: Option[String], pathConstraint: Option[String] = None,
-                          nameLike: Option[String] = None): List[RawHit] =
+                          nameLike: Option[String] = None,
+                          maxDepth: Option[Int] = None): List[RawHit] =
     {
         if (!ctx.searchIndex.isAvailable || input.mode == "exact") return Nil
 
         val hits =
-            try runFTSPasses(input, ctx.traceId, expr => ctx.searchIndex.search(scope, expr, MaxFusedHits, pathConstraint, nameLike))
+            try runFTSPasses(input, ctx.traceId, expr => ctx.searchIndex.search(scope, expr, MaxFusedHits, pathConstraint, nameLike, maxDepth))
             catch
             {
                 case ex: Exception =>

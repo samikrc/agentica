@@ -27,11 +27,7 @@ object PathSandbox
      */
     def resolve(rootPath: String, argPath: String): Either[String, Path] =
     {
-        val rootAbs  = Paths.get(rootPath).toAbsolutePath.normalize()
-        // Resolve the root through realPath too, so a non-existent root still
-        // gets canonicalized ancestors — otherwise containment compares a
-        // syntactic root against canonical candidates (e.g. /tmp -> /private/tmp).
-        val rootReal = realPath(rootAbs).getOrElse(rootAbs)
+        val rootReal = canonicalRoot(rootPath)
 
         val candidate = rootReal.resolve(argPath).normalize()
         realPath(candidate) match
@@ -39,6 +35,23 @@ object PathSandbox
             case Some(real) if real.startsWith(rootReal) => Right(real)
             case _ => Left("path_escaped")
         }
+    }
+
+    /**
+     *  Canonicalizes a session root using the same real-path rules as
+     *  [[resolve]], including symlinked roots and non-existent suffixes.
+     *  Tools that relativize or display sandboxed paths must use this root:
+     *  comparing a lexical root with canonical sandbox results produces `..`
+     *  relative paths and breaks filtering when the root itself is a symlink.
+     *
+     *  @param rootPath  Absolute or relative session root.
+     *  @return          Canonical real root when resolvable, otherwise the
+     *                   normalized absolute form.
+     */
+    def canonicalRoot(rootPath: String): Path =
+    {
+        val rootAbs = Paths.get(rootPath).toAbsolutePath.normalize()
+        realPath(rootAbs).getOrElse(rootAbs)
     }
 
     /**

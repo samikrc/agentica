@@ -291,11 +291,11 @@ class WorkspaceIndexer(index: SearchIndex)
     /**
      *  Whether a converted Markdown sibling can actually serve as the
      *  replacement corpus for its source document. Superseding is only sound
-     *  when the sibling is itself searchable: a sibling over the size cap (or
-     *  a symlink, or missing) is never indexed and is skipped by the exact
-     *  arm, so aliasing the document to it would leave the document
-     *  unsearchable in both arms. Stale siblings do not supersede either —
-     *  the document is re-indexed from its own text layer instead.
+     *  when the sibling is itself searchable: a sibling over the size cap,
+     *  a symlink, missing content, malformed/non-text bytes, or separator-only
+     *  failure artifacts is never indexed usefully, so aliasing the document to it would leave the
+     *  document unsearchable in both arms. Stale siblings do not supersede
+     *  either — the document is re-indexed from its own text layer instead.
      *  @param mdPath       Candidate `<stem>.md` sibling.
      *  @param sourceMtime  Source document modification time (epoch ms).
      *  @return             `true` when the sibling is fresh and indexable.
@@ -305,7 +305,8 @@ class WorkspaceIndexer(index: SearchIndex)
             Files.isRegularFile(mdPath) &&
                 !Files.isSymbolicLink(mdPath) &&
                 Files.size(mdPath) <= TextExtractor.MaxFileBytes &&
-                Files.getLastModifiedTime(mdPath).toMillis >= sourceMtime
+                Files.getLastModifiedTime(mdPath).toMillis >= sourceMtime &&
+                TextExtractor.extract(mdPath).exists(TextExtractor.hasSearchableText)
         catch
         {
             case _: Throwable => false
