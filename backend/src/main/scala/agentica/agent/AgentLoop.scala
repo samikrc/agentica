@@ -30,6 +30,21 @@ import java.util.concurrent.atomic.AtomicBoolean
  *  @param memoryStore              Session-scoped key-value memory store.
  *  @param sessionStore             Persistence layer for session records; used to persist response IDs.
  */
+object AgentLoop
+{
+    /**
+     *  User-role message appended to the single retry issued after an empty LLM
+     *  response. The retry must differ from the failed call: at low temperature
+     *  the model is near-deterministic and an identical input reproduces the same
+     *  empty output, so the nudge both perturbs the input and tells the model
+     *  explicitly that nothing visible arrived.
+     */
+    val EmptyResponseNudgeText: String =
+        "Your previous response contained no visible output — no text and no tool calls " +
+        "arrived, only internal reasoning at most. Respond now: if you need to call tools, " +
+        "emit those tool calls; otherwise write your complete answer as visible text."
+}
+
 class AgentLoop(
     initialLLMProvider: LLMProvider,
     initialVLMProvider: Option[LLMProvider],
@@ -146,9 +161,16 @@ class AgentLoop(
         }
 
         // Some models intermittently return finishReason=stop with reasoning but
-        // no content and no tool calls. Retry the identical call once before
-        // surfacing empty_llm_response; a persistent empty response still fails.
+        // no content and no tool calls. Each episode is retried once with a nudge
+        // appended to the input before surfacing empty_llm_response; a persistent
+        // empty response still fails. The nudge is essential: at low temperature
+        // the model is near-deterministic, so re-issuing the bit-identical call
+        // almost always reproduces the same empty response (observed with qwen3.5
+        // in evals). The allowance is per-episode — a model that hits this flake
+        // once tends to hit it again later in the run — and resets whenever any
+        // non-empty response arrives.
         var emptyResponseRetried = false
+        var emptyResponseNudge: Option[Message] = None
 
         var running = true
         while (running)
@@ -186,12 +208,18 @@ class AgentLoop(
                 val wrappedEmitToken = (tok: String) => { buf.append(tok); emitToken(tok) }
 
                 val context = buildContext()
-                emitEvent(AgentEvent.LLMCallStart(iteration, llmProvider.modelName, context.length))
+                // A pending empty-response nudge rides along on exactly one call:
+                // appended at the end of the context (where the invisible response
+                // would have been), then cleared. It is never persisted to history.
+                val nudge = emptyResponseNudge
+                emptyResponseNudge = None
+                val callContext = nudge.fold(context)(n => context ++ List(n))
+                emitEvent(AgentEvent.LLMCallStart(iteration, llmProvider.modelName, callContext.length))
                 TraceLogger.info(traceId, "llm_call_start", Map(
                     "iteration" -> iteration.toString,
                     "model"     -> llmProvider.modelName,
                     "msgCount"  -> context.length.toString,
-                    "context"   -> context.map(m =>
+                    "context"   -> callContext.map(m =>
                         s"[${m.role.value}] ${m.content}"
                     ).mkString("\n---\n")
                 ))
@@ -205,9 +233,10 @@ class AgentLoop(
                 //    assistant function-call items — send only the correlated tool outputs.
                 val llmInput: List[Message] = lastResponseId match
                 {
-                    case None    => context
+                    case None    => callContext
                     case Some(_) =>
-                        if (iteration == 1) List(userMsg)
+                        if (nudge.isDefined) nudge.toList
+                        else if (iteration == 1) List(userMsg)
                         else lastTurnDelta.filter(_.role == MessageRole.Tool)
                 }
 
@@ -218,7 +247,7 @@ class AgentLoop(
                             llmProvider.streamResponses(llmInput, wrappedEmitToken, lastResponseId,
                                 virtualShell.toolSchemas)
                         case APIMode.ChatCompletions =>
-                            llmProvider.streamChatCompletions(context, wrappedEmitToken,
+                            llmProvider.streamChatCompletions(callContext, wrappedEmitToken,
                                 virtualShell.toolSchemas)
                     Some(response)
                 }
@@ -254,6 +283,13 @@ class AgentLoop(
                     val toolCalls = llmResponse.toolCalls
                         .distinctBy(c => (c.name, c.argumentsJson))
 
+                    // A non-empty response proves the model is producing output
+                    // again: re-arm the per-episode empty-response retry allowance.
+                    if (toolCalls.nonEmpty || responseText.trim.nonEmpty)
+                    {
+                        emptyResponseRetried = false
+                    }
+
                     if (toolCalls.nonEmpty)
                     {
                         TraceLogger.info(traceId, "tool_calls_received", Map(
@@ -266,13 +302,22 @@ class AgentLoop(
                     if (toolCalls.isEmpty && responseText.trim.isEmpty && !emptyResponseRetried)
                     {
                         emptyResponseRetried = true
+                        emptyResponseNudge = Some(Message(
+                            id        = "",
+                            sessionId = session.id,
+                            role      = MessageRole.User,
+                            content   = AgentLoop.EmptyResponseNudgeText,
+                            timestamp = ""
+                        ))
                         TraceLogger.warn(traceId, "empty_llm_response_retry", Map(
                             "iteration"        -> iteration.toString,
                             "finishReason"     -> llmResponse.finishReason.getOrElse("unknown"),
                             "reasoningChars"   -> llmResponse.reasoningContent.fold(0)(_.length).toString,
-                            "completionTokens" -> llmResponse.completionTokens.toString
+                            "completionTokens" -> llmResponse.completionTokens.toString,
+                            "nudge"            -> "true"
                         ))
-                        // Fall through to the next iteration, which re-issues the same call.
+                        // Fall through to the next iteration, which re-issues the
+                        // call with the nudge appended to the input.
                     }
                     else if (toolCalls.isEmpty && responseText.trim.isEmpty)
                     {

@@ -78,6 +78,21 @@ Configuration (validated 2026-11-26 on RTX 4080 12 GB):
   warm the model with one throwaway generation before measuring or running
   evals.
 
+### Validated per-model notes
+
+- **`ornith-1.5-9b-uncensored`** (arch `qwen35`, dense 9B, Q4_K_S ≈ 5 GB): full GPU
+  offload + 40960 context validated 2026-11-29 — 17.6 tok/s decode on the eval
+  workload. No MTP support (MTP heads do not survive fine-tune merging), so treat
+  ~15–20 tok/s as the non-MTP baseline for dense 9B models rather than qwen's
+  MTP-accelerated ~31 tok/s. An unconfigured load ran at 2.5 tok/s (CPU-speed —
+  either default-context KV pressure or load-time offload while another process
+  held VRAM); offload decisions are made once at load and never revisited, so a
+  model that loads while the card is busy stays slow even after the card frees.
+  Always verify decode speed with one throwaway generation after loading.
+- **Behavioral note**: uncensored fine-tunes may ignore "answer only what is
+  asked" — ornith's eval answers were correct on facts but padded with unsupported
+  elaborations (3 partial verdicts, all over-generation, none retrieval).
+
 ### Speculative decoding (Qwen MTP)
 
 - `Speculative Decoding: MTP` — enabled.

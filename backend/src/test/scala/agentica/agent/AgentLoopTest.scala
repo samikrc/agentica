@@ -173,10 +173,11 @@ class AgentLoopTest extends AnyFunSuite
         store:        StubMessageStore    = new StubMessageStore(),
         runStore:     StubRunStore        = new StubRunStore(),
         accounting:   StubTokenAccounting = new StubTokenAccounting(),
-        settings:     AppSettings         = defaultSettings
+        settings:     AppSettings         = defaultSettings,
+        provider:     Option[ScriptedLLMProvider] = None
     ): (AgentLoop, StubMessageStore, StubTokenAccounting, EchoVirtualShell, StubRunStore) =
     {
-        val loop = new TestableAgentLoop(new ScriptedLLMProvider(llmResponses), store, runStore, accounting, shell, settings)
+        val loop = new TestableAgentLoop(provider.getOrElse(new ScriptedLLMProvider(llmResponses)), store, runStore, accounting, shell, settings)
         (loop, store, accounting, shell, runStore)
     }
 
@@ -423,6 +424,71 @@ class AgentLoopTest extends AnyFunSuite
 
         assert(error.isEmpty)
         assert(store.appended.exists(m => m.role == MessageRole.Assistant && m.content == "Recovered."))
+    }
+
+    test("empty-response retry appends a transient nudge instead of re-issuing the identical call") {
+        // Near-deterministic models repeat an empty response when the retry input is
+        // bit-identical (observed with qwen3.5 in evals). The retry must therefore
+        // append a user-role nudge — and the nudge must not persist into later turns.
+        val store    = new StubMessageStore()
+        val provider = new ScriptedLLMProvider(List(
+            ScriptedResponse(""),
+            ScriptedResponse.toolCall("files_list", "{}"),
+            ScriptedResponse("Done after nudge.")
+        ))
+        val (loop, _, _, _, _) = makeLoop(Nil, store = store, provider = Some(provider))
+
+        loop.run(session, Nil, userMsg, "t1", new AtomicBoolean(false), new PermissionCoordinator("test-run"),
+            emitToken = _ => (),
+            emitEvent = _ => ()
+        )
+
+        assert(provider.recordedInputs.size == 3,
+            s"empty response + nudged retry + post-tool call expected, got ${provider.recordedInputs.size}")
+        val first  = provider.recordedInputs(0)
+        val nudged = provider.recordedInputs(1)
+        assert(nudged.length == first.length + 1,
+            s"nudged input must append exactly one message to the failed call's input (${first.length} -> ${nudged.length})")
+        val nudge = nudged.last
+        assert(nudge.role == MessageRole.User, s"nudge must be user-role, got ${nudge.role}")
+        assert(nudge.content.contains("no visible output"),
+            s"nudge must tell the model nothing visible arrived, got: ${nudge.content.take(120)}")
+        assert(nudge.content == agentica.agent.AgentLoop.EmptyResponseNudgeText)
+        assert((first zip nudged.init).forall { case (a, b) => a == b },
+            "the nudged input must be the original input with the nudge appended, not a rewrite")
+        assert(!provider.recordedInputs(2).exists(_.content == agentica.agent.AgentLoop.EmptyResponseNudgeText),
+            "the nudge is transient and must not appear in later calls")
+        assert(store.appended.exists(m => m.role == MessageRole.Assistant && m.content == "Done after nudge."))
+        assert(!store.appended.exists(_.content == agentica.agent.AgentLoop.EmptyResponseNudgeText),
+            "the nudge must never be persisted to the message store")
+    }
+
+    test("empty-response retry allowance re-arms after a successful response") {
+        // The flake is episodic: a model that produces output again must earn a
+        // fresh nudge retry for a later empty episode in the same run.
+        val store    = new StubMessageStore()
+        val provider = new ScriptedLLMProvider(List(
+            ScriptedResponse(""),
+            ScriptedResponse.toolCall("files_list", "{}"),
+            ScriptedResponse(""),
+            ScriptedResponse("Recovered twice.")
+        ))
+        var error: Option[String] = None
+        val (loop, _, _, _, _) = makeLoop(Nil, store = store, provider = Some(provider))
+
+        loop.run(session, Nil, userMsg, "t1", new AtomicBoolean(false), new PermissionCoordinator("test-run"),
+            emitToken = _ => (),
+            emitEvent = {
+                case AgentEvent.AgentError(message) => error = Some(message)
+                case _                              => ()
+            }
+        )
+
+        assert(error.isEmpty, s"second empty episode must be retried, not errored: $error")
+        assert(provider.recordedInputs.size == 4)
+        assert(provider.recordedInputs(3).last.content == agentica.agent.AgentLoop.EmptyResponseNudgeText,
+            "the second episode must also carry the nudge")
+        assert(store.appended.exists(m => m.role == MessageRole.Assistant && m.content == "Recovered twice."))
     }
 
     test("tool result content does not affect loop termination") {
