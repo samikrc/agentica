@@ -252,7 +252,7 @@ object FilesReadPDFToMarkdown extends Tool[FilesReadPDFToMarkdownInput, FilesRea
         {
             case t: Throwable =>
                 val msg = Option(t.getMessage).getOrElse(t.getClass.getName)
-                TraceLogger.error(ctx.traceId, "files_read_pdf_to_markdown_error", Map("error" -> msg))
+                TraceLogger.error(ctx.traceId, "files_read_pdf_to_markdown_error", Map("error" -> msg, "detail" -> TraceLogger.throwableSummary(t)))
 
                 // Check if it's a corrupted cached file issue - if .md exists but couldn't be read properly
                 val mdPath = resolved.getParent.resolve(resolved.getFileName.toString.dropRight(4) + ".md")

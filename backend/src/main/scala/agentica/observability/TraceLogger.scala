@@ -133,4 +133,25 @@ object TraceLogger
     {
         emit("DEBUG", traceId, msg, extra, logToStdErr = true)
     }
+
+    /**
+     *  Formats a throwable as a compact single-line summary for structured logging:
+     *  the exception type and message of every element in the cause chain, followed
+     *  by the leading stack frames of the outermost throwable. Class-initialization
+     *  failures (`ExceptionInInitializerError`, `NoClassDefFoundError`) are only
+     *  diagnosable from the originating cause, which `getMessage` alone discards.
+     *  @param t         Throwable to summarize.
+     *  @param maxFrames Maximum number of leading stack frames included.
+     *  @return Single-line `type: message <- cause… | at frame <- frame…` summary.
+     */
+    def throwableSummary(t: Throwable, maxFrames: Int = 10): String =
+    {
+        val chain = Iterator.iterate(Option(t))(_.flatMap(x => Option(x.getCause)))
+            .takeWhile(_.isDefined).flatten.take(10)
+            .map(x => s"${x.getClass.getName}: ${Option(x.getMessage).getOrElse("")}")
+            .mkString(" <- ")
+        val frames = t.getStackTrace.take(maxFrames).map(f =>
+            s"${f.getClassName}.${f.getMethodName}(${f.getFileName}:${f.getLineNumber})").mkString(" at ", " <- ", "")
+        chain + " |" + frames
+    }
 }
