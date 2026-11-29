@@ -374,9 +374,14 @@ class Routes(
                     val cancel          = java.util.concurrent.atomic.AtomicBoolean(false)
                     val queue           = java.util.concurrent.LinkedBlockingQueue[String](1024)
                     val permissionCoordinator = new PermissionCoordinator(runId)
-                    // `offer` on the bounded queue fails silently when full (slow/stalled
-                    // SSE consumer). Count drops and surface them in the trace so this
-                    // failure mode is visible instead of events vanishing without a trace.
+                    // Frame delivery policy: every frame except `tool_progress` is
+                    // must-deliver — a dropped token corrupts the streamed answer, and a
+                    // dropped final/error/done leaves the UI permanently incomplete — so
+                    // they use blocking `put`, applying backpressure to the producer when
+                    // the consumer stalls (safe: producers run on virtual threads and the
+                    // drain pump is independent, so no deadlock cycle exists).
+                    // `tool_progress` is advisory and high-volume, so it is the one
+                    // droppable frame type; drops are counted and surfaced in the trace.
                     val sseDrops        = java.util.concurrent.atomic.AtomicLong(0)
                     def offerSSE(frame: String): Unit =
                         if (!queue.offer(frame))
@@ -385,6 +390,14 @@ class Routes(
                             if (drops == 1 || drops % 1000 == 0)
                                 TraceLogger.warn(traceId, "sse_queue_drop",
                                     Map("runId" -> runId, "droppedTotal" -> drops.toString))
+                        }
+                    def putSSE(frame: String): Unit =
+                        try queue.put(frame)
+                        catch
+                        {
+                            case _: InterruptedException =>
+                                Thread.currentThread().interrupt()
+                                TraceLogger.warn(traceId, "sse_queue_put_interrupted", Map("runId" -> runId))
                         }
                     cancelFlags.put(runId, cancel)
                     sseQueues.put(runId, queue)
@@ -403,7 +416,7 @@ class Routes(
                                     traceId         = traceId,
                                     cancelFlag      = cancel,
                                     permissionCoordinator = permissionCoordinator,
-                                    emitToken       = tok => if (!cancel.get()) offerSSE(sseEvent("token", tok)),
+                                    emitToken       = tok => if (!cancel.get()) putSSE(sseEvent("token", tok)),
                                     emitEvent  = ev =>
                                     {
                                         val eventStr = ev match
@@ -444,11 +457,15 @@ class Routes(
                                                 val msgJson  = ujson.Str(msg).render()
                                                 sseEvent("tool_progress", s"""{"tool":$toolJson,"message":$msgJson,"current":$cur,"total":$total}""")
                                         }
-                                        offerSSE(eventStr)
+                                        ev match
+                                        {
+                                            case AgentEvent.ToolProgress(_, _, _, _) => offerSSE(eventStr)
+                                            case _ => putSSE(eventStr)
+                                        }
                                         ev match
                                         {
                                             case AgentEvent.Final(_, _) | AgentEvent.Cancelled | AgentEvent.AgentError(_) =>
-                                                offerSSE(sseEvent("done", "{}"))
+                                                putSSE(sseEvent("done", "{}"))
                                             case AgentEvent.PermissionRequired(_, _, _, _) => ()
                                             case _ => ()
                                         }
@@ -460,8 +477,8 @@ class Routes(
                                 case t: Throwable =>
                                     val msg = Option(t.getMessage).getOrElse(t.getClass.getName)
                                     TraceLogger.error(traceId, "run_error", Map("error" -> msg, "type" -> t.getClass.getName))
-                                    offerSSE(sseEvent("error", s"""{"message":${ujson.Str(msg).render()}}"""))
-                                    offerSSE(sseEvent("done", "{}"))
+                                    putSSE(sseEvent("error", s"""{"message":${ujson.Str(msg).render()}}"""))
+                                    putSSE(sseEvent("done", "{}"))
                             }
                             finally
                             {
