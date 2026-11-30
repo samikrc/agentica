@@ -139,6 +139,24 @@ If the backend runs inside WSL and LM Studio runs on Windows, set `LLM_BASE_URL`
 
 Hot-editing `ui/` JS/CSS files takes effect on the next browser refresh — no rebuild needed.
 
+### Dev-time OTLP Trace Export (Arize Phoenix / Langfuse)
+
+To inspect agent execution spans, token usage, tool calls, and LLM latency in a visual trace waterfall during development:
+
+1. Start Arize Phoenix via Docker Compose:
+   ```bash
+   docker compose -f docker-compose.dev.yml up -d
+   ```
+2. Launch Agentica with `AGENTICA_OTLP` set to the OTLP endpoint:
+   ```bash
+   AGENTICA_OTLP=http://localhost:6006 ./launch.sh   # OTLP HTTP (Phoenix serves it on the UI port)
+   # or with gRPC on port 4317:
+   AGENTICA_OTLP=http://localhost:4317 ./launch.sh
+   ```
+3. Open the Phoenix UI at `http://localhost:6006` to inspect live spans (`agent_run` → `agent_iteration` → `chat` / `tool`).
+
+When `AGENTICA_OTLP` is unset (default), trace export is completely disabled with zero overhead. Production stays local-only with no telemetry leaving the machine.
+
 ---
 
 ### Backend Integration Strategy

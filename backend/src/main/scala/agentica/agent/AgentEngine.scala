@@ -23,6 +23,7 @@ trait AgentEngine
      *  @param permissionCoordinator  Coordinates one-shot UI permission requests for this run.
      *  @param emitToken        Called to emit each streamed text token from the LLM.
      *  @param emitEvent        Called to emit structured lifecycle SSE events.
+     *  @param runId            Optional run identifier (defaults to `traceId` if omitted).
      */
     def run(
         session:          Session,
@@ -32,7 +33,8 @@ trait AgentEngine
         cancelFlag:       AtomicBoolean,
         permissionCoordinator: PermissionCoordinator,
         emitToken:        String => Unit,
-        emitEvent:        AgentEvent => Unit
+        emitEvent:        AgentEvent => Unit,
+        runId:            String = ""
     ): Unit
 
     /**
