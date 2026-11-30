@@ -2,7 +2,9 @@ package agentica.agent
 
 import agentica.agent.AgentEvent
 import agentica.llm.{LLMProvider, LLMResponse, NativeToolCall}
-import agentica.observability.{NoOpOTelTracer, OTelService, OTelSpan, OTelTracer, TokenAccounting, TraceLogger}
+import agentica.observability.{OTelService, TokenAccounting, TraceLogger}
+import io.opentelemetry.api.trace.{Span, SpanKind, StatusCode, Tracer}
+import io.opentelemetry.context.Context
 import agentica.permissions.{PermissionCoordinator, ScopeStore}
 import agentica.search.{SearchIndex, SearchIndexDisabled}
 import agentica.session.{AgentTurn, AgentTurnStep, AgentTurnStore, MemoryStore, Message, MessageRole, MessageStore, RunStatus, RunStore, Session, SessionStore, ToolRun}
@@ -61,7 +63,7 @@ class AgentLoop(
     memoryStore:        MemoryStore,
     sessionStore:       SessionStore,
     searchIndex:        SearchIndex = SearchIndexDisabled,
-    otelTracer:         OTelTracer  = OTelService.tracer
+    otelTracer:         Tracer      = OTelService.tracer
 ) extends AgentEngine
 {
 
@@ -122,7 +124,13 @@ class AgentLoop(
             ))
 
         val effectiveRunId = if (runId.nonEmpty) runId else traceId
-        val runSpan        = otelTracer.startRunSpan(session.id, effectiveRunId, userMsg.content)
+        val runSpan = otelTracer.spanBuilder("agent_run")
+            .setSpanKind(SpanKind.SERVER)
+            .setAttribute("session_id", session.id)
+            .setAttribute("run_id", effectiveRunId)
+            .setAttribute("gen_ai.system", "agentica")
+            .setAttribute("openinference.span.kind", "AGENT")
+            .startSpan()
 
         try
         {
@@ -132,7 +140,8 @@ class AgentLoop(
         catch
         {
             case t: Throwable =>
-                runSpan.recordError(Option(t.getMessage).getOrElse(t.getClass.getName))
+                runSpan.recordException(t)
+                runSpan.setStatus(StatusCode.ERROR, Option(t.getMessage).getOrElse(t.getClass.getName))
                 throw t
         }
         finally
@@ -165,7 +174,7 @@ class AgentLoop(
         emitToken:       String => Unit,
         emitEvent:       AgentEvent => Unit,
         effectiveRunId:  String,
-        runSpan:         OTelSpan
+        runSpan:         Span
     ): Unit =
     {
         // Accumulates assistant tool-call turns + tool-result messages added during the
@@ -238,7 +247,7 @@ class AgentLoop(
                 // Terminal path (runaway loop): drop this run's computed rows.
                 purgeRunIndex(traceId)
                 emitEvent(AgentEvent.AgentError("max_iterations_exceeded"))
-                runSpan.recordError("max_iterations_exceeded")
+                runSpan.setStatus(StatusCode.ERROR, "max_iterations_exceeded")
                 running = false
             }
             else if (cancelFlag.get())
@@ -254,7 +263,14 @@ class AgentLoop(
             else
             {
                 // --- PLAN: signal iteration start, then call the LLM ---
-                val iterSpan = otelTracer.startIterationSpan(runSpan, session.id, effectiveRunId, iteration)
+                val iterSpan = otelTracer.spanBuilder(s"agent_iteration $iteration")
+                    .setParent(runSpan.storeInContext(Context.root()))
+                    .setSpanKind(SpanKind.INTERNAL)
+                    .setAttribute("session_id", session.id)
+                    .setAttribute("run_id", effectiveRunId)
+                    .setAttribute("iteration", iteration.toLong)
+                    .setAttribute("openinference.span.kind", "CHAIN")
+                    .startSpan()
                 emitEvent(AgentEvent.IterationBoundary(iteration))
 
                 val buf = StringBuilder()
@@ -295,14 +311,18 @@ class AgentLoop(
                         else lastTurnDelta.filter(_.role == MessageRole.Tool)
                 }
 
-                val llmSpan = otelTracer.startLLMSpan(
-                    parent    = iterSpan,
-                    sessionId = session.id,
-                    runId     = effectiveRunId,
-                    iteration = iteration,
-                    system    = "agentica",
-                    model     = llmProvider.modelName
-                )
+                val llmSpan = otelTracer.spanBuilder(s"chat ${llmProvider.modelName}")
+                    .setParent(iterSpan.storeInContext(Context.root()))
+                    .setSpanKind(SpanKind.CLIENT)
+                    .setAttribute("session_id", session.id)
+                    .setAttribute("run_id", effectiveRunId)
+                    .setAttribute("iteration", iteration.toLong)
+                    .setAttribute("gen_ai.system", "agentica")
+                    .setAttribute("gen_ai.request.model", llmProvider.modelName)
+                    .setAttribute("gen_ai.operation.name", "chat")
+                    .setAttribute("llm.model_name", llmProvider.modelName)
+                    .setAttribute("openinference.span.kind", "LLM")
+                    .startSpan()
 
                 val llmResponseOpt: Option[LLMResponse] = try
                 {
@@ -318,16 +338,17 @@ class AgentLoop(
                 catch
                 {
                     case ex: Exception =>
-                        llmSpan.recordError(ex.getMessage)
+                        llmSpan.recordException(ex)
+                        llmSpan.setStatus(StatusCode.ERROR, ex.getMessage)
                         llmSpan.end()
                         TraceLogger.error(traceId, "llm_stream_error",
                             Map("iteration" -> iteration.toString, "error" -> ex.getMessage))
                         // Terminal path (provider failure): drop this run's computed rows.
                         purgeRunIndex(traceId)
                         emitEvent(AgentEvent.AgentError(ex.getMessage))
-                        iterSpan.recordError(ex.getMessage)
+                        iterSpan.setStatus(StatusCode.ERROR, ex.getMessage)
                         iterSpan.end()
-                        runSpan.recordError(ex.getMessage)
+                        runSpan.setStatus(StatusCode.ERROR, ex.getMessage)
                         running = false
                         None
                 }
@@ -414,9 +435,9 @@ class AgentLoop(
                         // Terminal path (empty/unusable model response): drop this run's computed rows.
                         purgeRunIndex(traceId)
                         emitEvent(AgentEvent.AgentError(diagnostic))
-                        iterSpan.recordError(diagnostic)
+                        iterSpan.setStatus(StatusCode.ERROR, diagnostic)
                         iterSpan.end()
-                        runSpan.recordError(diagnostic)
+                        runSpan.setStatus(StatusCode.ERROR, diagnostic)
                         running = false
                     }
                     else if (toolCalls.isEmpty)
@@ -496,14 +517,18 @@ class AgentLoop(
                             }
                             else
                             {
-                                val toolSpan = otelTracer.startToolSpan(
-                                    parent    = iterSpan,
-                                    sessionId = session.id,
-                                    runId     = effectiveRunId,
-                                    iteration = iteration,
-                                    toolName  = tc.name,
-                                    argsHash  = OTelTracer.hashArgs(tc.argumentsJson)
-                                )
+                                val toolSpan = otelTracer.spanBuilder(s"tool ${tc.name}")
+                                    .setParent(iterSpan.storeInContext(Context.root()))
+                                    .setSpanKind(SpanKind.INTERNAL)
+                                    .setAttribute("session_id", session.id)
+                                    .setAttribute("run_id", effectiveRunId)
+                                    .setAttribute("iteration", iteration.toLong)
+                                    .setAttribute("gen_ai.operation.name", "tool")
+                                    .setAttribute("gen_ai.tool.name", tc.name)
+                                    .setAttribute("tool.name", tc.name)
+                                    .setAttribute("tool.args_hash", OTelService.hashArgs(tc.argumentsJson))
+                                    .setAttribute("openinference.span.kind", "TOOL")
+                                    .startSpan()
                                 val nativeDisplay = virtualShell.describeNative(tc.name, tc.argumentsJson)
                                 emitEvent(AgentEvent.ToolCallStart(nativeDisplay, ""))
                                 val t0 = System.currentTimeMillis()
@@ -516,7 +541,7 @@ class AgentLoop(
                                 val isErr = response.text.contains("\nerror:")
                                 toolSpan.setAttribute("tool.duration_ms", durMs)
                                 toolSpan.setAttribute("tool.status", if (isErr) "error" else "success")
-                                if (isErr) toolSpan.recordError("tool_execution_error")
+                                if (isErr) toolSpan.setStatus(StatusCode.ERROR, "tool_execution_error")
                                 toolSpan.end()
                                 emitEvent(AgentEvent.ToolCallResult(displayCmd, response.text, durMs))
 

@@ -13,3 +13,4 @@
 - Naming: abbreviations are all-caps unless they start the identifier — `LLMCallMetrics`, `ticketTTLMs`, `JSONCompressor` (not `JsonCompressor`), `ImportantRE` (not `ImportantRe`), but `llmUsage`. Immutable constants belonging to an `object` are upper camel case (`MinRows`, `ContainmentRatio`); locals and instance fields stay lower camel case.
 - Pull requests merge with **squash and merge**, then the head branch is deleted.
 - Agent skills live in `.agents/skills/` (vendor-neutral Agent Skills location). To review workspace changes, a branch, or a PR, follow `.agents/skills/pr-review/SKILL.md`.
+- Metals/bloop does not re-import `pom.xml` changes on its own: after dependency edits, IDE lint errors about missing packages are stale-classpath phantoms. Regenerate with `mvn ch.epfl.scala:bloop-maven-plugin:2.0.3:bloopInstall` from `backend/` (bloop auto-reloads `.bloop/*.json`); Maven itself is unaffected.

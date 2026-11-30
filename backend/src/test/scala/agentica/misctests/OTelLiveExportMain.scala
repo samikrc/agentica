@@ -1,6 +1,8 @@
 package agentica.misctests
 
 import agentica.observability.OTelService
+import io.opentelemetry.api.trace.SpanKind
+import io.opentelemetry.context.Context
 
 /**
  *  Live end-to-end smoke harness for OTLP export (AG-35).
@@ -23,22 +25,56 @@ object OTelLiveExportMain
     {
         val endpoint = args.headOption.getOrElse("http://localhost:6006")
         println(s"[OTelLiveExport] exporting spans to $endpoint")
-        val tracer = OTelService.createTracer(endpoint)
-        assert(tracer.isEnabled, "tracer must be live")
+        val provider = OTelService.createProvider(endpoint)
+        val tracer   = provider.get("agentica")
 
         val sessionId = "live-export-session"
         val runId     = "live-export-run"
 
-        val runSpan  = tracer.startRunSpan(sessionId, runId, "live export smoke prompt")
-        val iterSpan = tracer.startIterationSpan(runSpan, sessionId, runId, 1)
+        val runSpan = tracer.spanBuilder("agent_run")
+            .setSpanKind(SpanKind.SERVER)
+            .setAttribute("session_id", sessionId)
+            .setAttribute("run_id", runId)
+            .setAttribute("gen_ai.system", "agentica")
+            .setAttribute("openinference.span.kind", "AGENT")
+            .startSpan()
 
-        val llmSpan = tracer.startLLMSpan(iterSpan, sessionId, runId, 1, "agentica", "smoke-model")
+        val iterSpan = tracer.spanBuilder("agent_iteration 1")
+            .setParent(runSpan.storeInContext(Context.root()))
+            .setSpanKind(SpanKind.INTERNAL)
+            .setAttribute("session_id", sessionId)
+            .setAttribute("run_id", runId)
+            .setAttribute("iteration", 1L)
+            .setAttribute("openinference.span.kind", "CHAIN")
+            .startSpan()
+
+        val iterCtx = iterSpan.storeInContext(Context.root())
+
+        val llmSpan = tracer.spanBuilder("chat smoke-model")
+            .setParent(iterCtx)
+            .setSpanKind(SpanKind.CLIENT)
+            .setAttribute("session_id", sessionId)
+            .setAttribute("run_id", runId)
+            .setAttribute("gen_ai.system", "agentica")
+            .setAttribute("gen_ai.request.model", "smoke-model")
+            .setAttribute("gen_ai.operation.name", "chat")
+            .setAttribute("openinference.span.kind", "LLM")
+            .startSpan()
         llmSpan.setAttribute("gen_ai.usage.input_tokens", 120L)
         llmSpan.setAttribute("gen_ai.usage.output_tokens", 34L)
         llmSpan.end()
 
-        val toolSpan = tracer.startToolSpan(iterSpan, sessionId, runId, 1, "files_search",
-            agentica.observability.OTelTracer.hashArgs("""{"query":"smoke"}"""))
+        val toolSpan = tracer.spanBuilder("tool files_search")
+            .setParent(iterCtx)
+            .setSpanKind(SpanKind.INTERNAL)
+            .setAttribute("session_id", sessionId)
+            .setAttribute("run_id", runId)
+            .setAttribute("gen_ai.operation.name", "tool")
+            .setAttribute("gen_ai.tool.name", "files_search")
+            .setAttribute("tool.name", "files_search")
+            .setAttribute("tool.args_hash", OTelService.hashArgs("""{"query":"smoke"}"""))
+            .setAttribute("openinference.span.kind", "TOOL")
+            .startSpan()
         toolSpan.setAttribute("tool.duration_ms", 12L)
         toolSpan.setAttribute("tool.status", "success")
         toolSpan.end()
@@ -47,7 +83,7 @@ object OTelLiveExportMain
         runSpan.setAttribute("status", "ok")
         runSpan.end()
 
-        tracer.shutdown()  // closes provider — flushes the batch synchronously
+        provider.close()  // closes provider — flushes the batch synchronously
         println("[OTelLiveExport] spans flushed; verify in Phoenix")
     }
 }

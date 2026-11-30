@@ -1,7 +1,7 @@
 package agentica.agent
 
 import agentica.llm.{LLMResponse, NativeToolCall, ToolSpec}
-import agentica.observability.{LiveOTelTracer, OTelTracer, TokenAccounting}
+import agentica.observability.TokenAccounting
 import agentica.permissions.{GrantDecision, ScopeStore}
 import agentica.session.{AgentTurn, AgentTurnStore, MemoryEntry, MemoryStore, Message, MessageRole, MessageStore, RunStatus, RunStore, Session, ToolRun}
 import agentica.settings.{APIMode, AppSettings}
@@ -1590,12 +1590,12 @@ class AgentLoopTest extends AnyFunSuite
         assert(chatCallCount == 1, "streamChatCompletions must have been called exactly once")
     }
 
-    test("AgentLoop emits full GenAI span hierarchy when LiveOTelTracer is active") {
+    test("AgentLoop emits full GenAI span hierarchy when OTLP tracing is active") {
         val exporter = InMemorySpanExporter.create()
         val tracerProvider = SdkTracerProvider.builder()
             .addSpanProcessor(SimpleSpanProcessor.create(exporter))
             .build()
-        val tracer = new LiveOTelTracer(tracerProvider.get("test"), tracerProvider)
+        val tracer = tracerProvider.get("test")
 
         val responses = List(
             toolCallResp("echo", """{"text":"hello"}"""),
@@ -1659,6 +1659,6 @@ class AgentLoopTest extends AnyFunSuite
         assert(iter2.getParentSpanId == runSpan.getSpanId)
         assert(toolSpan.getParentSpanId == iter1.getSpanId)
 
-        tracer.shutdown()
+        tracerProvider.close()
     }
 }
