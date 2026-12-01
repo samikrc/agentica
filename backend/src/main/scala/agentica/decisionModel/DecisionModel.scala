@@ -1,10 +1,9 @@
 package agentica.decisionModel
 
 import ai.djl.huggingface.tokenizers.HuggingFaceTokenizer
-import ai.onnxruntime.{OrtEnvironment, OnnxTensor, OrtSession}
+import ai.onnxruntime.{OrtEnvironment, OrtSession}
 import java.nio.file.{Files, Path}
 import scala.collection.immutable.ListMap
-import scala.util.Using
 
 /**
  *  Typed decision kinds mirroring the Jev/Julia System One API.
@@ -70,26 +69,20 @@ case class DecisionResult(
 
 /**
  *  In-process System One decision model: state + typed question + options in,
- *  calibrated probability distribution out, in a single ONNX forward pass.
- *
- *  Instances are loadable from a model folder containing `model.json` (profile
- *  descriptor), `model.onnx` (+ external data), and `tokenizer.json`. The public
- *  API is model-agnostic; internally each supported profile has its own explicit
- *  encoding/inference pipeline. Unknown profiles fail at load time.
+ *  probability distribution out. Instances load from a model folder containing
+ *  `model.json` (profile descriptor) plus the profile's ONNX artifacts and tokenizer.
+ *  The public API is model-agnostic; internally each supported profile has its own
+ *  explicit encoding/inference pipeline in [[DecisionEncoding]]. Unknown profiles
+ *  fail at load time.
  *
  *  Thread-safety: `decide` may be called concurrently; the tokenizer and the ONNX
- *  session are thread-safe for inference. Native memory is released by [[close]].
+ *  sessions are thread-safe for inference. Native memory is released by [[close]].
  */
 class DecisionModel private (
-    tokenizer:  HuggingFaceTokenizer,
-    session:    OrtSession,
-    env:        OrtEnvironment,
-    maskId:     Long,
-    clsId:      Long,
-    sepId:      Long,
-    maxLength:  Int,
-    headLength: Int,
-    val modelId: String
+    private[decisionModel] val tokenizer: HuggingFaceTokenizer,
+    env:                                    OrtEnvironment,
+    private[decisionModel] val runtime:     DecisionModel.ProfileRuntime,
+    val modelId:                            String
 ) extends AutoCloseable
 {
 
@@ -109,21 +102,11 @@ class DecisionModel private (
         {
             request.options
         }
-        val qtype = request.kind match
+        val (probs, truncated) = runtime match
         {
-            case DecisionKind.Choice => 0
-            case DecisionKind.Score  => 1
-            case DecisionKind.NoUl   => 2
+            case j: DecisionModel.JuliaRuntime  => DecisionEncoding.juliaDecide(this, j, request, ordered)
+            case d: DecisionModel.DecimaRuntime => DecisionEncoding.decimaDecide(this, d, request, ordered)
         }
-        val qtypeName = request.kind match
-        {
-            case DecisionKind.Choice => "choice"
-            case DecisionKind.Score  => "score"
-            case DecisionKind.NoUl   => "noul"
-        }
-        val encoded = encode(request.state, request.question, ordered.map(_.description), qtype, qtypeName)
-        val logits  = infer(encoded.ids, encoded.markers, encoded.qtype)
-        val probs   = softmax(logits)
         val keyed   = ListMap.from(ordered.map(_.id).zip(probs))
         val winner  = keyed.maxBy(_._2)._1
         val expected = if (request.kind == DecisionKind.Score)
@@ -138,7 +121,7 @@ class DecisionModel private (
             probabilities = keyed,
             winner        = winner,
             expectedLevel = expected,
-            truncated     = encoded.truncated,
+            truncated     = truncated,
             modelId       = modelId,
             latencyMs     = (System.nanoTime() - startNs) / 1000000
         )
@@ -147,102 +130,95 @@ class DecisionModel private (
     /** Releases the ONNX session and tokenizer native resources. */
     override def close(): Unit =
     {
-        session.close()
+        runtime.close()
         tokenizer.close()
     }
 
-    // ─── Julia marker-profile encoding (mirrors julia15/encoding.py exactly) ───
+    // ─── Test-visible hooks for the Julia parity suite ─────────────────────────
 
-    private[decisionModel] case class Encoded(ids: Array[Long], markers: Array[Long], qtype: Int, truncated: Boolean)
-
-    private def encodeText(text: String): Array[Long] =
-        tokenizer.encode(text.replace(DecisionModel.MaskToken, " "), false, false).getIds
-
-    private[decisionModel] def encode(state: String, question: String, options: List[String], qtype: Int, qtypeName: String): Encoded =
-    {
-        val head      = encodeText(s"$qtypeName question: $question").map(_.toInt)
-        val stateIds  = encodeText(state).map(_.toInt)
-        val optionIds = options.map(x => encodeText(" " + x).map(_.toInt))
-
-        var opts = optionIds.map(x => Array(maskId.toInt) ++ x.take(DecisionModel.MaxOptionTokens))
-        var budget = headLength - opts.map(_.length).sum
-        if (budget < 16)
+    private[decisionModel] def encode(state: String, question: String, options: List[String], qtype: Int, qtypeName: String): DecisionEncoding.Encoded =
+        runtime match
         {
-            val per = math.max(4, (headLength - 16) / opts.length)
-            opts = opts.map(_.take(per))
-            budget = headLength - opts.map(_.length).sum
+            case j: DecisionModel.JuliaRuntime => DecisionEncoding.encodeJulia(tokenizer, j, state, question, options, qtype, qtypeName)
+            case _ => throw new UnsupportedOperationException("encode is a julia-profile hook")
         }
-
-        val ids = scala.collection.mutable.ArrayBuffer[Int]()
-        ids += clsId.toInt
-        ids ++= head.take(math.max(8, budget))
-        ids += sepId.toInt
-        val markers = scala.collection.mutable.ArrayBuffer[Long]()
-        for (opt <- opts)
-        {
-            markers += ids.length.toLong
-            ids ++= opt
-        }
-        ids += sepId.toInt
-
-        val room = maxLength - ids.length - 1
-        if (room < 1)
-        {
-            throw new IllegalArgumentException("question/options exceed the model sequence budget; shorten descriptions")
-        }
-        val truncated = stateIds.length > room
-        ids ++= stateIds.take(room)
-        ids += sepId.toInt
-
-        Encoded(ids.map(_.toLong).toArray, markers.toArray, qtype, truncated)
-    }
 
     private[decisionModel] def infer(ids: Array[Long], markers: Array[Long], qtype: Int): Array[Float] =
-    {
-        val length = ids.length
-        val nOpts  = markers.length
-        Using.Manager { use =>
-            val inputIds = use(OnnxTensor.createTensor(env, Array(ids)))
-            val attnMask = use(OnnxTensor.createTensor(env, Array(Array.fill(length)(1L))))
-            val markerPos = use(OnnxTensor.createTensor(env, Array(markers)))
-            val markerMask = use(OnnxTensor.createTensor(env, Array(Array.fill(nOpts)(true))))
-            val qtypeT  = use(OnnxTensor.createTensor(env, Array(qtype.toLong)))
-            val inputs  = java.util.Map.of(
-                "input_ids", inputIds,
-                "attention_mask", attnMask,
-                "marker_pos", markerPos,
-                "marker_mask", markerMask,
-                "qtype", qtypeT
-            )
-            val result  = use(session.run(inputs))
-            result.get("logits").orElseThrow().getValue.asInstanceOf[Array[Array[Float]]](0).take(nOpts)
-        }.get
-    }
-
-    private def softmax(logits: Array[Float]): Array[Double] =
-    {
-        val peak = logits.max
-        val weights = logits.map(x => math.exp((x - peak).toDouble))
-        val total = weights.sum
-        weights.map(_ / total)
-    }
+        runtime match
+        {
+            case j: DecisionModel.JuliaRuntime => DecisionEncoding.inferJulia(env, j.session, ids, markers, qtype)
+            case _ => throw new UnsupportedOperationException("infer is a julia-profile hook")
+        }
 }
 
 /**
- *  Loader for [[DecisionModel]] model folders.
+ *  Loader for [[DecisionModel]] model folders, plus the per-profile runtime state.
  */
 object DecisionModel
 {
     /** Reserved marker token the Julia family places in front of every option. */
-    private val MaskToken = "<mask>"
+    private[decisionModel] val MaskToken = "<mask>"
 
     /** Maximum tokens per option text, per the Julia training contract. */
-    private val MaxOptionTokens = 48
+    private[decisionModel] val MaxOptionTokens = 48
+
+    /** Per-profile native runtime state; every implementation is closeable. */
+    private[decisionModel] sealed trait ProfileRuntime extends AutoCloseable
+
+    /**
+     *  Julia marker-profile runtime: one ONNX session plus special-token ids and budgets.
+     *  @param session    The decision model session (`input_ids`, `attention_mask`,
+     *                    `marker_pos`, `marker_mask`, `qtype` in, `logits` out).
+     *  @param maskId     Vocabulary id of `<mask>`.
+     *  @param clsId      Vocabulary id of `<bos>` (sequence opener).
+     *  @param sepId      Vocabulary id of `<eos>` (segment separator).
+     *  @param maxLength  Total sequence budget in tokens.
+     *  @param headLength Question+options budget in tokens.
+     */
+    private[decisionModel] final case class JuliaRuntime(
+        session:    OrtSession,
+        maskId:     Long,
+        clsId:      Long,
+        sepId:      Long,
+        maxLength:  Int,
+        headLength: Int
+    ) extends ProfileRuntime
+    {
+        override def close(): Unit = session.close()
+    }
+
+    /**
+     *  Decima late-interaction runtime: separate encoder and scorer sessions plus
+     *  the configuration and ordinal-head weights shipped in `decima.json`.
+     */
+    private[decisionModel] final case class DecimaRuntime(
+        encoderSession:   OrtSession,
+        scorerSession:    OrtSession,
+        padId:            Long,
+        temperature:      Double,
+        maxStateTokens:   Int,
+        maxChoiceTokens:  Int,
+        questionInState:  Boolean,
+        questionInChoice: Boolean,
+        choiceFit:        Boolean,
+        statePrefix:      String,
+        choicePrefix:     String,
+        ordGW:            Array[Double],
+        ordGB:            Double,
+        ordGapW:          Array[Double],
+        ordGapB:          Double
+    ) extends ProfileRuntime
+    {
+        override def close(): Unit =
+        {
+            encoderSession.close()
+            scorerSession.close()
+        }
+    }
 
     /**
      *  Loads a decision model from a model folder.
-     *  @param dir Folder containing `model.json`, `model.onnx` (plus external data
-     *             file) and `tokenizer.json`.
+     *  @param dir Folder containing `model.json` and the profile's artifacts.
      *  @return A ready-to-use model instance.
      *  @throws IllegalArgumentException if the folder is missing artifacts or the profile is unsupported.
      */
@@ -251,15 +227,8 @@ object DecisionModel
         val descriptorPath = dir.resolve("model.json")
         require(Files.exists(descriptorPath), s"model.json not found in $dir")
         val descriptor = ujson.read(Files.readString(descriptorPath))
-        val profile   = descriptor("profile").str
-        require(profile == "julia-marker", s"unsupported decision-model profile: $profile")
-        val modelId   = descriptor("modelId").str
-        val maxLength = descriptor("maxLength").num.toInt
-        val headLength = descriptor("headLength").num.toInt
-
-        val tokenizerPath = dir.resolve("tokenizer.json")
-        require(Files.exists(tokenizerPath), s"tokenizer.json not found in $dir")
-        val specialIds = specialTokenIds(tokenizerPath)
+        val profile    = descriptor("profile").str
+        val modelId    = descriptor("modelId").str
 
         // DJL picks a CUDA-flavoured native tokenizer library when a GPU is visible (WSL2
         // passthrough included), which then fails to load without a full CUDA runtime.
@@ -269,38 +238,86 @@ object DecisionModel
         {
             System.setProperty("RUST_FLAVOR", "cpu")
         }
-        // DJL enables truncation (LONGEST_FIRST at the model max length) by default;
-        // the Julia serialization contract does its own budgeting and requires untruncated
-        // token streams, so truncation must be disabled explicitly.
-        val tokenizer = HuggingFaceTokenizer.newInstance(tokenizerPath, java.util.Map.of("truncation", "DO_NOT_TRUNCATE"))
-        val env       = OrtEnvironment.getEnvironment
+        val env = OrtEnvironment.getEnvironment
+        profile match
+        {
+            case "julia-marker"           => loadJulia(dir, descriptor, modelId, env)
+            case "decima-late-interaction" => loadDecima(dir, descriptor, modelId, env)
+            case other                    => throw new IllegalArgumentException(s"unsupported decision-model profile: $other")
+        }
+    }
+
+    private def loadJulia(dir: Path, descriptor: ujson.Value, modelId: String, env: OrtEnvironment): DecisionModel =
+    {
+        val maxLength  = descriptor("maxLength").num.toInt
+        val headLength = descriptor("headLength").num.toInt
+        val tokenizerPath = dir.resolve("tokenizer.json")
+        require(Files.exists(tokenizerPath), s"tokenizer.json not found in $dir")
+        val specialIds = specialTokenIds(tokenizerPath)
+
+        val tokenizer = newTokenizer(tokenizerPath)
         val session   = env.createSession(dir.resolve("model.onnx").toString)
-        new DecisionModel(
-            tokenizer, session, env,
+        val runtime   = JuliaRuntime(
+            session,
             maskId = specialIds(MaskToken),
             clsId = specialIds("<bos>"),
             sepId = specialIds("<eos>"),
             maxLength = maxLength,
-            headLength = headLength,
-            modelId = modelId
+            headLength = headLength
         )
+        new DecisionModel(tokenizer, env, runtime, modelId)
     }
+
+    private def loadDecima(dir: Path, descriptor: ujson.Value, modelId: String, env: OrtEnvironment): DecisionModel =
+    {
+        val cfgPath = dir.resolve("decima.json")
+        require(Files.exists(cfgPath), s"decima.json not found in $dir")
+        val cfg = ujson.read(Files.readString(cfgPath))
+
+        val tokenizerPath = dir.resolve("tokenizer").resolve("tokenizer.json")
+        require(Files.exists(tokenizerPath), s"tokenizer/tokenizer.json not found in $dir")
+        val specialIds = specialTokenIds(tokenizerPath)
+
+        val ord = cfg("ordinal")
+        val runtime = DecimaRuntime(
+            encoderSession   = env.createSession(dir.resolve("encoder.onnx").toString),
+            scorerSession    = env.createSession(dir.resolve("scorer.onnx").toString),
+            padId            = specialIds.getOrElse("<pad>", 1L),
+            temperature      = cfg("temperature").num,
+            maxStateTokens   = cfg("max_state_tokens").num.toInt,
+            maxChoiceTokens  = cfg("max_choice_tokens").num.toInt,
+            questionInState  = cfg.obj.get("question_in_state").exists(_.bool),
+            questionInChoice = cfg.obj.get("question_in_choices").forall(_.bool),
+            choiceFit        = cfg.obj.get("choice_fit").exists(_.bool),
+            statePrefix      = cfg.obj.get("state_prefix").map(_.str).getOrElse(""),
+            choicePrefix     = cfg.obj.get("choice_prefix").map(_.str).getOrElse(""),
+            ordGW            = ord("ord_g_w").arr.map(_.num).toArray,
+            ordGB            = ord("ord_g_b").num,
+            ordGapW          = ord("ord_gap_w").arr.map(_.num).toArray,
+            ordGapB          = ord("ord_gap_b").num
+        )
+        new DecisionModel(newTokenizer(tokenizerPath), env, runtime, modelId)
+    }
+
+    /**
+     *  Builds a tokenizer with truncation disabled: both profiles do their own
+     *  budgeting and require untruncated token streams (DJL enables truncation by default).
+     *  @param tokenizerPath Path to the HuggingFace `tokenizer.json`.
+     *  @return The configured tokenizer instance.
+     */
+    private def newTokenizer(tokenizerPath: Path): HuggingFaceTokenizer =
+        HuggingFaceTokenizer.newInstance(tokenizerPath, java.util.Map.of("truncation", "DO_NOT_TRUNCATE"))
 
     /**
      *  Extracts special-token ids from a HuggingFace `tokenizer.json` `added_tokens` table.
      *  @param tokenizerPath Path to the tokenizer file.
      *  @return Token content string to vocabulary id.
-     *  @throws IllegalArgumentException if any of `<mask>`, `<bos>`, `<eos>` is missing.
+     *  @throws IllegalArgumentException if any required token is missing.
      */
     private def specialTokenIds(tokenizerPath: Path): Map[String, Long] =
     {
         val json  = ujson.read(Files.readString(tokenizerPath))
         val added = json("added_tokens").arr.map(t => t("content").str -> t("id").num.toLong).toMap
-        val required = List(MaskToken, "<bos>", "<eos>")
-        for (tok <- required)
-        {
-            require(added.contains(tok), s"tokenizer must define $tok")
-        }
         added
     }
 }
