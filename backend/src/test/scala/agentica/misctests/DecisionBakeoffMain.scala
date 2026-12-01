@@ -76,8 +76,8 @@ object DecisionBakeoffMain
         DecisionRequest(kind, c.state, c.question, options)
     }
 
-    /** Maps the winning option id back to the original option index. @param c Corpus case. @param permutation Permutation the request used. @param winner Winning option id. @return Original option index. */
-    private def predictedIndex(c: CorpusCase, permutation: Vector[Int], winner: String): Int =
+    /** Maps the winning option id back to the original option index. @param c Corpus case. @param winner Winning option id. @return Original option index. */
+    private def predictedIndex(c: CorpusCase, winner: String): Int =
     {
         val kind  = kindOf(c.kind)
         val ids   = if (kind == DecisionKind.NoUl) Vector("false", "true") else c.options.indices.map(i => s"opt$i").toVector
@@ -111,7 +111,7 @@ object DecisionBakeoffMain
                 val result   = model.decide(requestOf(c, identity))
                 latencies += result.latencyMs
                 if (result.truncated) truncations += 1
-                val predicted = predictedIndex(c, identity, result.winner)
+                val predicted = predictedIndex(c, result.winner)
                 val hit = predicted == c.expected
                 if (hit) correct += 1
                 else failures += s"${c.family}/${c.name}: expected=${c.expected} predicted=$predicted probs=${result.probabilities.map((k, v) => f"$k=$v%.2f").mkString(" ")}"
@@ -124,7 +124,7 @@ object DecisionBakeoffMain
                     flips += 1
                     val rotated   = Vector(c.options.indices.toVector.last) ++ c.options.indices.toVector.dropRight(1)
                     val permuted  = model.decide(requestOf(c, rotated))
-                    val predictedPermuted = predictedIndex(c, rotated, permuted.winner)
+                    val predictedPermuted = predictedIndex(c, permuted.winner)
                     if (predictedPermuted != predicted) flipped += 1
                 }
             }

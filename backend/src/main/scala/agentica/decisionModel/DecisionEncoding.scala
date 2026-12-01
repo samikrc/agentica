@@ -204,7 +204,8 @@ private[decisionModel] object DecisionEncoding
         choices:   List[String]
     ): List[String] =
     {
-        val legacy = choices.map(c => d.choicePrefix + nfc(s"$question $c".strip))
+        val qhead = if (d.questionInChoice) s"$question " else ""
+        val legacy = choices.map(c => d.choicePrefix + nfc(s"$qhead$c".strip))
         if (!d.choiceFit)
         {
             val rows = legacy.map(t => encodeSpecial(tokenizer, t, d.maxChoiceTokens)._1.toList).distinct
@@ -214,7 +215,7 @@ private[decisionModel] object DecisionEncoding
             }
         }
         choices.map { c =>
-            val full = d.choicePrefix + nfc(s"$question $c".strip)
+            val full = d.choicePrefix + nfc(s"$qhead$c".strip)
             val fullLen = tokenizer.encode(full, true, false).getIds.length
             if (fullLen <= d.maxChoiceTokens)
             {
