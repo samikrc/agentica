@@ -59,6 +59,9 @@ object AppDirs
     /** Directory containing Agentica log files. */
     val logsDir: Path = Files.createDirectories(dataDir.resolve("logs"))
 
+    /** Directory where locally-cached model artifacts (ONNX graphs, tokenizers) live. */
+    val modelsDir: Path = Files.createDirectories(dataDir.resolve("models"))
+
     /** Default backend log file path. */
     val logFile: Path = logsDir.resolve("agentica.log")
 

@@ -148,6 +148,22 @@
             <version>${opentelemetry.version}</version>
             <scope>test</scope>
         </dependency>
+
+        <!-- ONNX Runtime: in-process CPU inference for System One decision models (AG-63) -->
+        <!-- Source: https://mvnrepository.com/artifact/com.microsoft.onnxruntime/onnxruntime -->
+        <dependency>
+            <groupId>com.microsoft.onnxruntime</groupId>
+            <artifactId>onnxruntime</artifactId>
+            <version>1.22.0</version>
+        </dependency>
+
+        <!-- DJL HuggingFace tokenizers: loads tokenizer.json via Rust bindings (AG-63) -->
+        <!-- Source: https://mvnrepository.com/artifact/ai.djl.huggingface/tokenizers -->
+        <dependency>
+            <groupId>ai.djl.huggingface</groupId>
+            <artifactId>tokenizers</artifactId>
+            <version>0.33.0</version>
+        </dependency>
     </dependencies>
 
     <build>
