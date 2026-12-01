@@ -22,7 +22,10 @@ class InferenceGraph(torch.nn.Module):
         self.model = model.eval()
 
     def forward(self, input_ids, attention_mask, marker_pos, marker_mask, qtype):
-        return self.model(input_ids, attention_mask, marker_pos, marker_mask, qtype)
+        logits = self.model(input_ids, attention_mask, marker_pos, marker_mask, qtype)
+        # the vendor runtime divides by the checkpoint's learned per-qtype temperature
+        # (julia15/engine.py); without it probabilities are miscalibrated
+        return logits / self.model.temperature[qtype].unsqueeze(-1)
 
 
 def main():

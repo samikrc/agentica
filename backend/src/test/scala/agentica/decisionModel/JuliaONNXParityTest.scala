@@ -70,6 +70,18 @@ class JuliaONNXParityTest extends AnyFunSuite with BeforeAndAfterAll
         }.toList
     }
 
+
+    /** The loaded model's Julia profile. @return The marker-profile instance under test. */
+    private def profile: JuliaMarkerProfile = model.profile.asInstanceOf[JuliaMarkerProfile]
+
+    /** Maps a fixture qtype name to the decision kind. @param qtypeName Fixture type string. @return The decision kind. */
+    private def kindOf(qtypeName: String): DecisionKind = qtypeName match
+    {
+        case "choice" => DecisionKind.Choice
+        case "score"  => DecisionKind.Score
+        case "noul"   => DecisionKind.NoUl
+    }
+
     test("serialization reproduces reference token ids, markers, qtype and truncation exactly") {
         if (!artifactsPresent)
         {
@@ -77,7 +89,7 @@ class JuliaONNXParityTest extends AnyFunSuite with BeforeAndAfterAll
         }
         for (f <- fixtures)
         {
-            val encoded = model.encode(f.stateText, f.question, f.options, f.qtype, f.qtypeName)
+            val encoded = profile.encode(model.tokenizer, f.stateText, f.question, f.options, kindOf(f.qtypeName))
             assert(encoded.ids.toList == f.ids.toList, s"${f.name}: token ids differ")
             assert(encoded.markers.toList == f.markers.toList, s"${f.name}: marker positions differ")
             assert(encoded.qtype == f.qtype, s"${f.name}: qtype differs")
@@ -92,7 +104,7 @@ class JuliaONNXParityTest extends AnyFunSuite with BeforeAndAfterAll
         }
         for (f <- fixtures)
         {
-            val logits = model.infer(f.ids, f.markers, f.qtype)
+            val logits = profile.infer(JuliaEncoded(f.ids, f.markers, f.qtype, truncated = false))
             assert(logits.length == f.logits.length, s"${f.name}: logit count differs")
             val maxDiff = logits.zip(f.logits).map((a, b) => math.abs(a.toDouble - b)).max
             assert(maxDiff < 1e-3, s"${f.name}: max logit diff $maxDiff exceeds tolerance")
@@ -106,12 +118,7 @@ class JuliaONNXParityTest extends AnyFunSuite with BeforeAndAfterAll
         }
         for (f <- fixtures.filterNot(_.truncated))
         {
-            val kind = f.qtypeName match
-            {
-                case "choice" => DecisionKind.Choice
-                case "score"  => DecisionKind.Score
-                case "noul"   => DecisionKind.NoUl
-            }
+            val kind = kindOf(f.qtypeName)
             val ids = if (kind == DecisionKind.NoUl)
             {
                 List("false", "true")

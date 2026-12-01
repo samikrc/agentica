@@ -136,7 +136,9 @@ def main():
                 torch.tensor([markers], dtype=torch.long),
                 torch.ones((1, len(markers)), dtype=torch.bool),
                 torch.tensor([encoded['qtype']], dtype=torch.long),
-            )[0].tolist()
+            )[0]
+            # the vendor runtime divides by the learned per-qtype temperature
+            logits = (logits / model.temperature[encoded['qtype']]).tolist()
         from julia15.encoding import render_state
         fixtures.append({
             'name': case['name'],

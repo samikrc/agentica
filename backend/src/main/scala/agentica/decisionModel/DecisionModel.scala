@@ -72,17 +72,15 @@ case class DecisionResult(
  *  probability distribution out. Instances load from a model folder containing
  *  `model.json` (profile descriptor) plus the profile's ONNX artifacts and tokenizer.
  *  The public API is model-agnostic; internally each supported profile has its own
- *  explicit encoding/inference pipeline in [[DecisionEncoding]]. Unknown profiles
- *  fail at load time.
+ *  explicit [[DecisionModelProfile]] implementation. Unknown profiles fail at load time.
  *
  *  Thread-safety: `decide` may be called concurrently; the tokenizer and the ONNX
  *  sessions are thread-safe for inference. Native memory is released by [[close]].
  */
 class DecisionModel private (
     private[decisionModel] val tokenizer: HuggingFaceTokenizer,
-    env:                                    OrtEnvironment,
-    private[decisionModel] val runtime:     DecisionModel.ProfileRuntime,
-    val modelId:                            String
+    private[decisionModel] val profile:   DecisionModelProfile,
+    val modelId:                          String
 ) extends AutoCloseable
 {
 
@@ -102,11 +100,7 @@ class DecisionModel private (
         {
             request.options
         }
-        val (probs, truncated) = runtime match
-        {
-            case j: DecisionModel.JuliaRuntime  => DecisionEncoding.juliaDecide(this, j, request, ordered)
-            case d: DecisionModel.DecimaRuntime => DecisionEncoding.decimaDecide(this, d, request, ordered)
-        }
+        val (probs, truncated) = profile.decide(tokenizer, request, ordered)
         val keyed   = ListMap.from(ordered.map(_.id).zip(probs))
         val winner  = keyed.maxBy(_._2)._1
         val expected = if (request.kind == DecisionKind.Score)
@@ -130,31 +124,14 @@ class DecisionModel private (
     /** Releases the ONNX session and tokenizer native resources. */
     override def close(): Unit =
     {
-        runtime.close()
+        profile.close()
         tokenizer.close()
     }
 
-    // ─── Test-visible hooks for the Julia parity suite ─────────────────────────
-
-    /** Test-visible hook: serialises one request with the Julia marker layout. @param state Decision state. @param question Typed question. @param options Option descriptions. @param qtype Numeric question type. @param qtypeName Question type name. @return Token ids, marker positions, qtype and truncation flag. */
-    private[decisionModel] def encode(state: String, question: String, options: List[String], qtype: Int, qtypeName: String): DecisionEncoding.Encoded =
-        runtime match
-        {
-            case j: DecisionModel.JuliaRuntime => DecisionEncoding.encodeJulia(tokenizer, j, state, question, options, qtype, qtypeName)
-            case _ => throw new UnsupportedOperationException("encode is a julia-profile hook")
-        }
-
-    /** Test-visible hook: runs the Julia ONNX graph. @param ids Token ids. @param markers Marker positions. @param qtype Numeric question type. @return Raw per-option logits. */
-    private[decisionModel] def infer(ids: Array[Long], markers: Array[Long], qtype: Int): Array[Float] =
-        runtime match
-        {
-            case j: DecisionModel.JuliaRuntime => DecisionEncoding.inferJulia(env, j.session, ids, markers, qtype)
-            case _ => throw new UnsupportedOperationException("infer is a julia-profile hook")
-        }
 }
 
 /**
- *  Loader for [[DecisionModel]] model folders, plus the per-profile runtime state.
+ *  Loader for [[DecisionModel]] model folders.
  */
 object DecisionModel
 {
@@ -163,60 +140,6 @@ object DecisionModel
 
     /** Maximum tokens per option text, per the Julia training contract. */
     private[decisionModel] val MaxOptionTokens = 48
-
-    /** Per-profile native runtime state; every implementation is closeable. */
-    private[decisionModel] sealed trait ProfileRuntime extends AutoCloseable
-
-    /**
-     *  Julia marker-profile runtime: one ONNX session plus special-token ids and budgets.
-     *  @param session    The decision model session (`input_ids`, `attention_mask`,
-     *                    `marker_pos`, `marker_mask`, `qtype` in, `logits` out).
-     *  @param maskId     Vocabulary id of `<mask>`.
-     *  @param clsId      Vocabulary id of `<bos>` (sequence opener).
-     *  @param sepId      Vocabulary id of `<eos>` (segment separator).
-     *  @param maxLength  Total sequence budget in tokens.
-     *  @param headLength Question+options budget in tokens.
-     */
-    private[decisionModel] final case class JuliaRuntime(
-        session:    OrtSession,
-        maskId:     Long,
-        clsId:      Long,
-        sepId:      Long,
-        maxLength:  Int,
-        headLength: Int
-    ) extends ProfileRuntime
-    {
-        override def close(): Unit = session.close()
-    }
-
-    /**
-     *  Decima late-interaction runtime: separate encoder and scorer sessions plus
-     *  the configuration and ordinal-head weights shipped in `decima.json`.
-     */
-    private[decisionModel] final case class DecimaRuntime(
-        encoderSession:   OrtSession,
-        scorerSession:    OrtSession,
-        padId:            Long,
-        temperature:      Double,
-        maxStateTokens:   Int,
-        maxChoiceTokens:  Int,
-        questionInState:  Boolean,
-        questionInChoice: Boolean,
-        choiceFit:        Boolean,
-        statePrefix:      String,
-        choicePrefix:     String,
-        ordGW:            Array[Double],
-        ordGB:            Double,
-        ordGapW:          Array[Double],
-        ordGapB:          Double
-    ) extends ProfileRuntime
-    {
-        override def close(): Unit =
-        {
-            encoderSession.close()
-            scorerSession.close()
-        }
-    }
 
     /**
      *  Loads a decision model from a model folder.
@@ -260,7 +183,7 @@ object DecisionModel
 
         val tokenizer = newTokenizer(tokenizerPath)
         val session   = env.createSession(dir.resolve("model.onnx").toString)
-        val runtime   = JuliaRuntime(
+        val profile   = new JuliaMarkerProfile(
             session,
             maskId = specialIds(MaskToken),
             clsId = specialIds("<bos>"),
@@ -268,7 +191,7 @@ object DecisionModel
             maxLength = maxLength,
             headLength = headLength
         )
-        new DecisionModel(tokenizer, env, runtime, modelId)
+        new DecisionModel(tokenizer, profile, modelId)
     }
 
     /** Loads the decima late-interaction profile from a model folder. @param dir Model folder. @param descriptor Parsed model.json. @param modelId Model identifier. @param env ONNX environment. @return A ready model instance. */
@@ -283,7 +206,7 @@ object DecisionModel
         val specialIds = specialTokenIds(tokenizerPath)
 
         val ord = cfg("ordinal")
-        val runtime = DecimaRuntime(
+        val profile = new DecimaLateInteractionProfile(
             encoderSession   = env.createSession(dir.resolve("encoder.onnx").toString),
             scorerSession    = env.createSession(dir.resolve("scorer.onnx").toString),
             padId            = specialIds.getOrElse("<pad>", 1L),
@@ -300,7 +223,7 @@ object DecisionModel
             ordGapW          = ord("ord_gap_w").arr.map(_.num).toArray,
             ordGapB          = ord("ord_gap_b").num
         )
-        new DecisionModel(newTokenizer(tokenizerPath), env, runtime, modelId)
+        new DecisionModel(newTokenizer(tokenizerPath), profile, modelId)
     }
 
     /**
