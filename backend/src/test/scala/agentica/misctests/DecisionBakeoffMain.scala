@@ -32,6 +32,7 @@ object DecisionBakeoffMain
         failures:   List[String]
     )
 
+    /** Entry point; runs every named model folder over the corpus and writes reports. @param args Model folder names under AppDirs.modelsDir. */
     def main(args: Array[String]): Unit =
     {
         require(args.nonEmpty, "usage: DecisionBakeoffMain <model-folder>...")
@@ -46,6 +47,7 @@ object DecisionBakeoffMain
         println(s"report written to $outDir")
     }
 
+    /** Reads the bake-off corpus from test resources. @return All corpus cases. */
     private def loadCorpus(): List[CorpusCase] =
     {
         val json = ujson.read(scala.io.Source.fromResource("decisionModel/corpus.json").mkString)
@@ -57,6 +59,7 @@ object DecisionBakeoffMain
         }.toList
     }
 
+    /** Maps a corpus kind string to the decision kind. @param kind Corpus kind string. @return The decision kind. */
     private def kindOf(kind: String): DecisionKind = kind match
     {
         case "choice" => DecisionKind.Choice
@@ -64,6 +67,7 @@ object DecisionBakeoffMain
         case "score"  => DecisionKind.Score
     }
 
+    /** Builds a decision request for a case under an option permutation. @param c Corpus case. @param permutation Original indices in presentation order. @return The request. */
     private def requestOf(c: CorpusCase, permutation: Vector[Int]): DecisionRequest =
     {
         val kind = kindOf(c.kind)
@@ -72,6 +76,7 @@ object DecisionBakeoffMain
         DecisionRequest(kind, c.state, c.question, options)
     }
 
+    /** Maps the winning option id back to the original option index. @param c Corpus case. @param permutation Permutation the request used. @param winner Winning option id. @return Original option index. */
     private def predictedIndex(c: CorpusCase, permutation: Vector[Int], winner: String): Int =
     {
         val kind  = kindOf(c.kind)
@@ -79,6 +84,7 @@ object DecisionBakeoffMain
         ids.indexOf(winner)
     }
 
+    /** Runs the corpus and permutation trials for one model. @param folder Model folder name. @param cases Corpus cases. @return The per-model report. */
     private def runModel(folder: String, cases: List[CorpusCase]): ModelReport =
     {
         val dir = AppDirs.modelsDir.resolve(folder)
@@ -127,9 +133,11 @@ object DecisionBakeoffMain
         }
     }
 
+    /** Nearest-rank percentile of latencies. @param sorted Unsorted latency samples. @param p Percentile fraction. @return The percentile value in ms. */
     private def percentile(sorted: Vector[Long], p: Double): Long =
         sorted.sorted.apply(math.min(sorted.size - 1, (p * sorted.size).toInt))
 
+    /** Writes the human-readable bake-off report. @param path Output path. @param reports Per-model reports. */
     private def writeMarkdown(path: Path, reports: List[ModelReport]): Unit =
     {
         val sb = new StringBuilder
@@ -157,6 +165,7 @@ object DecisionBakeoffMain
         Files.writeString(path, sb.toString, StandardCharsets.UTF_8)
     }
 
+    /** Writes the machine-readable bake-off report. @param path Output path. @param reports Per-model reports. */
     private def writeJson(path: Path, reports: List[ModelReport]): Unit =
     {
         val json = ujson.Obj("models" -> ujson.Arr(reports.map { r =>

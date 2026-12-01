@@ -136,6 +136,7 @@ class DecisionModel private (
 
     // ─── Test-visible hooks for the Julia parity suite ─────────────────────────
 
+    /** Test-visible hook: serialises one request with the Julia marker layout. @param state Decision state. @param question Typed question. @param options Option descriptions. @param qtype Numeric question type. @param qtypeName Question type name. @return Token ids, marker positions, qtype and truncation flag. */
     private[decisionModel] def encode(state: String, question: String, options: List[String], qtype: Int, qtypeName: String): DecisionEncoding.Encoded =
         runtime match
         {
@@ -143,6 +144,7 @@ class DecisionModel private (
             case _ => throw new UnsupportedOperationException("encode is a julia-profile hook")
         }
 
+    /** Test-visible hook: runs the Julia ONNX graph. @param ids Token ids. @param markers Marker positions. @param qtype Numeric question type. @return Raw per-option logits. */
     private[decisionModel] def infer(ids: Array[Long], markers: Array[Long], qtype: Int): Array[Float] =
         runtime match
         {
@@ -247,6 +249,7 @@ object DecisionModel
         }
     }
 
+    /** Loads the Julia marker profile from a model folder. @param dir Model folder. @param descriptor Parsed model.json. @param modelId Model identifier. @param env ONNX environment. @return A ready model instance. */
     private def loadJulia(dir: Path, descriptor: ujson.Value, modelId: String, env: OrtEnvironment): DecisionModel =
     {
         val maxLength  = descriptor("maxLength").num.toInt
@@ -268,6 +271,7 @@ object DecisionModel
         new DecisionModel(tokenizer, env, runtime, modelId)
     }
 
+    /** Loads the decima late-interaction profile from a model folder. @param dir Model folder. @param descriptor Parsed model.json. @param modelId Model identifier. @param env ONNX environment. @return A ready model instance. */
     private def loadDecima(dir: Path, descriptor: ujson.Value, modelId: String, env: OrtEnvironment): DecisionModel =
     {
         val cfgPath = dir.resolve("decima.json")

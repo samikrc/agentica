@@ -16,6 +16,7 @@ private[decisionModel] object DecisionEncoding
 
     // ─── Shared math ──────────────────────────────────────────────────────────
 
+    /** Numerically stable softmax. @param logits Raw scores. @return Probabilities summing to 1. */
     private def softmax(logits: Array[Double]): Array[Double] =
     {
         val peak = logits.max
@@ -24,6 +25,7 @@ private[decisionModel] object DecisionEncoding
         weights.map(_ / total)
     }
 
+    /** Numerically stable log-softmax. @param logits Raw scores. @return Log-probabilities whose exponentials sum to 1. */
     private def logSoftmax(logits: Array[Double]): Array[Double] =
     {
         val peak = logits.max
@@ -36,6 +38,7 @@ private[decisionModel] object DecisionEncoding
 
     private[decisionModel] case class Encoded(ids: Array[Long], markers: Array[Long], qtype: Int, truncated: Boolean)
 
+    /** Tokenises text without special tokens, blanking literal mask markers. @param tokenizer The Julia tokenizer. @param text Raw input text. @return Token ids without special tokens. */
     private def encodeText(tokenizer: HuggingFaceTokenizer, text: String): Array[Long] =
         tokenizer.encode(text.replace(DecisionModel.MaskToken, " "), false, false).getIds
 
@@ -141,6 +144,7 @@ private[decisionModel] object DecisionEncoding
 
     // ─── Decima late-interaction profile (mirrors decima/runtime.py) ──────────
 
+    /** NFC-normalises and strips text, matching decima/normalize.py for non-Persian/Arabic input. @param text Raw text. @return Normalised text. */
     private def nfc(text: String): String =
         Normalizer.normalize(text, Normalizer.Form.NFC).strip
 
@@ -181,6 +185,7 @@ private[decisionModel] object DecisionEncoding
         }.get
     }
 
+    /** Renders the state text with question and prefix per the artifact config. @param d Decima runtime config. @param question The typed question. @param state The decision state. @return Rendered encoder input. */
     private def decimaStateText(d: DecisionModel.DecimaRuntime, question: String, state: String): String =
     {
         val body = if (d.questionInState) s"$question\n$state" else state
@@ -271,8 +276,10 @@ private[decisionModel] object DecisionEncoding
         logSoftmax(logp)
     }
 
+    /** Softplus activation. @param x Input. @return log(1+e^x). */
     private def softplus(x: Double): Double = math.log1p(math.exp(x))
 
+    /** Logistic sigmoid. @param x Input. @return 1/(1+e^-x). */
     private def sigmoid(x: Double): Double = 1.0 / (1.0 + math.exp(-x))
 
     /**
@@ -326,5 +333,6 @@ private[decisionModel] object DecisionEncoding
     }
 
     // The ONNX environment is a process-wide singleton in onnxruntime-java.
+    /** The process-wide ONNX environment singleton. @return The shared ONNX Runtime environment. */
     private def onnxEnv: OrtEnvironment = OrtEnvironment.getEnvironment
 }
