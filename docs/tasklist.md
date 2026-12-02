@@ -250,22 +250,32 @@ never sole arbiter.
 - [ ] Add an optional advisory decider tier to the Stop-hook verification: `noul` completion judgment logged alongside the deterministic verdicts, never overriding them.
 - [ ] Analysis on real runs: agreement between decider, deterministic verdicts and human adjudication; whether the advisory tier adds signal worth keeping.
 
-### Step 4 — Shadow adaptive retrieval stopping on real search loops (AG-65)
+### Step 4 — Provision local models generically: detection, availability UX, lazy download (AG-66)
+
+*Everything before this step degrades silently in dev tooling; everything after it is user-facing. Generic infrastructure shared with Whisper (AG-51) and the Phase 5 embedding models — decision models are the first registered entries.*
+
+- [ ] Model registry: declared entries (id, artifact layout, source, pinned revision + checksum, size, license note, consuming features); decision models registered first.
+- [ ] Startup detection and cached availability verdict per registered model, surfaced in the Settings UI and `deps.check` (`DocToolDetector` pattern).
+- [ ] Structured unavailable-errors with exact remediation (folder, files, source) when an explicitly enabled feature's model is missing; silent graceful degradation otherwise.
+- [ ] Lazy download with progress, resume and integrity verification, shared across model types.
+- [ ] Tests: detection correctness for present/partial/missing artifact layouts; structured error content; download integrity failure paths.
+
+### Step 5 — Shadow adaptive retrieval stopping on real search loops (AG-65)
 
 - [ ] Add shadow stopping decisions at retrieval-round boundaries: after each round, decide enough-evidence vs search-again from the accumulated evidence; record probabilities, truncation and latency in OTLP traces without altering behavior.
 - [ ] Analysis on real sessions: shadow decisions vs outcomes — futile rounds, rounds per query, retrieval latency, answer quality on the eval harness.
 - [ ] Implement gated adaptive stopping with a conservative threshold and deterministic fallback to current behavior, behind a config flag.
 - [ ] Corpus routing stays out of scope: current evidence is negative (0/2); revisit only with a dedicated routing corpus.
 
-### Step 5 — Build chunk-relevance and fact-conflict corpora before any gating (AG-59, AG-19)
+### Step 6 — Build chunk-relevance and fact-conflict corpora before any gating (AG-59, AG-19)
 
 - [ ] Labeled chunk-relevance corpus from real retrieval traces (query, chunk, relevant?), sized to evaluate the AG-59 shape.
 - [ ] Labeled fact-conflict corpus (existing fact, candidate, add/update/invalidate/skip) once AG-49 produces candidates.
 - [ ] Bake-off both corpora; decisions on building the AG-59 pruning gate and write-path gating only from those results.
 
-### Step 6 — Decide how to handle states longer than the token budget
+### Step 7 — Decide how to handle states longer than the token budget
 
-- [ ] Validate a summarize/window strategy for long decision inputs, using the truncation measurements from Steps 2 and 4.
+- [ ] Validate a summarize/window strategy for long decision inputs, using the truncation measurements from Steps 2 and 5.
 - [ ] If windowing is insufficient: evaluate a longer-context variant on the same harness (decima-agent — encumbered lineage — or a scoped mmBERT training project).
 
 ### Explicit non-goals
@@ -311,7 +321,7 @@ Goal: persistent memory across sessions, implementing epic AG-5 — episodic rec
 - [ ] Extraction pass over closed sessions or turn batches producing atomic candidate facts (user preferences, project decisions, environment facts, doc-derived knowledge) with provenance links to source session/turn.
 - [ ] Typed fact schema and store; facts indexed into the hybrid retrieval corpus — same engine as Step 1, different corpus.
 - [ ] Trigger policy: session end, on-demand (`memory_consolidate` tool), or scheduled.
-- [ ] Write-time decision gate (add/update/invalidate/skip): integrate the decision model only if the Phase 4 Step 5 fact-conflict corpus validates the shape; conservative heuristic or LLM judgment until then — never blind append.
+- [ ] Write-time decision gate (add/update/invalidate/skip): integrate the decision model only if the Phase 4 Step 6 fact-conflict corpus validates the shape; conservative heuristic or LLM judgment until then — never blind append.
 
 ### Step 5 — Prospective memory: scheduled triggers and delta filtering (AG-50, AG-61)
 
@@ -332,8 +342,8 @@ Goal: persistent memory across sessions, implementing epic AG-5 — episodic rec
 
 ### Non-goals / notes
 
-- AG-59 post-retrieval pruning and write-path decision gating depend on the Phase 4 Step 5 corpora; build those gates only if the evidence supports them.
-- AG-32, AG-36, AG-55 (done) remain deterministic heuristics; adaptive stopping (Phase 4 Step 4) subsumes AG-55's intent with a learned gate once promoted.
+- AG-59 post-retrieval pruning and write-path decision gating depend on the Phase 4 Step 6 corpora; build those gates only if the evidence supports them.
+- AG-32, AG-36, AG-55 (done) remain deterministic heuristics; adaptive stopping (Phase 4 Step 5) subsumes AG-55's intent with a learned gate once promoted.
 
 ---
 
