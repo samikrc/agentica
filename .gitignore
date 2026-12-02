@@ -7,6 +7,7 @@
 .scala-build/
 .run/
 .mvn/
+.venv/
 
 # Other folders
 target/

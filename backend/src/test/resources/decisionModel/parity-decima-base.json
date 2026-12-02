@@ -1,0 +1,237 @@
+{
+ "format": 1,
+ "fixtures": [
+  {
+   "name": "choose_routing",
+   "state": "My card was charged twice for order #8812 and I want my money back.",
+   "question": "Which team should handle this request?",
+   "kind": "choose",
+   "choices": [
+    "Billing and refunds",
+    "Technical support",
+    "Sales inquiries"
+   ],
+   "stateText": "Which team should handle this request?\nMy card was charged twice for order #8812 and I want my money back.",
+   "choiceTexts": [
+    "Which team should handle this request? Billing and refunds",
+    "Which team should handle this request? Technical support",
+    "Which team should handle this request? Sales inquiries"
+   ],
+   "probabilities": [
+    0.9984878301620483,
+    0.0014622447779402137,
+    4.989836088498123e-05
+   ]
+  },
+  {
+   "name": "verify_refund",
+   "state": "Customer: my card was charged twice this month for the same subscription.",
+   "question": "Should we refund the duplicate charge?",
+   "kind": "verify",
+   "choices": [
+    "No refund is warranted",
+    "A refund is warranted"
+   ],
+   "stateText": "Should we refund the duplicate charge?\nCustomer: my card was charged twice this month for the same subscription.",
+   "choiceTexts": [
+    "Should we refund the duplicate charge? No refund is warranted",
+    "Should we refund the duplicate charge? A refund is warranted"
+   ],
+   "probabilities": [
+    0.23943635821342468,
+    0.7605637311935425
+   ]
+  },
+  {
+   "name": "verify_evidence",
+   "state": "The retrieval round returned 3 chunks but none mention the requested config key.",
+   "question": "Is the evidence sufficient to answer the user?",
+   "kind": "verify",
+   "choices": [
+    "Insufficient evidence, search again",
+    "Sufficient evidence, answer now"
+   ],
+   "stateText": "Is the evidence sufficient to answer the user?\nThe retrieval round returned 3 chunks but none mention the requested config key.",
+   "choiceTexts": [
+    "Is the evidence sufficient to answer the user? Insufficient evidence, search again",
+    "Is the evidence sufficient to answer the user? Sufficient evidence, answer now"
+   ],
+   "probabilities": [
+    0.8952319622039795,
+    0.1047680601477623
+   ]
+  },
+  {
+   "name": "choose_unicode",
+   "state": "Usu\u00e1rio: fui cobrado duas vezes pelo pedido n\u00ba 42.",
+   "question": "Qual equipe deve tratar deste pedido?",
+   "kind": "choose",
+   "choices": [
+    "Cobran\u00e7a",
+    "Suporte t\u00e9cnico",
+    "Vendas",
+    "Fraude"
+   ],
+   "stateText": "Qual equipe deve tratar deste pedido?\nUsu\u00e1rio: fui cobrado duas vezes pelo pedido n\u00ba 42.",
+   "choiceTexts": [
+    "Qual equipe deve tratar deste pedido? Cobran\u00e7a",
+    "Qual equipe deve tratar deste pedido? Suporte t\u00e9cnico",
+    "Qual equipe deve tratar deste pedido? Vendas",
+    "Qual equipe deve tratar deste pedido? Fraude"
+   ],
+   "probabilities": [
+    0.6730958223342896,
+    0.11822815984487534,
+    0.0381559394299984,
+    0.1705201119184494
+   ]
+  },
+  {
+   "name": "score_three_levels",
+   "state": "The answer addresses the question but cites no evidence and one claim is unsupported.",
+   "question": "Rate the answer quality",
+   "kind": "score",
+   "choices": [
+    "poor",
+    "acceptable",
+    "excellent"
+   ],
+   "stateText": "Rate the answer quality\nThe answer addresses the question but cites no evidence and one claim is unsupported.",
+   "choiceTexts": [
+    "Rate the answer quality poor",
+    "Rate the answer quality acceptable",
+    "Rate the answer quality excellent"
+   ],
+   "probabilities": [
+    0.42747761177512217,
+    0.41022312679173395,
+    0.16229926143314377
+   ]
+  },
+  {
+   "name": "score_five_levels",
+   "state": "The summary covers all key points, is well structured, and every claim is cited.",
+   "question": "Rate completeness",
+   "kind": "score",
+   "choices": [
+    "very low",
+    "low",
+    "medium",
+    "high",
+    "very high"
+   ],
+   "stateText": "Rate completeness\nThe summary covers all key points, is well structured, and every claim is cited.",
+   "choiceTexts": [
+    "Rate completeness very low",
+    "Rate completeness low",
+    "Rate completeness medium",
+    "Rate completeness high",
+    "Rate completeness very high"
+   ],
+   "probabilities": [
+    0.0035649153618918517,
+    0.014294554435805299,
+    0.0629263544995526,
+    0.21107304435317853,
+    0.7081411313495717
+   ]
+  },
+  {
+   "name": "choose_eight_options",
+   "state": "Agent run finished: 12 iterations, 4 search rounds, final answer cites 2 sources.",
+   "question": "Did the agent complete the task successfully?",
+   "kind": "choose",
+   "choices": [
+    "yes",
+    "no",
+    "partially",
+    "unclear",
+    "yes with caveats",
+    "no but close",
+    "cannot determine",
+    "needs review"
+   ],
+   "stateText": "Did the agent complete the task successfully?\nAgent run finished: 12 iterations, 4 search rounds, final answer cites 2 sources.",
+   "choiceTexts": [
+    "Did the agent complete the task successfully? yes",
+    "Did the agent complete the task successfully? no",
+    "Did the agent complete the task successfully? partially",
+    "Did the agent complete the task successfully? unclear",
+    "Did the agent complete the task successfully? yes with caveats",
+    "Did the agent complete the task successfully? no but close",
+    "Did the agent complete the task successfully? cannot determine",
+    "Did the agent complete the task successfully? needs review"
+   ],
+   "probabilities": [
+    0.1933707892894745,
+    0.05251495540142059,
+    0.13402560353279114,
+    0.053842104971408844,
+    0.31978243589401245,
+    0.08480393141508102,
+    0.11037592589855194,
+    0.05128421634435654
+   ]
+  },
+  {
+   "name": "truncated_long_state",
+   "state": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word ",
+   "question": "Is there any content here?",
+   "kind": "choose",
+   "choices": [
+    "yes",
+    "no"
+   ],
+   "stateText": "Is there any content here?\nword word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word",
+   "choiceTexts": [
+    "Is there any content here? yes",
+    "Is there any content here? no"
+   ],
+   "probabilities": [
+    0.4796912372112274,
+    0.520308792591095
+   ]
+  },
+  {
+   "name": "empty_state",
+   "state": "",
+   "question": "Is there any information available?",
+   "kind": "choose",
+   "choices": [
+    "yes",
+    "no"
+   ],
+   "stateText": "Is there any information available?",
+   "choiceTexts": [
+    "Is there any information available? yes",
+    "Is there any information available? no"
+   ],
+   "probabilities": [
+    0.7259820103645325,
+    0.27401790022850037
+   ]
+  },
+  {
+   "name": "special_characters",
+   "state": "Error: \"unexpected token\" at line 42\n\tpath: /tmp/a b/c\\d.txt <xml>&amp; entities",
+   "question": "What kind of error is this?",
+   "kind": "choose",
+   "choices": [
+    "parse error",
+    "filesystem error",
+    "network error"
+   ],
+   "stateText": "What kind of error is this?\nError: \"unexpected token\" at line 42\n\tpath: /tmp/a b/c\\d.txt <xml>&amp; entities",
+   "choiceTexts": [
+    "What kind of error is this? parse error",
+    "What kind of error is this? filesystem error",
+    "What kind of error is this? network error"
+   ],
+   "probabilities": [
+    0.9312863945960999,
+    0.04923465475440025,
+    0.01947893388569355
+   ]
+  }
+ ]
+}

@@ -18,22 +18,24 @@ from bench.datasets import REGISTRY
 LIMIT = 25
 SUITES = ['agnews/en', 'xnli/en', 'sst5/en']
 
+KIND_MAP = {'choose': 'choice', 'verify': 'noul', 'score': 'score'}
+
 out = []
 for key in SUITES:
     task = REGISTRY[key](LIMIT, 0)
     q = task.question
     for i, (state, gold) in enumerate(zip(task.states, task.gold)):
         out.append({
-            'id': f'{key}/{i}',
-            'suite': key,
-            'kind': q.kind,
-            'question': q.text,
-            'choices': list(q.choices),
+            'name': f'{key}/{i}',
+            'family': f'decima-bench/{key}',
+            'kind': KIND_MAP[q.kind],
             'state': state,
-            'gold': gold,
+            'question': q.text,
+            'options': list(q.choices),
+            'expected': gold,
         })
     print(f'{key}: {len(task.states)} items, {len(q.choices)} choices, kind={q.kind}')
 
-json.dump({'format': 1, 'source': 'amyrmahdy/decima bench (REGISTRY, SEED=0, eval slice)', 'items': out},
+json.dump({'format': 1, 'source': 'amyrmahdy/decima bench (REGISTRY, SEED=0, eval slice) — corpus schema', 'cases': out},
           open(sys.argv[1], 'w'), indent=1)
-print(f'{len(out)} items total')
+print(f'{len(out)} cases total')

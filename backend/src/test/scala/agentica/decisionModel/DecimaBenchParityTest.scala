@@ -49,10 +49,10 @@ class DecimaBenchParityTest extends AnyFunSuite with BeforeAndAfterAll
     private lazy val items: List[Item] =
     {
         val json = ujson.read(scala.io.Source.fromResource("decisionModel/vendor-decima-bench.json").mkString)
-        json("items").arr.map { f =>
+        json("cases").arr.map { f =>
             Item(
-                f("id").str, f("suite").str, f("kind").str, f("question").str,
-                f("choices").arr.map(_.str).toList, f("state").str, f("gold").num.toInt
+                f("name").str, f("family").str.stripPrefix("decima-bench/"), f("kind").str, f("question").str,
+                f("options").arr.map(_.str).toList, f("state").str, f("expected").num.toInt
             )
         }.toList
     }
@@ -72,8 +72,8 @@ class DecimaBenchParityTest extends AnyFunSuite with BeforeAndAfterAll
             {
                 val kind = item.kind match
                 {
-                    case "choose" => DecisionKind.Choice
-                    case "verify" => DecisionKind.NoUl
+                    case "choice" => DecisionKind.Choice
+                    case "noul"   => DecisionKind.NoUl
                     case "score"  => DecisionKind.Score
                 }
                 val ids = if (kind == DecisionKind.NoUl)
