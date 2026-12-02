@@ -31,6 +31,7 @@ class DecimaONNXParityTest extends AnyFunSuite
         probabilities: Array[Double]
     )
 
+    /** Reads parity fixtures from a classpath resource. @param resource Classpath resource path. @return All fixtures in file order. */
     private def fixtures(resource: String): List[Fixture] =
     {
         val json = ujson.read(scala.io.Source.fromResource(resource).mkString)
@@ -46,6 +47,7 @@ class DecimaONNXParityTest extends AnyFunSuite
         }.toList
     }
 
+    /** Checks whether a model folder holds the decima ONNX artifacts needed for parity runs. @param modelDir Model folder to inspect. @return True when encoder, scorer, config and tokenizer are all present. */
     private def artifactsPresent(modelDir: Path): Boolean =
         Files.exists(modelDir.resolve("encoder.onnx")) &&
         Files.exists(modelDir.resolve("scorer.onnx")) &&
