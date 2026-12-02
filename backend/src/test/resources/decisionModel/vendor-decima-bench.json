@@ -1,0 +1,1056 @@
+{
+ "format": 1,
+ "source": "amyrmahdy/decima bench (REGISTRY, SEED=0, eval slice) \u2014 corpus schema",
+ "cases": [
+  {
+   "name": "agnews/en/0",
+   "family": "decima-bench/agnews/en",
+   "kind": "choice",
+   "state": "Rapidly expanding Vietnam Airlines ready to take on America HANOI : Yesterday Vietnam, today Asia, tomorrow the United States: Vietnam Airlines has expanded to the point where it is even eyeing the huge American market, a move which would have been unthinkable not long ago.",
+   "question": "What is the topic of this news article?",
+   "options": [
+    "World",
+    "Sports",
+    "Business",
+    "Sci/Tech"
+   ],
+   "expected": 2
+  },
+  {
+   "name": "agnews/en/1",
+   "family": "decima-bench/agnews/en",
+   "kind": "choice",
+   "state": "Israel kills 5 in strike at Hamas activist Islamic group #39;s armed wing, the Izz el-Deen al-Qassam Brigades. Doctors said he suffered leg wounds. ",
+   "question": "What is the topic of this news article?",
+   "options": [
+    "World",
+    "Sports",
+    "Business",
+    "Sci/Tech"
+   ],
+   "expected": 0
+  },
+  {
+   "name": "agnews/en/2",
+   "family": "decima-bench/agnews/en",
+   "kind": "choice",
+   "state": "Sprint to Buy Nextel in \\$36 Billion Deal  NEW YORK/WASHINGTON (Reuters) - Sprint Corp. said Wednesday  it would buy mobile telephone company Nextel Communications  Inc. for about \\$36 billion, creating a U.S. wireless carrier  with nearly 40 million subscribers.",
+   "question": "What is the topic of this news article?",
+   "options": [
+    "World",
+    "Sports",
+    "Business",
+    "Sci/Tech"
+   ],
+   "expected": 2
+  },
+  {
+   "name": "agnews/en/3",
+   "family": "decima-bench/agnews/en",
+   "kind": "choice",
+   "state": "New Bomb Blast Wounds 15 in India Suspected separatists bombed a power line, a gas pipeline, a tea plantation and a crowded marketplace in northeastern India on Sunday, intensifying a campaign of violence ",
+   "question": "What is the topic of this news article?",
+   "options": [
+    "World",
+    "Sports",
+    "Business",
+    "Sci/Tech"
+   ],
+   "expected": 0
+  },
+  {
+   "name": "agnews/en/4",
+   "family": "decima-bench/agnews/en",
+   "kind": "choice",
+   "state": "The Bag of Aeolus  quot;Aeolus was keeper of the winds. He gave a bag of evil winds to Odysseus, instructing him to keep it closed while a good breeze wafted him home.",
+   "question": "What is the topic of this news article?",
+   "options": [
+    "World",
+    "Sports",
+    "Business",
+    "Sci/Tech"
+   ],
+   "expected": 0
+  },
+  {
+   "name": "agnews/en/5",
+   "family": "decima-bench/agnews/en",
+   "kind": "choice",
+   "state": "Bush won #39;t take Iran #39;s word for it CRAWFORD, Texas As President Bush sees it,  quot;the only good deal is one that #39;s verifiable. quot;. He #39;s applauding the efforts of some European countries to get Iran to honor its commitment to refrain from developing nuclear weapons.",
+   "question": "What is the topic of this news article?",
+   "options": [
+    "World",
+    "Sports",
+    "Business",
+    "Sci/Tech"
+   ],
+   "expected": 0
+  },
+  {
+   "name": "agnews/en/6",
+   "family": "decima-bench/agnews/en",
+   "kind": "choice",
+   "state": "Oracle Quarterly Net Income Rises 16 Pct Oracle Corp. (ORCL.O: Quote, Profile, Research) on Tuesday reported a 16 percent rise in quarterly net income as the world #39;s second largest software company benefited ",
+   "question": "What is the topic of this news article?",
+   "options": [
+    "World",
+    "Sports",
+    "Business",
+    "Sci/Tech"
+   ],
+   "expected": 2
+  },
+  {
+   "name": "agnews/en/7",
+   "family": "decima-bench/agnews/en",
+   "kind": "choice",
+   "state": "New Jobless Claims Increase; Import Prices Jump Higher In another report, import prices excluding petroleum posted the largest increase in 10 months, a possible early warning on inflation from the weaker dollar.",
+   "question": "What is the topic of this news article?",
+   "options": [
+    "World",
+    "Sports",
+    "Business",
+    "Sci/Tech"
+   ],
+   "expected": 2
+  },
+  {
+   "name": "agnews/en/8",
+   "family": "decima-bench/agnews/en",
+   "kind": "choice",
+   "state": "Lenovo confirms acquisition talks CHINA #39;S largest manufacturer of personal computers Lenovo Group has confirmed it is in acquisition negotiations with a major information technology company, widely believed to be IBM.",
+   "question": "What is the topic of this news article?",
+   "options": [
+    "World",
+    "Sports",
+    "Business",
+    "Sci/Tech"
+   ],
+   "expected": 2
+  },
+  {
+   "name": "agnews/en/9",
+   "family": "decima-bench/agnews/en",
+   "kind": "choice",
+   "state": "Giants Hold On to Warner Eli Manning, sleepy-eyed and tousled-haired, dropped off his playbook at his locker Thursday. Four television crews swarmed around him.",
+   "question": "What is the topic of this news article?",
+   "options": [
+    "World",
+    "Sports",
+    "Business",
+    "Sci/Tech"
+   ],
+   "expected": 1
+  },
+  {
+   "name": "agnews/en/10",
+   "family": "decima-bench/agnews/en",
+   "kind": "choice",
+   "state": "DaimlerChrysler, Bombardier Settle Dispute German-American automaker DaimlerChrysler and Canadian transportation company Bombardier have settled a dispute over the 2001 sale of railcar maker Adtranz, the companies said in statements Tuesday.",
+   "question": "What is the topic of this news article?",
+   "options": [
+    "World",
+    "Sports",
+    "Business",
+    "Sci/Tech"
+   ],
+   "expected": 2
+  },
+  {
+   "name": "agnews/en/11",
+   "family": "decima-bench/agnews/en",
+   "kind": "choice",
+   "state": "Sharman begins defense in Kazaa case Sharman Networks, the company behind the Kazaa peer-to-peer file sharing software, began its defense in a Sydney court room on Tuesday against charges by members of the music industry that the company aided music piracy and copyright infringement.",
+   "question": "What is the topic of this news article?",
+   "options": [
+    "World",
+    "Sports",
+    "Business",
+    "Sci/Tech"
+   ],
+   "expected": 3
+  },
+  {
+   "name": "agnews/en/12",
+   "family": "decima-bench/agnews/en",
+   "kind": "choice",
+   "state": "Big Dig Tunnel Is Riddled With Leaks In a burgeoning political and engineering scandal, Boston #39;s gleaming new underground Interstate 93 highway is riddled with hundreds of leaks.",
+   "question": "What is the topic of this news article?",
+   "options": [
+    "World",
+    "Sports",
+    "Business",
+    "Sci/Tech"
+   ],
+   "expected": 2
+  },
+  {
+   "name": "agnews/en/13",
+   "family": "decima-bench/agnews/en",
+   "kind": "choice",
+   "state": "WTO Sanctions on US Exports Widens Gap in Congress Angry over unfair subsidies paid to US companies from tariffs collected on goods imported here, the WTO has widened the gap with Congress by imposing sanctions of their own.",
+   "question": "What is the topic of this news article?",
+   "options": [
+    "World",
+    "Sports",
+    "Business",
+    "Sci/Tech"
+   ],
+   "expected": 2
+  },
+  {
+   "name": "agnews/en/14",
+   "family": "decima-bench/agnews/en",
+   "kind": "choice",
+   "state": "Serena falls to Capriati after chair ump #39;s miscue Unfairly, unbelievably, Serena Williams was robbed of a point by an umpire #39;s mistake at the US Open, just like her sister was at Wimbledon.",
+   "question": "What is the topic of this news article?",
+   "options": [
+    "World",
+    "Sports",
+    "Business",
+    "Sci/Tech"
+   ],
+   "expected": 1
+  },
+  {
+   "name": "agnews/en/15",
+   "family": "decima-bench/agnews/en",
+   "kind": "choice",
+   "state": "MLB: Milwaukee 7, St. Louis 6 Scott Podsednik and Keith Ginter both had a homer and three RBI Thursday night to help Milwaukee edge St. Louis, 7-6. In his final start prior to the playoffs, St.",
+   "question": "What is the topic of this news article?",
+   "options": [
+    "World",
+    "Sports",
+    "Business",
+    "Sci/Tech"
+   ],
+   "expected": 1
+  },
+  {
+   "name": "agnews/en/16",
+   "family": "decima-bench/agnews/en",
+   "kind": "choice",
+   "state": "Liberty Alliance names first director, new members The Liberty Alliance Project signalled that it expects to have longevity when it comes to developing and promoting federated identity standards by naming its first executive director on Monday.",
+   "question": "What is the topic of this news article?",
+   "options": [
+    "World",
+    "Sports",
+    "Business",
+    "Sci/Tech"
+   ],
+   "expected": 3
+  },
+  {
+   "name": "agnews/en/17",
+   "family": "decima-bench/agnews/en",
+   "kind": "choice",
+   "state": "Frail Pope Celebrates Mass at Lourdes LOURDES, France - A frail Pope John Paul II, breathing heavily and gasping at times, celebrated an open-air Mass on Sunday for several hundred thousand pilgrims, many in wheelchairs, at a shrine to the Virgin Mary that is associated with miraculous cures.    At one point he said \"help me\" in Polish while struggling through his homily in French...",
+   "question": "What is the topic of this news article?",
+   "options": [
+    "World",
+    "Sports",
+    "Business",
+    "Sci/Tech"
+   ],
+   "expected": 0
+  },
+  {
+   "name": "agnews/en/18",
+   "family": "decima-bench/agnews/en",
+   "kind": "choice",
+   "state": "Prem Preview: Everton v Fulham A favourite with the crowd during his time at Goodison Park, many fans will not forget Radzinskis comments prior to his 1.75 m move to the Londoners during the summer.",
+   "question": "What is the topic of this news article?",
+   "options": [
+    "World",
+    "Sports",
+    "Business",
+    "Sci/Tech"
+   ],
+   "expected": 1
+  },
+  {
+   "name": "agnews/en/19",
+   "family": "decima-bench/agnews/en",
+   "kind": "choice",
+   "state": "Specter Wants to Make Case to Lead SJC (AP) AP - Sen. Arlen Specter, R-Pa., wants to make his case to be chairman of the Senate Judiciary Committee directly to the panel's GOP members next week.",
+   "question": "What is the topic of this news article?",
+   "options": [
+    "World",
+    "Sports",
+    "Business",
+    "Sci/Tech"
+   ],
+   "expected": 0
+  },
+  {
+   "name": "agnews/en/20",
+   "family": "decima-bench/agnews/en",
+   "kind": "choice",
+   "state": "KARZAI BRAVES ELECTION RALLY TO CHEERS Afghanistan #39;s interim President Hamid Karzai has left his heavily fortified compound in Kabul for his first election rally, in the last week of campaigning, for this Saturday #39;s first ever direct elections.",
+   "question": "What is the topic of this news article?",
+   "options": [
+    "World",
+    "Sports",
+    "Business",
+    "Sci/Tech"
+   ],
+   "expected": 0
+  },
+  {
+   "name": "agnews/en/21",
+   "family": "decima-bench/agnews/en",
+   "kind": "choice",
+   "state": "US Supreme Court To Hear File-Sharing Case WASHINGTON -- The US Supreme Court will take up one of the key arguments about the use of file-sharing services. The justices will consider whether peer-to-peer Internet file-sharing services can be held responsible ",
+   "question": "What is the topic of this news article?",
+   "options": [
+    "World",
+    "Sports",
+    "Business",
+    "Sci/Tech"
+   ],
+   "expected": 3
+  },
+  {
+   "name": "agnews/en/22",
+   "family": "decima-bench/agnews/en",
+   "kind": "choice",
+   "state": "Han wins Safeway in playoff Hee-Won Han stumbled her way into a playoff last month, then stumbled in the playoff and lost. On Sunday at Columbia Edgewater Country Club, she did the opposite, making a clutch birdie on the final hole of ",
+   "question": "What is the topic of this news article?",
+   "options": [
+    "World",
+    "Sports",
+    "Business",
+    "Sci/Tech"
+   ],
+   "expected": 1
+  },
+  {
+   "name": "agnews/en/23",
+   "family": "decima-bench/agnews/en",
+   "kind": "choice",
+   "state": "Viruses Aimed at Microsoft Rise Sharply-Symantec &lt;p&gt;\\&lt;/p&gt;&lt;p&gt; SAN FRANCISCO (Reuters) - The number of new viruses and\\worms aimed at Microsoft Corp.'s &lt;MSFT.O&gt; ubiquitous Windows\\operating system rose 400 percent between January and June from\\the same year-earlier period, leading computer security company\\Symantec said on Sunday.&lt;/p&gt;",
+   "question": "What is the topic of this news article?",
+   "options": [
+    "World",
+    "Sports",
+    "Business",
+    "Sci/Tech"
+   ],
+   "expected": 3
+  },
+  {
+   "name": "agnews/en/24",
+   "family": "decima-bench/agnews/en",
+   "kind": "choice",
+   "state": "Iraqi forces raid Ramadi mosques US forces stepped up operations yesterday across a wide swath of the Sunni insurgent strongholds northwest of the capital, pounding targets in three urban centers from the air and supporting Iraqi troops in raids on mosques suspected of harboring ",
+   "question": "What is the topic of this news article?",
+   "options": [
+    "World",
+    "Sports",
+    "Business",
+    "Sci/Tech"
+   ],
+   "expected": 0
+  },
+  {
+   "name": "xnli/en/0",
+   "family": "decima-bench/xnli/en",
+   "kind": "choice",
+   "state": "Premise: Cala Mondrage is practically undeveloped (by the standards of coastal Mallorca), and may stay that way by order of the regional government, which has become alarmed by the specter of unchecked building along the coast.\nHypothesis: Cala Mondrage is not developed.",
+   "question": "Does the hypothesis follow from the premise?",
+   "options": [
+    "entailment",
+    "neutral",
+    "contradiction"
+   ],
+   "expected": 0
+  },
+  {
+   "name": "xnli/en/1",
+   "family": "decima-bench/xnli/en",
+   "kind": "choice",
+   "state": "Premise: oh oh my word well that sounds adventuresome\nHypothesis: That seems like either a lot of fun or rrally boring.",
+   "question": "Does the hypothesis follow from the premise?",
+   "options": [
+    "entailment",
+    "neutral",
+    "contradiction"
+   ],
+   "expected": 1
+  },
+  {
+   "name": "xnli/en/2",
+   "family": "decima-bench/xnli/en",
+   "kind": "choice",
+   "state": "Premise: It gives me great pleasure to extend to you this invitation to Join the Republican Senatorial Inner Circle in a celebration of our spirit at our Republican National Convention in Houston, Texas, August 16-20.\nHypothesis: The Republican National Convention has only been in Houston once.",
+   "question": "Does the hypothesis follow from the premise?",
+   "options": [
+    "entailment",
+    "neutral",
+    "contradiction"
+   ],
+   "expected": 1
+  },
+  {
+   "name": "xnli/en/3",
+   "family": "decima-bench/xnli/en",
+   "kind": "choice",
+   "state": "Premise: In the context of Mexican folk music la cancien ranchera is a love song, sung by the common folk, the peasants of the rural countryside.\nHypothesis: La cancien rancheras are songs that only deal with cockroach infestations.",
+   "question": "Does the hypothesis follow from the premise?",
+   "options": [
+    "entailment",
+    "neutral",
+    "contradiction"
+   ],
+   "expected": 2
+  },
+  {
+   "name": "xnli/en/4",
+   "family": "decima-bench/xnli/en",
+   "kind": "choice",
+   "state": "Premise: You should have seen the danger.\nHypothesis: You really need to be aware of the emergency happening.",
+   "question": "Does the hypothesis follow from the premise?",
+   "options": [
+    "entailment",
+    "neutral",
+    "contradiction"
+   ],
+   "expected": 0
+  },
+  {
+   "name": "xnli/en/5",
+   "family": "decima-bench/xnli/en",
+   "kind": "choice",
+   "state": "Premise: At that moment a lane was opened in the ranks of the men, and through this came Miss Bishop followed by her octoroon woman.\nHypothesis: Miss Bishop walked through a group of twenty men.",
+   "question": "Does the hypothesis follow from the premise?",
+   "options": [
+    "entailment",
+    "neutral",
+    "contradiction"
+   ],
+   "expected": 1
+  },
+  {
+   "name": "xnli/en/6",
+   "family": "decima-bench/xnli/en",
+   "kind": "choice",
+   "state": "Premise: And instantly would have recalled the words had she been able.\nHypothesis: She would have remembered the words if she had been able.",
+   "question": "Does the hypothesis follow from the premise?",
+   "options": [
+    "entailment",
+    "neutral",
+    "contradiction"
+   ],
+   "expected": 0
+  },
+  {
+   "name": "xnli/en/7",
+   "family": "decima-bench/xnli/en",
+   "kind": "choice",
+   "state": "Premise: -An extensive slide show library on a variety of theatre topics,\nHypothesis: There's a bunch of slide shows for the theater.",
+   "question": "Does the hypothesis follow from the premise?",
+   "options": [
+    "entailment",
+    "neutral",
+    "contradiction"
+   ],
+   "expected": 0
+  },
+  {
+   "name": "xnli/en/8",
+   "family": "decima-bench/xnli/en",
+   "kind": "choice",
+   "state": "Premise: yeah i like those movies that you watch time and time again\nHypothesis: Sometimes I like a movie so much I can watch it over and over again.",
+   "question": "Does the hypothesis follow from the premise?",
+   "options": [
+    "entailment",
+    "neutral",
+    "contradiction"
+   ],
+   "expected": 0
+  },
+  {
+   "name": "xnli/en/9",
+   "family": "decima-bench/xnli/en",
+   "kind": "choice",
+   "state": "Premise: In Prinsengracht, Otto Frank and his family hid in the attic of their business premises for over two years before being discovered.\nHypothesis: Otto Frank hid until the Nazis found him.",
+   "question": "Does the hypothesis follow from the premise?",
+   "options": [
+    "entailment",
+    "neutral",
+    "contradiction"
+   ],
+   "expected": 1
+  },
+  {
+   "name": "xnli/en/10",
+   "family": "decima-bench/xnli/en",
+   "kind": "choice",
+   "state": "Premise: no they're still they're still on tour they've been touring since late sixties\nHypothesis: They recently ended their tour.",
+   "question": "Does the hypothesis follow from the premise?",
+   "options": [
+    "entailment",
+    "neutral",
+    "contradiction"
+   ],
+   "expected": 2
+  },
+  {
+   "name": "xnli/en/11",
+   "family": "decima-bench/xnli/en",
+   "kind": "choice",
+   "state": "Premise: Dialogue with representatives of the city and other civic and community organizations regarding the IMA's development of the Art &amp\nHypothesis: The IMA works independently every day.",
+   "question": "Does the hypothesis follow from the premise?",
+   "options": [
+    "entailment",
+    "neutral",
+    "contradiction"
+   ],
+   "expected": 2
+  },
+  {
+   "name": "xnli/en/12",
+   "family": "decima-bench/xnli/en",
+   "kind": "choice",
+   "state": "Premise: For these boxes will remain in their wrappings long after all of the other presents are opened.\nHypothesis: These boxes contain dangerous bombs.",
+   "question": "Does the hypothesis follow from the premise?",
+   "options": [
+    "entailment",
+    "neutral",
+    "contradiction"
+   ],
+   "expected": 1
+  },
+  {
+   "name": "xnli/en/13",
+   "family": "decima-bench/xnli/en",
+   "kind": "choice",
+   "state": "Premise: Visitors can also see a 28-minute  virtual history  multimedia film about Barcino-Barcelona.\nHypothesis: Barcino-Barcelona is the focus of a virtual history multimedia film.",
+   "question": "Does the hypothesis follow from the premise?",
+   "options": [
+    "entailment",
+    "neutral",
+    "contradiction"
+   ],
+   "expected": 0
+  },
+  {
+   "name": "xnli/en/14",
+   "family": "decima-bench/xnli/en",
+   "kind": "choice",
+   "state": "Premise: but aside from that i hope it's still warm not too cold maybe maybe maybe well maybe a little snow on Christmas Eve or something would be nice but it doesn't look good\nHypothesis: I hear we are getting some rain this week.",
+   "question": "Does the hypothesis follow from the premise?",
+   "options": [
+    "entailment",
+    "neutral",
+    "contradiction"
+   ],
+   "expected": 1
+  },
+  {
+   "name": "xnli/en/15",
+   "family": "decima-bench/xnli/en",
+   "kind": "choice",
+   "state": "Premise: been nice talking to you\nHypothesis: We will talk again soon.",
+   "question": "Does the hypothesis follow from the premise?",
+   "options": [
+    "entailment",
+    "neutral",
+    "contradiction"
+   ],
+   "expected": 1
+  },
+  {
+   "name": "xnli/en/16",
+   "family": "decima-bench/xnli/en",
+   "kind": "choice",
+   "state": "Premise: Wednesday, Clinton chose to talk about a different industry.\nHypothesis: Clinton spoke on Wednesday.",
+   "question": "Does the hypothesis follow from the premise?",
+   "options": [
+    "entailment",
+    "neutral",
+    "contradiction"
+   ],
+   "expected": 0
+  },
+  {
+   "name": "xnli/en/17",
+   "family": "decima-bench/xnli/en",
+   "kind": "choice",
+   "state": "Premise: Here's the results so far: 5,615 targeted to our non-donor alumni, 81 1.4 percent, largest donation was, and the $2,840 smallest was $5.\nHypothesis: Most people gave more than $1000.",
+   "question": "Does the hypothesis follow from the premise?",
+   "options": [
+    "entailment",
+    "neutral",
+    "contradiction"
+   ],
+   "expected": 1
+  },
+  {
+   "name": "xnli/en/18",
+   "family": "decima-bench/xnli/en",
+   "kind": "choice",
+   "state": "Premise: how would you do aerobics\nHypothesis: Please stop talking about aerobics.",
+   "question": "Does the hypothesis follow from the premise?",
+   "options": [
+    "entailment",
+    "neutral",
+    "contradiction"
+   ],
+   "expected": 2
+  },
+  {
+   "name": "xnli/en/19",
+   "family": "decima-bench/xnli/en",
+   "kind": "choice",
+   "state": "Premise: yeah that's what i i just did today i got uh Darkman have you seen that uh i haven't i'll guess i'll watch it tonight\nHypothesis: I haven't seen Darkman yet so I decided to get it to watch tonight.",
+   "question": "Does the hypothesis follow from the premise?",
+   "options": [
+    "entailment",
+    "neutral",
+    "contradiction"
+   ],
+   "expected": 0
+  },
+  {
+   "name": "xnli/en/20",
+   "family": "decima-bench/xnli/en",
+   "kind": "choice",
+   "state": "Premise: um i have one child a little girl who's eighteen months old\nHypothesis: I have many children.",
+   "question": "Does the hypothesis follow from the premise?",
+   "options": [
+    "entailment",
+    "neutral",
+    "contradiction"
+   ],
+   "expected": 2
+  },
+  {
+   "name": "xnli/en/21",
+   "family": "decima-bench/xnli/en",
+   "kind": "choice",
+   "state": "Premise: That'll be the signal to lie to,  said Blood, in the same listless voice; and he fetched a sigh.\nHypothesis: He had given off a sigh as Blood mentioned something about a signal.",
+   "question": "Does the hypothesis follow from the premise?",
+   "options": [
+    "entailment",
+    "neutral",
+    "contradiction"
+   ],
+   "expected": 0
+  },
+  {
+   "name": "xnli/en/22",
+   "family": "decima-bench/xnli/en",
+   "kind": "choice",
+   "state": "Premise: spend it on the ones who who do have a chance\nHypothesis: Spend it on the options that might work.",
+   "question": "Does the hypothesis follow from the premise?",
+   "options": [
+    "entailment",
+    "neutral",
+    "contradiction"
+   ],
+   "expected": 0
+  },
+  {
+   "name": "xnli/en/23",
+   "family": "decima-bench/xnli/en",
+   "kind": "choice",
+   "state": "Premise: I... I can't think why you should speak to me like this,  she said, with less than her earlier assurance.\nHypothesis: She was good friends with him, so it hurt her that he spoke to her like that.",
+   "question": "Does the hypothesis follow from the premise?",
+   "options": [
+    "entailment",
+    "neutral",
+    "contradiction"
+   ],
+   "expected": 1
+  },
+  {
+   "name": "xnli/en/24",
+   "family": "decima-bench/xnli/en",
+   "kind": "choice",
+   "state": "Premise: there, click Actress. You should find yourself...\nHypothesis: The list of actresses is available to anyone who owns a computer.",
+   "question": "Does the hypothesis follow from the premise?",
+   "options": [
+    "entailment",
+    "neutral",
+    "contradiction"
+   ],
+   "expected": 1
+  },
+  {
+   "name": "sst5/en/0",
+   "family": "decima-bench/sst5/en",
+   "kind": "score",
+   "state": "dialogue-heavy and too cerebral for its own good -- or , at any rate , too cerebral for its racy subject matter .",
+   "question": "What is the sentiment of this review?",
+   "options": [
+    "very negative",
+    "negative",
+    "neutral",
+    "positive",
+    "very positive"
+   ],
+   "expected": 1
+  },
+  {
+   "name": "sst5/en/1",
+   "family": "decima-bench/sst5/en",
+   "kind": "score",
+   "state": "so clich\u00e9d that , at one point , they literally upset an apple cart .",
+   "question": "What is the sentiment of this review?",
+   "options": [
+    "very negative",
+    "negative",
+    "neutral",
+    "positive",
+    "very positive"
+   ],
+   "expected": 1
+  },
+  {
+   "name": "sst5/en/2",
+   "family": "decima-bench/sst5/en",
+   "kind": "score",
+   "state": "m\u00fcnch 's genuine insight makes the film 's occasional overindulgence forgivable .",
+   "question": "What is the sentiment of this review?",
+   "options": [
+    "very negative",
+    "negative",
+    "neutral",
+    "positive",
+    "very positive"
+   ],
+   "expected": 3
+  },
+  {
+   "name": "sst5/en/3",
+   "family": "decima-bench/sst5/en",
+   "kind": "score",
+   "state": "i hated every minute of it .",
+   "question": "What is the sentiment of this review?",
+   "options": [
+    "very negative",
+    "negative",
+    "neutral",
+    "positive",
+    "very positive"
+   ],
+   "expected": 0
+  },
+  {
+   "name": "sst5/en/4",
+   "family": "decima-bench/sst5/en",
+   "kind": "score",
+   "state": "what you get with empire is a movie you 've seen many times before , repackaged as new material because there is a latino in the lead .",
+   "question": "What is the sentiment of this review?",
+   "options": [
+    "very negative",
+    "negative",
+    "neutral",
+    "positive",
+    "very positive"
+   ],
+   "expected": 0
+  },
+  {
+   "name": "sst5/en/5",
+   "family": "decima-bench/sst5/en",
+   "kind": "score",
+   "state": "a feel-good picture in the best sense of the term .",
+   "question": "What is the sentiment of this review?",
+   "options": [
+    "very negative",
+    "negative",
+    "neutral",
+    "positive",
+    "very positive"
+   ],
+   "expected": 4
+  },
+  {
+   "name": "sst5/en/6",
+   "family": "decima-bench/sst5/en",
+   "kind": "score",
+   "state": "what it lacks in originality it makes up for in intelligence and b-grade stylishness .",
+   "question": "What is the sentiment of this review?",
+   "options": [
+    "very negative",
+    "negative",
+    "neutral",
+    "positive",
+    "very positive"
+   ],
+   "expected": 3
+  },
+  {
+   "name": "sst5/en/7",
+   "family": "decima-bench/sst5/en",
+   "kind": "score",
+   "state": "blessed with immense physical prowess he may well be , but ahola is simply not an actor .",
+   "question": "What is the sentiment of this review?",
+   "options": [
+    "very negative",
+    "negative",
+    "neutral",
+    "positive",
+    "very positive"
+   ],
+   "expected": 1
+  },
+  {
+   "name": "sst5/en/8",
+   "family": "decima-bench/sst5/en",
+   "kind": "score",
+   "state": "hmm .",
+   "question": "What is the sentiment of this review?",
+   "options": [
+    "very negative",
+    "negative",
+    "neutral",
+    "positive",
+    "very positive"
+   ],
+   "expected": 2
+  },
+  {
+   "name": "sst5/en/9",
+   "family": "decima-bench/sst5/en",
+   "kind": "score",
+   "state": "merchant effectively translates naipaul 's lively mix of characters from the page to screen .",
+   "question": "What is the sentiment of this review?",
+   "options": [
+    "very negative",
+    "negative",
+    "neutral",
+    "positive",
+    "very positive"
+   ],
+   "expected": 3
+  },
+  {
+   "name": "sst5/en/10",
+   "family": "decima-bench/sst5/en",
+   "kind": "score",
+   "state": "a monster combat thriller as impersonal in its relentlessness as the videogame series that inspired it .",
+   "question": "What is the sentiment of this review?",
+   "options": [
+    "very negative",
+    "negative",
+    "neutral",
+    "positive",
+    "very positive"
+   ],
+   "expected": 1
+  },
+  {
+   "name": "sst5/en/11",
+   "family": "decima-bench/sst5/en",
+   "kind": "score",
+   "state": "high on melodrama .",
+   "question": "What is the sentiment of this review?",
+   "options": [
+    "very negative",
+    "negative",
+    "neutral",
+    "positive",
+    "very positive"
+   ],
+   "expected": 2
+  },
+  {
+   "name": "sst5/en/12",
+   "family": "decima-bench/sst5/en",
+   "kind": "score",
+   "state": "the stunning , dreamlike visuals will impress even those viewers who have little patience for euro-film pretension .",
+   "question": "What is the sentiment of this review?",
+   "options": [
+    "very negative",
+    "negative",
+    "neutral",
+    "positive",
+    "very positive"
+   ],
+   "expected": 4
+  },
+  {
+   "name": "sst5/en/13",
+   "family": "decima-bench/sst5/en",
+   "kind": "score",
+   "state": "despite some gulps the film is a fuzzy huggy .",
+   "question": "What is the sentiment of this review?",
+   "options": [
+    "very negative",
+    "negative",
+    "neutral",
+    "positive",
+    "very positive"
+   ],
+   "expected": 3
+  },
+  {
+   "name": "sst5/en/14",
+   "family": "decima-bench/sst5/en",
+   "kind": "score",
+   "state": "when -lrb- de palma 's -rrb- bad , he 's really bad , and femme fatale ranks with the worst he has done .",
+   "question": "What is the sentiment of this review?",
+   "options": [
+    "very negative",
+    "negative",
+    "neutral",
+    "positive",
+    "very positive"
+   ],
+   "expected": 0
+  },
+  {
+   "name": "sst5/en/15",
+   "family": "decima-bench/sst5/en",
+   "kind": "score",
+   "state": "without a strong script and energetic acting , dogma films can produce the same sleep-inducing effects as watching your neighbor 's home videos .",
+   "question": "What is the sentiment of this review?",
+   "options": [
+    "very negative",
+    "negative",
+    "neutral",
+    "positive",
+    "very positive"
+   ],
+   "expected": 0
+  },
+  {
+   "name": "sst5/en/16",
+   "family": "decima-bench/sst5/en",
+   "kind": "score",
+   "state": "a dreadful live-action movie .",
+   "question": "What is the sentiment of this review?",
+   "options": [
+    "very negative",
+    "negative",
+    "neutral",
+    "positive",
+    "very positive"
+   ],
+   "expected": 0
+  },
+  {
+   "name": "sst5/en/17",
+   "family": "decima-bench/sst5/en",
+   "kind": "score",
+   "state": "as blunt as it is in depicting child abuse , el bola is a movie steeped in an ambiguity that lends its conflicts a symbolic resonance .",
+   "question": "What is the sentiment of this review?",
+   "options": [
+    "very negative",
+    "negative",
+    "neutral",
+    "positive",
+    "very positive"
+   ],
+   "expected": 3
+  },
+  {
+   "name": "sst5/en/18",
+   "family": "decima-bench/sst5/en",
+   "kind": "score",
+   "state": "a worthy entry into a very difficult genre .",
+   "question": "What is the sentiment of this review?",
+   "options": [
+    "very negative",
+    "negative",
+    "neutral",
+    "positive",
+    "very positive"
+   ],
+   "expected": 4
+  },
+  {
+   "name": "sst5/en/19",
+   "family": "decima-bench/sst5/en",
+   "kind": "score",
+   "state": "half of it is composed of snappy patter and pseudo-sophisticated cultural observations , while the remainder ... would be more at home on a daytime television serial .",
+   "question": "What is the sentiment of this review?",
+   "options": [
+    "very negative",
+    "negative",
+    "neutral",
+    "positive",
+    "very positive"
+   ],
+   "expected": 1
+  },
+  {
+   "name": "sst5/en/20",
+   "family": "decima-bench/sst5/en",
+   "kind": "score",
+   "state": "it 's neither as romantic nor as thrilling as it should be .",
+   "question": "What is the sentiment of this review?",
+   "options": [
+    "very negative",
+    "negative",
+    "neutral",
+    "positive",
+    "very positive"
+   ],
+   "expected": 0
+  },
+  {
+   "name": "sst5/en/21",
+   "family": "decima-bench/sst5/en",
+   "kind": "score",
+   "state": "the hours is what movies are supposed to be ...",
+   "question": "What is the sentiment of this review?",
+   "options": [
+    "very negative",
+    "negative",
+    "neutral",
+    "positive",
+    "very positive"
+   ],
+   "expected": 4
+  },
+  {
+   "name": "sst5/en/22",
+   "family": "decima-bench/sst5/en",
+   "kind": "score",
+   "state": "you wo n't believe much of it , but you will laugh at the audacity , at the who 's who casting and the sheer insanity of it all .",
+   "question": "What is the sentiment of this review?",
+   "options": [
+    "very negative",
+    "negative",
+    "neutral",
+    "positive",
+    "very positive"
+   ],
+   "expected": 2
+  },
+  {
+   "name": "sst5/en/23",
+   "family": "decima-bench/sst5/en",
+   "kind": "score",
+   "state": "the story ... is moldy and obvious .",
+   "question": "What is the sentiment of this review?",
+   "options": [
+    "very negative",
+    "negative",
+    "neutral",
+    "positive",
+    "very positive"
+   ],
+   "expected": 0
+  },
+  {
+   "name": "sst5/en/24",
+   "family": "decima-bench/sst5/en",
+   "kind": "score",
+   "state": "offers enough playful fun to entertain the preschool set while embracing a wholesome attitude .",
+   "question": "What is the sentiment of this review?",
+   "options": [
+    "very negative",
+    "negative",
+    "neutral",
+    "positive",
+    "very positive"
+   ],
+   "expected": 4
+  }
+ ]
+}

@@ -1,0 +1,22 @@
+# Python tooling environment for backend/src/main/python/onnx/ scripts:
+# model export (export_julia15.py), parity fixture generation (gen_parity*.py),
+# and benchmark extraction (extract_decima_bench.py, extract_so_arena.py).
+# Dev-time only — the Maven build, tests, and JVM runtime need no Python.
+#
+# Recreate with:
+#   python3 -m venv backend/src/main/python/.venv
+#   backend/src/main/python/.venv/bin/pip install -r backend/src/main/python/requirements.txt \
+#     --extra-index-url https://download.pytorch.org/whl/cpu
+#
+# The pytorch extra index selects the CPU wheel of torch (the +cpu local version);
+# without it pip installs the much larger CUDA variant.
+
+torch==2.15.0
+transformers==5.24.1
+tokenizers==0.23.3
+onnx==1.23.2
+onnxruntime==1.32.0
+onnxscript==0.7.2
+safetensors==0.8.0
+datasets==5.2.0
+numpy==2.5.5

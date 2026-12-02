@@ -117,7 +117,7 @@ Goal: replace the Phase 1 single-call loop with a safe plan→act→observe agen
 
 *`MemoryStore`, `memory.*`, `ScopeStore`, permission flow, UI modal*
 
-- [x] Implement `MemoryStore` trait with `sessionId: Option[String]`; back with SQLite `memory_entries(session_id, key, value, updated_at)`; `session_id = NULL` reserved for Phase 6 global scope.
+- [x] Implement `MemoryStore` trait with `sessionId: Option[String]`; back with SQLite `memory_entries(session_id, key, value, updated_at)`; `session_id = NULL` reserved for Phase 5 global scope.
 - [x] Implement `memory.set`, `memory.get`, `memory.list` using session-scoped `MemoryStore`.
 - [x] Add `MemoryEntry` to `session/Models.scala`; create DB migration.
 - [x] Implement `ScopeStore`: SQLite-backed `permission_grants` table; `Grant`, `GrantTTL`, `GrantDecision` types in `permissions/Models.scala`.
@@ -138,7 +138,7 @@ Goal: replace the Phase 1 single-call loop with a safe plan→act→observe agen
 - [x] Implement budget-aware history window: include messages newest-first until budget exhausted; system prompt, current user message, and in-flight tool results always included regardless of budget.
 - [x] Log truncation events at `TraceLogger.debug` (`messagesDropped`, `budgetTokens`) when messages are dropped.
 - [x] Workspace files enter context only via explicit `files.read` tool calls (no automatic injection in Phase 2).
-- [x] Summarization of dropped messages: **deferred to Phase 5**.
+- [x] Summarization of dropped messages: **deferred to Phase 5 Step 3 (staged compaction)**.
 - [x] Add tests for context trimming behaviour (messages dropped correctly, priority order respected).
 
 ### Step 5 — `llm.*` Tool Implementations
@@ -193,7 +193,7 @@ Goal: replace the Phase 1 single-call loop with a safe plan→act→observe agen
 - [x] Render assistant message content as Markdown in the chat UI using `marked.js` (self-hosted at `ui/js/marked.min.js` for JavaFX WebView compatibility); streaming tokens are re-rendered on every `onToken` event.
 - [ ] Add UI smoke tests for streamed agent events.
 
-### Phase 2.5 — Agent Turn Persistence and Step Rendering
+## Phase 3 — Agent Turn Persistence and Step Rendering
 
 *Adds full trajectory capture for agent runs: intermediate LLM reasoning steps and tool calls are persisted and rendered both during live runs and on session reload.*
 
@@ -212,7 +212,142 @@ Goal: replace the Phase 1 single-call loop with a safe plan→act→observe agen
 
 ---
 
-## Phase 3 — Documents, Browser, and Cloud Providers
+## Phase 4 — Decision Model Integration (before memory work)
+
+Goal: convert the AG-63 runtime into bounded, measured control signals, taking
+the best-evidenced decisions first and stopping before the memory write path.
+Scope and fit evidence: `docs/decision_model_runtime.md` §7.
+
+**Ordering principle:** every consumer ships in shadow mode first and is
+promoted only on its own measured agreement and calibration. Decisions are
+probability inputs with conservative thresholds and deterministic fallbacks —
+never sole arbiter.
+
+### Step 1 — Runtime spike and benchmark evidence (AG-63)
+
+*In-process CPU decision model behind a model-agnostic API, vendor-validated numerics, and a reusable bake-off harness. Provisional shadow candidate: `decima-base-clean-int8` — evidence, licensing and caveats in `docs/decision_model_runtime.md`.*
+
+- [x] Implement `DecisionModel` API with `choice`/`noul`/`score` kinds, explicit profile dispatch, truncation flag and latency reporting.
+- [x] Implement Julia and decima profiles over ONNX Runtime + DJL tokenizers; config-driven decima loading (prefixes, temperature, budgets, ordinal head).
+- [x] Vendor parity fixtures and JVM-vs-Python probability tests for Julia and all three decima variants.
+- [x] Bake-off harness: multi-model comparison, `--corpus` filesystem/classpath loading, mean p(gold), per-family accuracy, option-order flips, latency percentiles, failure detail.
+- [x] Benchmark corpora: Agentica 31-case, decima vendor 75-case, SO-Arena 992-case subset with deterministic extractor.
+- [x] Architecture, results, licensing and fit analysis write-up: `docs/decision_model_runtime.md`.
+
+### Step 2 — Shadow the eval judge and measure agreement before gating (AG-64)
+
+*Highest-evidence consumer: binary pass/fail and rubric scoring at the existing judge seam. Shadow only — logs decisions, gates nothing.*
+
+- [ ] Wire `DecisionModel` into the eval harness judge seam in shadow mode: run pass/fail and rubric decisions alongside every bounded judge call; persist probabilities, truncation flag and latency with the verdict record.
+- [ ] Analysis artifacts over a full eval run, split by decision kind: agreement rate and confusion breakdown vs LLM judge, calibration (ECE/reliability) of the probability distributions, variance across repeated runs, truncation rate on real eval answers.
+- [ ] Config flag to promote shadow → gate per decision kind, default OFF.
+- [ ] Documented promotion criteria: agreement/calibration thresholds per kind, and which kinds qualify.
+
+### Step 3 — Add an advisory completion check behind the Stop hook (AG-58)
+
+*The deterministic Stop-hook checks stay primary; the decider is advisory evidence, never a blocker.*
+
+- [ ] Add an optional advisory decider tier to the Stop-hook verification: `noul` completion judgment logged alongside the deterministic verdicts, never overriding them.
+- [ ] Analysis on real runs: agreement between decider, deterministic verdicts and human adjudication; whether the advisory tier adds signal worth keeping.
+
+### Step 4 — Provision local models generically: detection, availability UX, lazy download (AG-66)
+
+*Everything before this step degrades silently in dev tooling; everything after it is user-facing. Generic infrastructure shared with Whisper (AG-51) and the Phase 5 embedding models — decision models are the first registered entries.*
+
+- [ ] Model registry: declared entries (id, artifact layout, source, pinned revision + checksum, size, license note, consuming features); decision models registered first.
+- [ ] Startup detection and cached availability verdict per registered model, surfaced in the Settings UI and `deps.check` (`DocToolDetector` pattern).
+- [ ] Structured unavailable-errors with exact remediation (folder, files, source) when an explicitly enabled feature's model is missing; silent graceful degradation otherwise.
+- [ ] Lazy download with progress, resume and integrity verification, shared across model types.
+- [ ] Tests: detection correctness for present/partial/missing artifact layouts; structured error content; download integrity failure paths.
+
+### Step 5 — Shadow adaptive retrieval stopping on real search loops (AG-65)
+
+- [ ] Add shadow stopping decisions at retrieval-round boundaries: after each round, decide enough-evidence vs search-again from the accumulated evidence; record probabilities, truncation and latency in OTLP traces without altering behavior.
+- [ ] Analysis on real sessions: shadow decisions vs outcomes — futile rounds, rounds per query, retrieval latency, answer quality on the eval harness.
+- [ ] Implement gated adaptive stopping with a conservative threshold and deterministic fallback to current behavior, behind a config flag.
+- [ ] Corpus routing stays out of scope: current evidence is negative (0/2); revisit only with a dedicated routing corpus.
+
+### Step 6 — Build chunk-relevance and fact-conflict corpora before any gating (AG-59, AG-19)
+
+- [ ] Labeled chunk-relevance corpus from real retrieval traces (query, chunk, relevant?), sized to evaluate the AG-59 shape.
+- [ ] Labeled fact-conflict corpus (existing fact, candidate, add/update/invalidate/skip) once AG-49 produces candidates.
+- [ ] Bake-off both corpora; decisions on building the AG-59 pruning gate and write-path gating only from those results.
+
+### Step 7 — Decide how to handle states longer than the token budget
+
+- [ ] Validate a summarize/window strategy for long decision inputs, using the truncation measurements from Steps 2 and 5.
+- [ ] If windowing is insufficient: evaluate a longer-context variant on the same harness (decima-agent — encumbered lineage — or a scoped mmBERT training project).
+
+### Explicit non-goals
+
+- No sole-arbiter gating; the LLM judge remains authoritative for open-ended critique.
+- No decision-model dependency in the retrieval failure path — it must degrade to current deterministic behavior.
+- AG-61 notify-on-delta waits for AG-50 (scheduled triggers) and lands with memory work.
+
+---
+
+## Phase 5 — Memory
+
+Goal: persistent memory across sessions, implementing epic AG-5 — episodic recall of past conversations, semantic memory of extracted facts, working-memory compaction, prospective memory (scheduled triggers), and procedural memory (skills). All memory data stays local in the existing SQLite stores; no external services.
+
+*Ordering: retrieval substrate first (everything else indexes into it), then episodic recall, compaction, write path, prospective, procedural. Decision-model gates are adopted only where Phase 4 evidence supports the shape; otherwise deterministic or LLM-based fallbacks.*
+
+### Step 1 — Hybrid semantic retrieval substrate (AG-48)
+
+*Extends the landed AG-31 FTS5 machinery — fusion and corpus additions, not parallel infrastructure.*
+
+- [ ] Embedding store for workspace/document chunks: sqlite-vec or plain table with in-Scala cosine (brute force is fast at document scale); configurable embedding endpoint.
+- [ ] Benchmark candidate embedders (nomic-embed-text vs EmbeddingGemma 2) on doc-eval before choosing.
+- [ ] RRF fusion of lexical (FTS5 BM25) and vector ranked lists inside the existing `files.search` retrieval path; structure-aware chunking; compact ranked source-linked results (zg reference design).
+- [ ] Incremental indexing with supersede rules, consistent with the AG-31 refresh-on-search design.
+- [ ] Tests: fusion ordering on fixture corpora; incremental index consistency after edits; retrieval quality spot-checks on doc-eval.
+
+### Step 2 — Episodic memory: cross-session transcript recall (AG-39)
+
+- [ ] Index `messages`/`agent_turns` from past sessions as an additional corpus in the hybrid index; scope rules (cross-session by default for explicit history questions, optionally workspace-scoped first).
+- [ ] Compact retrieval units — session summaries or turn-level chunks rather than raw transcripts; pairs with Step 3 summarization.
+- [ ] Verification: seed a fact in one session, confirm a new session retrieves and cites it (eval-style test).
+
+### Step 3 — Working memory: staged compaction pipeline (AG-57)
+
+- [ ] Stage 1 lossless pruning of superseded tool outputs: replace raw bodies with provenance pointers; full unpruned history preserved in session storage for audit/replay.
+- [ ] Stage 2 structured distillation of verbose JSON/table outputs without an LLM.
+- [ ] Stage 3 lossy LLM summarization only when Stages 1–2 cannot recover sufficient headroom; preserve core goal, constraints and open questions.
+- [ ] Circuit breakers: max compaction attempts per turn; minimum token reserve for the incoming model response.
+- [ ] Decision-model integration for compaction triggering/candidate selection only where Phase 4 evidence supports it.
+
+### Step 4 — Semantic memory write path: fact extraction (AG-49)
+
+- [ ] Extraction pass over closed sessions or turn batches producing atomic candidate facts (user preferences, project decisions, environment facts, doc-derived knowledge) with provenance links to source session/turn.
+- [ ] Typed fact schema and store; facts indexed into the hybrid retrieval corpus — same engine as Step 1, different corpus.
+- [ ] Trigger policy: session end, on-demand (`memory_consolidate` tool), or scheduled.
+- [ ] Write-time decision gate (add/update/invalidate/skip): integrate the decision model only if the Phase 4 Step 6 fact-conflict corpus validates the shape; conservative heuristic or LLM judgment until then — never blind append.
+
+### Step 5 — Prospective memory: scheduled triggers and delta filtering (AG-50, AG-61)
+
+- [ ] Schedule store: fire-time (cron expression or timestamp), optional condition, target session, intent text, recurrence, enabled flag; missed-fire policy (catch-up vs skip).
+- [ ] Thin-host background timer injecting synthetic user messages at fire-time, reusing the shared agent factory (same providers, tools, memory, permissions); synthetic turns pass through PermissionMiddleware.
+- [ ] Agent-facing schedule tools: create/list/cancel reminders from chat.
+- [ ] `notify_on_delta` execution condition (AG-61): silent logging when no actionable delta, user-facing notification only on delta.
+- [ ] Proactive routine suggestions (AG-61): propose recurring routines from indexed documents/notes; user approval registers the trigger.
+- [ ] Shadow-evaluate the decision model on "actionable delta?" `noul` judgments before any filtering depends on it.
+
+### Step 6 — Procedural memory: skill files and evolved skills (AG-26, AG-53)
+
+- [ ] Skill file support (AG-26): discovery and loading of reusable skill definitions.
+- [ ] WikiSkill loop (AG-53): maintainer compiles run traces into a pattern wiki (AG-49 fact store, `pattern` fact type with provenance); proposer patches SKILL.md; eval harness validates; keep/rollback per patch — wiki never resets.
+- [ ] Rejection memory: rejected edits recorded as `rejected_pattern` facts, injected into the proposer's context as negative constraints.
+- [ ] Pilot on PDF Q&A: deterministic citation verification plus the existing doc-eval harness as the validation gate; per-task-type score slices so a patch helping one type and regressing another is detected.
+- [ ] Held-out labeled set kept off the validation path; contract-style tests on skill invariants.
+
+### Non-goals / notes
+
+- AG-59 post-retrieval pruning and write-path decision gating depend on the Phase 4 Step 6 corpora; build those gates only if the evidence supports them.
+- AG-32, AG-36, AG-55 (done) remain deterministic heuristics; adaptive stopping (Phase 4 Step 5) subsumes AG-55's intent with a learned gate once promoted.
+
+---
+
+## Phase 6 — Documents, Browser, and Cloud Providers
 
 Goal: expand capabilities beyond chat/files with document processing, browser automation, and cloud LLM providers.
 
@@ -317,7 +452,7 @@ Goal: expand capabilities beyond chat/files with document processing, browser au
 
 ---
 
-## Phase 4 — Vision and Audio
+## Phase 7 — Vision and Audio
 
 Goal: add vision and audio capabilities using multimodal LLMs and external transcription tools.
 
@@ -334,7 +469,7 @@ Goal: add vision and audio capabilities using multimodal LLMs and external trans
 
 ---
 
-## Phase 5 — Packaging
+## Phase 8 — Packaging
 
 Goal: bring the JavaFX WebView thin launcher to full standalone operation and package for distribution.
 
@@ -369,13 +504,11 @@ Goal: bring the JavaFX WebView thin launcher to full standalone operation and pa
 
 ---
 
-## Phase 6 — Retrieval, Excel, and Workflow Refinement
+## Phase 9 — Retrieval, Excel, and Workflow Refinement
 
 Goal: improve long-context behavior and add richer workflow support.
 
-- [ ] Add file indexing pipeline.
-- [ ] Add retrieval-augmented context selection.
-- [ ] Add global/session-level search over indexed files.
+- [ ] File indexing, retrieval-augmented context selection and global/session-level search — consolidated into Phase 5 Steps 1–2 (AG-48, AG-39).
 - [ ] Design safe Excel tool surface.
 - [ ] Implement Excel read tools after design review.
 - [ ] Implement Excel write/update tools after design review.
@@ -385,14 +518,13 @@ Goal: improve long-context behavior and add richer workflow support.
 
 ---
 
-## Phase 7 — Hardening and Ecosystem
+## Phase 10 — Hardening and Ecosystem
 
 Goal: improve isolation, extensibility, collaboration, and advanced product capabilities.
 
 - [ ] Add OS-level sandboxing options.
 - [ ] Design plugin/tool ecosystem.
 - [ ] Add multi-agent orchestration.
-- [ ] Add cross-session memory.
 - [ ] Add optional cloud sync.
 - [ ] Add advanced permission policies.
 - [ ] Add voice input/output if useful.
@@ -414,7 +546,6 @@ Ordered by enables-most → cost-per-point → trigger-driven. Items 1–3 land 
 
 - [x] *(Landed, branch `sr-AG-31-hybrid-retrieval`)* Hybrid lexical retrieval over workspace + stored content (FTS5 BM25 + grep, RRF) — ticket: AG-31 "Hybrid retrieval over scratchpad + indexed documents". Design locked in `docs/agent_loop_runtime.md` §7.5. One `files_search` tool with `scope=workspace|stored` and `ref=` drill-down (no separate `scratch_search`); incremental refresh-on-search (no build trigger); raw-doc text-layer indexing with VLM conversion on demand and a supersede rule; budget-driven paging (`Displaying: N of M`, `For more entries, use:`); true-LRU scratchpad eviction. Semantic/embedding retrieval (vector arm + RRF + separate tool) is a follow-up ticket; candidate embedders: nomic-embed-text vs EmbeddingGemma 2 — benchmark on doc-eval before choosing.
 - [x] *(Landed, branch `sr-AG-35-otlp-trace-export`)* Dev-time OTLP trace export (Phoenix/Langfuse) (AG-35) — optional `AGENTICA_OTLP`-gated spans over `AgentLoop`/provider/tool calls using `gen_ai.*` and OpenInference semantic conventions with mandatory `session_id` and `run_id` attribution; `docker-compose.dev.yml` with Arize Phoenix. Unset = zero overhead, no exporter initialized. Production stays local-only.
-- [ ] Cross-session transcript search (AG-39) — index `messages`/`agent_turns` from past sessions into the AG-31 retrieval corpus so the agent can recall prior conversations ("what did we discuss last week"). Corpus addition, not a standalone index; pairs with AG-19 session summarization for compact retrieval units. Lands after the AG-31 workspace/stored index exists.
 
 **Tier 3 — when the trigger arrives:**
 
@@ -425,11 +556,12 @@ Ordered by enables-most → cost-per-point → trigger-driven. Items 1–3 land 
 
 ## Near-Term Recommended Next Steps
 
+- [ ] Phase 4 Step 2: shadow the eval judge and measure agreement before gating (AG-64) — highest-evidence decision-model consumer.
 - [x] Phase 1 security hardening (AG-40, branch `sr-AG-40-phase1-security-hardening`): random per-launch token when `AGENTICA_TOKEN` unset; `#token=` fragment bootstrap stripped via `history.replaceState`; `PathSandbox` `toRealPath()` containment + symlink tests; `POST /log/ticket` one-time tickets for the `log/stream` WebSocket (`?token=` removed); `AGENTICA_HOST` bind (default `127.0.0.1`); `_t=` URL leak removed. Done earlier: `rootPath` constrained by `AllowedRoots`.
 - [ ] Implement `llm.summarize`, `llm.extract`, `llm.classify` tool bodies (Phase 2 Step 5 — currently stubs).
 - [x] Add configurable `AGENTICA_HOST` bind address (Phase 1 cleanup — done with AG-40, default `127.0.0.1`).
-- [ ] Begin Phase 3 Stage C: `files.write_markdown`, `files.markdown_to_docx`, `files.markdown_to_pdf` via LibreOffice headless.
-- [ ] Phase 4 vision tools (`vision.describe`, `vision.extract_text`) — low cost now that the VLM provider path is proven.
+- [ ] Begin Phase 6 Stage C: `files.write_markdown`, `files.markdown_to_docx`, `files.markdown_to_pdf` via LibreOffice headless.
+- [ ] Phase 7 vision tools (`vision.describe`, `vision.extract_text`) — low cost now that the VLM provider path is proven.
 - [ ] Add UI smoke tests for streamed agent events.
 - [x] *(Landed, PR #8)* Include transcription-prompt hash in the Markdown cache key so prompt edits invalidate stale cached transcriptions automatically.
 - [x] *(Landed)* Chart transcription gap: root cause was prompt-induced silent chart skipping, not VLM capability or resolution. `PageVisionTranscriber.defaultPrompt` now requires every visual to produce output (data table, description, or explicit marker); verified on Exhibit 10/11 of the Nifty whitepaper — all 24 yearly values extracted, eval answers flipped correct. Residual: per-value misreads (2015/2016 swap, Exhibit 17 date label) may warrant a validation pass later.
