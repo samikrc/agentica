@@ -158,10 +158,24 @@ object DecisionJudgeVariants
         falseAlarms:        (Int, Int)
     )
 
-    /** CLI configuration. */
-    private case class Config(model: String, sample: Path, out: Path)
+    /** CLI configuration. `engine` selects the embedded model folder or the hosted Valar client. */
+    private case class Config(
+        model:       String,
+        sample:      Path,
+        out:         Path,
+        engine:      String,
+        endpoint:    Option[String],
+        remoteModel: Option[String],
+        dryRun:      Boolean,
+        threads:     Int
+    )
 
-    /** Entry point; see the object Scaladoc for methodology. @param args `--model folder --sample path --out dir` (all optional). */
+    /**
+     *  Runs every variant over the frozen sample and writes the per-model reports.
+     *  Methodology and the pre-registered decision rule: see the object Scaladoc.
+     *  @param args `--model folder --sample path --out dir --engine local|hosted
+     *              --endpoint url --remote-model id --dry-run --threads n` (all optional).
+     */
     def main(args: Array[String]): Unit =
     {
         val config = parseArgs(args.toList)
@@ -170,13 +184,44 @@ object DecisionJudgeVariants
         val byVerdict = cases.groupBy(_.qwenVerdict).view.mapValues(_.size).toMap
         println(s"qwen verdicts: $byVerdict")
 
-        val allMetrics = Using.resource(DecisionModel.load(AppDirs.modelsDir.resolve(config.model))) { model =>
-            // warmup: first inference pays tokenizer/session lazy-init costs
-            (1 to 2).foreach(_ => model.decide(requestOf(Variant.Baseline, cases.head)))
+        val decider: Decider = config.engine match
+        {
+            case "local"           => DecisionModel.load(AppDirs.modelsDir.resolve(config.model))
+            case "hosted" | "valar" => HostedDecisionModel.fromEnv(config.endpoint, config.remoteModel)
+            case other              => throw new IllegalArgumentException(s"unknown engine '$other' — use local or hosted")
+        }
+        val label = if (config.engine == "local") config.model else config.remoteModel.getOrElse("valar-decision")
+
+        if (config.dryRun)
+        {
+            for (variant <- Variant.values.toList)
+            {
+                val req = requestOf(variant, cases.head)
+                val body = decider match
+                {
+                    case h: HostedDecisionModel => h.payloadFor(req)
+                    case _                      => ujson.write(ujson.Obj(
+                        "kind"     -> variantName(variant),
+                        "state"    -> req.state,
+                        "question" -> req.question,
+                        "options"  -> ujson.Arr(req.options.map(o => ujson.Obj("id" -> o.id, "description" -> o.description)): _*)
+                    ), indent = 2)
+                }
+                println(s"=== ${variantName(variant)} (case ${cases.head.id}) ===")
+                println(body)
+            }
+            decider.close()
+            println("dry run: no decisions executed")
+            return
+        }
+
+        val allMetrics = Using.resource(decider) { model =>
+            // warmup only for the local engine: hosted calls cost money and rate limit
+            if (config.engine == "local") (1 to 2).foreach(_ => model.decide(requestOf(Variant.Baseline, cases.head)))
             Variant.values.toList.map { variant =>
                 println(s"--- ${variantName(variant)} ---")
                 val start   = System.nanoTime()
-                val scored  = scoreAll(model, variant, cases)
+                val scored  = scoreAll(model, variant, cases, config.threads)
                 val elapsed = (System.nanoTime() - start) / 1000000000
                 val m       = metricsOf(variantName(variant), variant, scored)
                 println(f"  agreement ${m.agreement._1}/${m.agreement._2}  partial-recall ${m.partialRecall._1}/${m.partialRecall._2}  leniency ${m.leniency}  truncated ${m.truncations}  (${elapsed}s)")
@@ -185,28 +230,42 @@ object DecisionJudgeVariants
         }
 
         Files.createDirectories(config.out)
-        val suffix = config.model.replaceAll("[^A-Za-z0-9._-]", "_")
+        val suffix = label.replaceAll("[^A-Za-z0-9._-]", "_")
         writeJson(config.out.resolve(s"variant-results-$suffix.json"), allMetrics)
-        writeReport(config.out.resolve(s"variant-report-$suffix.md"), allMetrics, config, cases.size)
+        writeReport(config.out.resolve(s"variant-report-$suffix.md"), allMetrics, config.copy(model = label), cases.size)
         println(s"variant artifacts written to ${config.out} (suffix: $suffix)")
     }
 
-    /** Parses CLI arguments into a [[Config]]. @param args Raw CLI arguments. @return Configuration with defaults applied. */
+    /**
+     *  Parses CLI arguments into a [[Config]].
+     *  @param args Raw CLI arguments: `--model`, `--sample`, `--out`, `--engine local|hosted`,
+     *              `--endpoint <url>`, `--remote-model <id>`, `--dry-run`, `--threads <n>`.
+     *  @return Configuration with defaults applied.
+     */
     private def parseArgs(args: List[String]): Config =
     {
-        def loop(rest: List[String], model: String, sample: Path, out: Path): Config = rest match
+        def loop(rest: List[String], c: Config): Config = rest match
         {
-            case "--model" :: m :: tail  => loop(tail, m, sample, out)
-            case "--sample" :: p :: tail => loop(tail, model, Path.of(p), out)
-            case "--out" :: p :: tail    => loop(tail, model, sample, Path.of(p))
-            case Nil                     => Config(model, sample, out)
-            case other                   => throw new IllegalArgumentException(s"bad arguments: $other")
+            case "--model" :: m :: tail        => loop(tail, c.copy(model = m))
+            case "--sample" :: p :: tail       => loop(tail, c.copy(sample = Path.of(p)))
+            case "--out" :: p :: tail          => loop(tail, c.copy(out = Path.of(p)))
+            case "--engine" :: e :: tail       => loop(tail, c.copy(engine = e))
+            case "--endpoint" :: u :: tail     => loop(tail, c.copy(endpoint = Some(u)))
+            case "--remote-model" :: m :: tail => loop(tail, c.copy(remoteModel = Some(m)))
+            case "--dry-run" :: tail           => loop(tail, c.copy(dryRun = true))
+            case "--threads" :: n :: tail      => loop(tail, c.copy(threads = n.toInt))
+            case Nil                           => c
+            case other                         => throw new IllegalArgumentException(s"bad arguments: $other")
         }
         val defaultOut = Path.of("src/test/resources/decisionModel/judge-backtest")
-        loop(args, "decima-base-clean-int8", defaultOut.resolve("sample.json"), defaultOut)
+        loop(args, Config("decima-base-clean-int8", defaultOut.resolve("sample.json"), defaultOut, "local", None, None, dryRun = false, threads = 4))
     }
 
-    /** Reads the frozen baseline sample. @param path Sample JSON path. @return Frozen cases in file order. */
+    /**
+     *  Reads the frozen baseline sample written by the backtest.
+     *  @param path Sample JSON path.
+     *  @return Frozen cases in file order.
+     */
     private def loadSample(path: Path): List[FrozenCase] =
     {
         def strOr(rec: ujson.Value, key: String): String =
@@ -223,7 +282,11 @@ object DecisionJudgeVariants
         }.toList
     }
 
-    /** Human-readable variant name used in reports. @param v Variant. @return Stable label. */
+    /**
+     *  Human-readable variant name used in reports and file suffixes.
+     *  @param v Variant.
+     *  @return Stable lower-camel label.
+     */
     private def variantName(v: Variant): String = v match
     {
         case Variant.Baseline      => "baseline"
@@ -234,14 +297,23 @@ object DecisionJudgeVariants
         case Variant.BinaryLenient => "binaryLenient"
     }
 
-    /** Whether a variant uses the two-way noul framing. @param v Variant. @return True for binary variants. */
+    /**
+     *  Whether a variant uses the two-way `noul` framing.
+     *  @param v Variant.
+     *  @return True for the binary variants.
+     */
     private def isBinary(v: Variant): Boolean = v match
     {
         case Variant.BinaryStrict | Variant.BinaryLenient => true
         case _                                            => false
     }
 
-    /** Renders the decision state for a case under a variant. @param v Variant. @param c Case. @return State text. */
+    /**
+     *  Renders the decision state for a case under a variant.
+     *  @param v Variant.
+     *  @param c Frozen case.
+     *  @return State text sent to the model.
+     */
     private def stateOf(v: Variant, c: FrozenCase): String = v match
     {
         case Variant.Baseline | Variant.BareOptions | Variant.BinaryStrict | Variant.BinaryLenient =>
@@ -252,7 +324,12 @@ object DecisionJudgeVariants
             s"Question: ${c.question}\nCandidate answer: ${c.answer}\nReference answer: ${c.reference}"
     }
 
-    /** Builds the decision request for a case under a variant. @param v Variant. @param c Case. @return Decision request. */
+    /**
+     *  Builds the decision request for a case under a variant.
+     *  @param v Variant.
+     *  @param c Frozen case.
+     *  @return The [[DecisionRequest]] to score.
+     */
     private def requestOf(v: Variant, c: FrozenCase): DecisionRequest = v match
     {
         case Variant.BinaryStrict =>
@@ -288,9 +365,9 @@ object DecisionJudgeVariants
      *  @param cases   Frozen cases.
      *  @return Scored cases in input order.
      */
-    private def scoreAll(model: DecisionModel, variant: Variant, cases: List[FrozenCase]): List[Scored] =
+    private def scoreAll(model: Decider, variant: Variant, cases: List[FrozenCase], threads: Int): List[Scored] =
     {
-        val pool = Executors.newFixedThreadPool(4)
+        val pool = Executors.newFixedThreadPool(math.max(1, threads))
         try
         {
             val futures = cases.map { c =>
@@ -363,7 +440,11 @@ object DecisionJudgeVariants
         )
     }
 
-    /** Writes machine-readable per-variant results. @param path Output path. @param metrics Per-variant metrics. */
+    /**
+     *  Writes machine-readable per-variant results.
+     *  @param path    Output path.
+     *  @param metrics Per-variant metrics.
+     */
     private def writeJson(path: Path, metrics: List[VariantMetrics]): Unit =
     {
         val json = ujson.Obj("variants" -> ujson.Arr(metrics.map { m =>
@@ -386,7 +467,14 @@ object DecisionJudgeVariants
         Files.writeString(path, ujson.write(json, indent = 2), StandardCharsets.UTF_8)
     }
 
-    /** Writes the human-readable variant report. @param path Output path. @param metrics Per-variant metrics. @param config Run configuration. @param caseCount Frozen sample size. */
+    /**
+     *  Writes the human-readable variant report: score and binary tables, calibration
+     *  sketch and per-variant confusion matrices.
+     *  @param path      Output path.
+     *  @param metrics   Per-variant metrics.
+     *  @param config    Run configuration.
+     *  @param caseCount Frozen sample size.
+     */
     private def writeReport(path: Path, metrics: List[VariantMetrics], config: Config, caseCount: Int): Unit =
     {
         val sb = new StringBuilder

@@ -68,6 +68,22 @@ case class DecisionResult(
 )
 
 /**
+ *  Common contract for anything that answers a [[DecisionRequest]]: the embedded
+ *  [[DecisionModel]] and the hosted [[HostedDecisionModel]] client. Harnesses depend
+ *  on this trait so a local model folder and a remote endpoint are interchangeable.
+ */
+trait Decider extends AutoCloseable
+{
+
+    /**
+     *  Runs one decision.
+     *  @param request The typed decision request; see [[DecisionRequest]] for per-kind contracts.
+     *  @return Probability distribution over the caller's option ids, plus metadata.
+     */
+    def decide(request: DecisionRequest): DecisionResult
+}
+
+/**
  *  In-process System One decision model: state + typed question + options in,
  *  probability distribution out. Instances load from a model folder containing
  *  `model.json` (profile descriptor) plus the profile's ONNX artifacts and tokenizer.
@@ -81,7 +97,7 @@ class DecisionModel private (
     private[decisionModel] val tokenizer: HuggingFaceTokenizer,
     private[decisionModel] val profile:   DecisionModelProfile,
     val modelId:                          String
-) extends AutoCloseable
+) extends Decider
 {
 
     /**

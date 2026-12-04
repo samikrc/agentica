@@ -20,8 +20,31 @@ import scala.util.Using
 object DecisionBakeoffMain
 {
 
+    /**
+     *  One gold-labelled corpus case.
+     *  @param name     Stable case name used in failure listings.
+     *  @param family   Family label for per-family accuracy reporting.
+     *  @param kind     Decision kind string: `choice`, `score` or `noul`.
+     *  @param state    Free-text decision state the model reads.
+     *  @param question Typed question posed over the state.
+     *  @param options  Option descriptions in rubric order (level 0 first for `score`).
+     *  @param expected Zero-based index of the gold option.
+     */
     private case class CorpusCase(name: String, family: String, kind: String, state: String, question: String, options: List[String], expected: Int)
 
+    /**
+     *  Per-model bake-off outcome, including the raw material for the report tables.
+     *  @param modelId     Model identifier from the model folder descriptor.
+     *  @param correct     Cases whose predicted option matched the gold option.
+     *  @param total       Cases scored.
+     *  @param meanPGold   Mean probability assigned to the gold option.
+     *  @param flips       Choice cases that were order-permutation tested.
+     *  @param flipped     Permutation trials whose prediction changed.
+     *  @param truncations Cases whose state exceeded the token budget.
+     *  @param latencies   Per-case inference latencies in milliseconds.
+     *  @param perFamily   Correct/total counts keyed by family.
+     *  @param failures    Human-readable failure lines for the report.
+     */
     private case class ModelReport(
         modelId:    String,
         correct:    Int,
@@ -35,7 +58,17 @@ object DecisionBakeoffMain
         failures:   List[String]
     )
 
-    /** Entry point; runs every named model folder over the corpus and writes reports. @param args Optional `--corpus <resource-path>` plus model folder names under AppDirs.modelsDir. */
+    /**
+     *  Runs every named model folder over the corpus and writes the markdown and JSON reports.
+     *
+     *  Models run sequentially against the same corpus so their accuracy, mean p(gold),
+     *  order-stability and latency numbers are directly comparable. Reports land under
+     *  `AppDirs.dataDir/decision-bakeoff`, suffixed by the corpus file stem.
+     *
+     *  @param args Optional `--corpus <path>` (filesystem path or classpath resource)
+     *              followed by model folder names under `AppDirs.modelsDir`.
+     *  @throws IllegalArgumentException when no model folder is named.
+     */
     def main(args: Array[String]): Unit =
     {
         val (corpusPath, folders) = parseArgs(args.toList)
@@ -52,14 +85,23 @@ object DecisionBakeoffMain
         println(s"report written to $outDir")
     }
 
-    /** Splits CLI arguments into the optional corpus resource path and model folders. @param args Raw CLI arguments. @return Corpus resource path (default corpus.json) and model folder names. */
+    /**
+     *  Splits CLI arguments into the optional corpus path and the model folder list.
+     *  @param args Raw CLI arguments.
+     *  @return Corpus path (default `decisionModel/corpus.json`) and model folder names.
+     */
     private def parseArgs(args: List[String]): (String, List[String]) = args match
     {
         case "--corpus" :: path :: rest => (path, rest)
         case other                      => ("decisionModel/corpus.json", other)
     }
 
-    /** Reads a bake-off corpus from a filesystem path when it exists, otherwise from the classpath. @param resourcePath Filesystem path or classpath resource path of the corpus JSON. @return All corpus cases. */
+    /**
+     *  Reads a bake-off corpus from a filesystem path when it exists, otherwise from the classpath.
+     *  @param resourcePath Filesystem path or classpath resource path of the corpus JSON.
+     *  @return All corpus cases in file order.
+     *  @throws java.util.NoSuchElementException when the resource is missing from the classpath.
+     */
     private def loadCorpus(resourcePath: String): List[CorpusCase] =
     {
         val asFile = Path.of(resourcePath)
@@ -75,7 +117,12 @@ object DecisionBakeoffMain
         }.toList
     }
 
-    /** Maps a corpus kind string to the decision kind. @param kind Corpus kind string. @return The decision kind. */
+    /**
+     *  Maps a corpus kind string to the decision kind.
+     *  @param kind Corpus kind string: `choice`, `score` or `noul`.
+     *  @return The matching [[DecisionKind]].
+     *  @throws MatchError when the kind string is unknown.
+     */
     private def kindOf(kind: String): DecisionKind = kind match
     {
         case "choice" => DecisionKind.Choice
@@ -83,11 +130,20 @@ object DecisionBakeoffMain
         case "score"  => DecisionKind.Score
     }
 
-    /** Option ids for a case in original order: `false`/`true` for noul, `optN` otherwise. @param c Corpus case. @return Option ids indexed by original option position. */
+    /**
+     *  Option ids for a case in original order: `false`/`true` for `noul`, `optN` otherwise.
+     *  @param c Corpus case.
+     *  @return Option ids indexed by original option position.
+     */
     private def optionIds(c: CorpusCase): Vector[String] =
         if (kindOf(c.kind) == DecisionKind.NoUl) Vector("false", "true") else c.options.indices.map(i => s"opt$i").toVector
 
-    /** Builds a decision request for a case under an option permutation. @param c Corpus case. @param permutation Original indices in presentation order. @return The request. */
+    /**
+     *  Builds a decision request for a case under an option permutation.
+     *  @param c           Corpus case.
+     *  @param permutation Original option indices in presentation order.
+     *  @return The [[DecisionRequest]] to score.
+     */
     private def requestOf(c: CorpusCase, permutation: Vector[Int]): DecisionRequest =
     {
         val ids     = optionIds(c)
@@ -95,11 +151,28 @@ object DecisionBakeoffMain
         DecisionRequest(kindOf(c.kind), c.state, c.question, options)
     }
 
-    /** Maps the winning option id back to the original option index. @param c Corpus case. @param winner Winning option id. @return Original option index. */
+    /**
+     *  Maps the winning option id back to the original option index.
+     *  @param c      Corpus case.
+     *  @param winner Winning option id from the decision result.
+     *  @return Zero-based original option index.
+     */
     private def predictedIndex(c: CorpusCase, winner: String): Int =
         optionIds(c).indexOf(winner)
 
-    /** Runs the corpus and permutation trials for one model. @param folder Model folder name. @param cases Corpus cases. @return The per-model report. */
+    /**
+     *  Loads one model and scores the corpus, including choice order-permutation trials.
+     *
+     *  Two warmup decisions run before measurement so tokenizer and session lazy-init
+     *  costs do not leak into the latency numbers. Choice cases are re-scored with a
+     *  rotated option order to measure order stability; `score` rubric order is
+     *  semantic and `noul` is reordered internally, so neither is permutation-tested.
+     *
+     *  @param folder Model folder name under `AppDirs.modelsDir`.
+     *  @param cases  Corpus cases.
+     *  @return The per-model report.
+     *  @throws IllegalArgumentException when the model folder is missing or invalid.
+     */
     private def runModel(folder: String, cases: List[CorpusCase]): ModelReport =
     {
         val dir = AppDirs.modelsDir.resolve(folder)
@@ -151,11 +224,21 @@ object DecisionBakeoffMain
         }
     }
 
-    /** Nearest-rank percentile of latencies. @param sorted Unsorted latency samples. @param p Percentile fraction. @return The percentile value in ms. */
+    /**
+     *  Nearest-rank percentile of latency samples.
+     *  @param sorted Latency samples in any order.
+     *  @param p      Percentile fraction in `[0, 1]`.
+     *  @return The percentile value in milliseconds.
+     */
     private def percentile(sorted: Vector[Long], p: Double): Long =
         sorted.sorted.apply(math.min(sorted.size - 1, (p * sorted.size).toInt))
 
-    /** Writes the human-readable bake-off report. @param path Output path. @param reports Per-model reports. */
+    /**
+     *  Writes the human-readable bake-off report: headline table, per-family accuracy
+     *  and the failure listing for each model.
+     *  @param path    Output path.
+     *  @param reports Per-model reports.
+     */
     private def writeMarkdown(path: Path, reports: List[ModelReport]): Unit =
     {
         val sb = new StringBuilder
@@ -183,7 +266,11 @@ object DecisionBakeoffMain
         Files.writeString(path, sb.toString, StandardCharsets.UTF_8)
     }
 
-    /** Writes the machine-readable bake-off report. @param path Output path. @param reports Per-model reports. */
+    /**
+     *  Writes the machine-readable bake-off report, mirroring the markdown tables.
+     *  @param path    Output path.
+     *  @param reports Per-model reports.
+     */
     private def writeJson(path: Path, reports: List[ModelReport]): Unit =
     {
         val json = ujson.Obj("models" -> ujson.Arr(reports.map { r =>

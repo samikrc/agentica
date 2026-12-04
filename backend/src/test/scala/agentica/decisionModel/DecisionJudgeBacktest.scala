@@ -121,7 +121,11 @@ object DecisionJudgeBacktest
     /** CLI configuration. */
     private case class Config(runs: Int, target: Int, model: String, out: Path)
 
-    /** Entry point; see the object Scaladoc for methodology. @param args `--runs N --target N --model folder --out dir` (all optional). */
+    /**
+     *  Runs the backtest: scan, harvest, sample, score and report.
+     *  Methodology and caveats: see the object Scaladoc.
+     *  @param args `--runs N --target N --model folder --out dir` (all optional).
+     */
     def main(args: Array[String]): Unit =
     {
         val config = parseArgs(args.toList)
@@ -163,7 +167,11 @@ object DecisionJudgeBacktest
         println(f"flat agreement: $agree/${scored.size} (${100.0 * agree / scored.size}%.1f%%)")
     }
 
-    /** Parses CLI arguments into a [[Config]]. @param args Raw CLI arguments. @return The configuration with defaults applied. */
+    /**
+     *  Parses CLI arguments into a [[Config]].
+     *  @param args Raw CLI arguments.
+     *  @return The configuration with defaults applied.
+     */
     private def parseArgs(args: List[String]): Config =
     {
         def loop(rest: List[String], runs: Int, target: Int, model: String, out: Path): Config = rest match
@@ -221,7 +229,11 @@ object DecisionJudgeBacktest
         merged.values.toList
     }
 
-    /** Lists child directory names of a directory, sorted; empty when missing. @param dir Directory to list. @return Sorted child directory names. */
+    /**
+     *  Lists child directory names of a directory, sorted; empty when the directory is missing.
+     *  @param dir Directory to list.
+     *  @return Sorted child directory names.
+     */
     private def sortedChildren(dir: Path): List[String] =
     {
         if (!Files.isDirectory(dir)) return Nil
@@ -317,7 +329,11 @@ object DecisionJudgeBacktest
         out.toList
     }
 
-    /** Renders the eval judgment triple as decision state, in the judge's own ordering. @param p The case pair. @return The decision state text. */
+    /**
+     *  Renders the eval judgment triple as decision state, in the judge's own ordering.
+     *  @param p The case pair.
+     *  @return The decision state text.
+     */
     private def renderState(p: Pair): String =
         s"Question: ${p.question}\nReference answer: ${p.reference}\nCandidate answer: ${p.answer}"
 
@@ -340,7 +356,13 @@ object DecisionJudgeBacktest
             )
         )
 
-    /** Scores one case with the decision model. @param model The loaded model. @param p The case pair. @param id Stable case id. @return The scored case. */
+    /**
+     *  Scores one case with the decision model.
+     *  @param model The loaded model.
+     *  @param p     The case pair.
+     *  @param id    Stable case id.
+     *  @return The scored case.
+     */
     private def scoreOne(model: DecisionModel, p: Pair, id: String): ScoredCase =
     {
         val request = requestOf(p)
@@ -359,11 +381,20 @@ object DecisionJudgeBacktest
         )
     }
 
-    /** Short content hash for deterministic ordering. @param text Input text. @return Hex-encoded SHA-256. */
+    /**
+     *  Short content hash for deterministic tie-breaking in sampling.
+     *  @param text Input text.
+     *  @return Hex-encoded SHA-256 digest.
+     */
     private def sha256(text: String): String =
         MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)).map("%02x".format(_)).mkString
 
-    /** Cohen's kappa for two raters over the same cases. @param pairs (reference, predicted) label pairs. @param labels Label order. @return Kappa in [-1, 1]. */
+    /**
+     *  Cohen's kappa for two raters over the same cases.
+     *  @param pairs  `(reference, predicted)` label pairs.
+     *  @param labels Full label set, used for the chance-agreement term.
+     *  @return Kappa in `[-1, 1]`.
+     */
     private def cohensKappa(pairs: List[(String, String)], labels: Vector[String]): Double =
     {
         val n = pairs.size.toDouble
@@ -376,7 +407,12 @@ object DecisionJudgeBacktest
         if (pe >= 1.0) 1.0 else (po - pe) / (1.0 - pe)
     }
 
-    /** Nearest-rank percentile of latencies. @param samples Unsorted samples. @param p Percentile fraction. @return The percentile value in ms. */
+    /**
+     *  Nearest-rank percentile of latency samples.
+     *  @param samples Latency samples in any order.
+     *  @param p       Percentile fraction in `[0, 1]`.
+     *  @return The percentile value in milliseconds.
+     */
     private def percentile(samples: Vector[Long], p: Double): Long =
         samples.sorted.apply(math.min(samples.size - 1, (p * samples.size).toInt))
 
@@ -397,7 +433,12 @@ object DecisionJudgeBacktest
         latencies:      Vector[Long]
     )
 
-    /** Computes all aggregate metrics. @param cases Scored cases. @return The metrics bundle. */
+    /**
+     *  Computes all aggregate metrics: agreement, kappa, confusion, per-class recall and
+     *  precision, calibration sketch, within-question concordance and truncation splits.
+     *  @param cases Scored cases.
+     *  @return The metrics bundle.
+     */
     private def metricsOf(cases: List[ScoredCase]): Metrics =
     {
         val pairs    = cases.map(c => (c.pair.qwenVerdict, c.shadowVerdict))
@@ -452,7 +493,11 @@ object DecisionJudgeBacktest
         )
     }
 
-    /** Writes the frozen input sample. @param path Output path. @param sample Sampled pairs in selection order. */
+    /**
+     *  Writes the frozen input sample — the immutable basis for human verification.
+     *  @param path   Output path.
+     *  @param sample Sampled pairs in selection order.
+     */
     private def writeSample(path: Path, sample: List[Pair]): Unit =
     {
         val json = ujson.Obj(
@@ -477,7 +522,12 @@ object DecisionJudgeBacktest
         Files.writeString(path, ujson.write(json, indent = 2), StandardCharsets.UTF_8)
     }
 
-    /** Writes machine-readable results with per-case detail and aggregate metrics. @param path Output path. @param cases Scored cases. @param config Run configuration. */
+    /**
+     *  Writes machine-readable results with per-case detail and aggregate metrics.
+     *  @param path   Output path.
+     *  @param cases  Scored cases.
+     *  @param config Run configuration.
+     */
     private def writeResults(path: Path, cases: List[ScoredCase], config: Config): Unit =
     {
         val m = metricsOf(cases)
@@ -517,7 +567,14 @@ object DecisionJudgeBacktest
         Files.writeString(path, ujson.write(json, indent = 2), StandardCharsets.UTF_8)
     }
 
-    /** Writes the human-readable backtest report. @param path Output path. @param cases Scored cases. @param config Run configuration. @param conflicts Count of conflicting duplicate verdicts dropped during harvest. */
+    /**
+     *  Writes the human-readable backtest report, including the per-case section used
+     *  for manual verification.
+     *  @param path      Output path.
+     *  @param cases     Scored cases.
+     *  @param config    Run configuration.
+     *  @param conflicts Count of conflicting duplicate verdicts dropped during harvest.
+     */
     private def writeReport(path: Path, cases: List[ScoredCase], config: Config, conflicts: Int): Unit =
     {
         val m  = metricsOf(cases)
