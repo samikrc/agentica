@@ -46,6 +46,16 @@ import scala.util.Using
  *                        Because truncation cuts the state tail, this variant
  *                        changes what survives truncation: in the baseline the
  *                        candidate answer is what gets cut, here it is protected.
+ *    - `binaryStrict`  — two-way `noul` framing: "is the answer fully correct —
+ *                        all essential facts satisfied, no substantive unsupported
+ *                        claims?" True = correct, false = partial or wrong. This is
+ *                        the natural eval gate: is the answer acceptable as-is?
+ *    - `binaryLenient` — two-way `noul` framing: "is the answer fundamentally
+ *                        wrong — central conclusion contradicted or unanswered?"
+ *                        True = wrong, false = partial or correct. This is a
+ *                        pre-filter: should a human look at this answer at all?
+ *                        The two binary mappings differ in what a "true" costs,
+ *                        so both are measured rather than choosing one.
  *
  *  ## Reading the results
  *
@@ -62,7 +72,14 @@ import scala.util.Using
  *  partial recall over baseline (and the improvement survives on the untruncated
  *  subset), the rubric channel matters and a rubric-tuned rendering is worth
  *  pursuing. If all variants are flat, the capability-ceiling reading wins and
- *  this model should not be promoted for score-3 eval judging.
+ *  this model should not be promoted for score-3 eval judging. The binary
+ *  variants answer a separate question — whether the model is usable as a narrow
+ *  gate even though the three-way judgment fails — via target recall (deficient
+ *  or wrong answers caught) and false alarms (the other class flagged).
+ *
+ *  Outputs are suffixed per model folder (`variant-report-<model>.md`,
+ *  `variant-results-<model>.json`) so several models can be compared without
+ *  overwriting each other.
  *
  *  ## Run
  *
@@ -100,10 +117,22 @@ object DecisionJudgeVariants
     /** Bare option descriptions used by `bareOptions`. */
     private val BareOptions = List(DecisionOption("wrong", "wrong"), DecisionOption("partial", "partial"), DecisionOption("correct", "correct"))
 
+    /** Binary strict framing: true = fully correct, false = partial or wrong. */
+    private val BinaryStrictOptions = List(
+        DecisionOption("false", "No: the answer is partial or wrong — an essential fact is missing or an additional substantive claim is unsupported."),
+        DecisionOption("true",  "Yes: the answer is fully correct — all essential facts are satisfied with no substantive unsupported claims.")
+    )
+
+    /** Binary lenient framing: true = fundamentally wrong, false = partial or correct. */
+    private val BinaryLenientOptions = List(
+        DecisionOption("false", "No: the answer is not fundamentally wrong — the central conclusion is correct even if incomplete."),
+        DecisionOption("true",  "Yes: the answer is fundamentally wrong — the central conclusion is incorrect or contradicted, or the question is not answered.")
+    )
+
     /** Rendering variants; see the object Scaladoc for what each one isolates. */
     private enum Variant
     {
-        case Baseline, RubricInState, BareOptions, AnswerFirst
+        case Baseline, RubricInState, BareOptions, AnswerFirst, BinaryStrict, BinaryLenient
     }
 
     /** One case from the frozen baseline sample. */
@@ -115,6 +144,7 @@ object DecisionJudgeVariants
     /** Aggregate metrics for one variant. */
     private case class VariantMetrics(
         variant:            String,
+        binary:             Boolean,
         agreement:          (Int, Int),
         agreementUntrunc:   (Int, Int),
         partialRecall:      (Int, Int),
@@ -123,7 +153,9 @@ object DecisionJudgeVariants
         correctRecall:      (Int, Int),
         meanExpected:       Map[String, Double],
         truncations:        Int,
-        confusion:          Map[(String, String), Int]
+        confusion:          Map[(String, String), Int],
+        targetRecall:       (Int, Int),
+        falseAlarms:        (Int, Int)
     )
 
     /** CLI configuration. */
@@ -146,16 +178,17 @@ object DecisionJudgeVariants
                 val start   = System.nanoTime()
                 val scored  = scoreAll(model, variant, cases)
                 val elapsed = (System.nanoTime() - start) / 1000000000
-                val m       = metricsOf(variantName(variant), scored)
+                val m       = metricsOf(variantName(variant), variant, scored)
                 println(f"  agreement ${m.agreement._1}/${m.agreement._2}  partial-recall ${m.partialRecall._1}/${m.partialRecall._2}  leniency ${m.leniency}  truncated ${m.truncations}  (${elapsed}s)")
                 m
             }
         }
 
         Files.createDirectories(config.out)
-        writeJson(config.out.resolve("variant-results.json"), allMetrics)
-        writeReport(config.out.resolve("variant-report.md"), allMetrics, config, cases.size)
-        println(s"variant artifacts written to ${config.out}")
+        val suffix = config.model.replaceAll("[^A-Za-z0-9._-]", "_")
+        writeJson(config.out.resolve(s"variant-results-$suffix.json"), allMetrics)
+        writeReport(config.out.resolve(s"variant-report-$suffix.md"), allMetrics, config, cases.size)
+        println(s"variant artifacts written to ${config.out} (suffix: $suffix)")
     }
 
     /** Parses CLI arguments into a [[Config]]. @param args Raw CLI arguments. @return Configuration with defaults applied. */
@@ -197,12 +230,21 @@ object DecisionJudgeVariants
         case Variant.RubricInState => "rubricInState"
         case Variant.BareOptions   => "bareOptions"
         case Variant.AnswerFirst   => "answerFirst"
+        case Variant.BinaryStrict  => "binaryStrict"
+        case Variant.BinaryLenient => "binaryLenient"
+    }
+
+    /** Whether a variant uses the two-way noul framing. @param v Variant. @return True for binary variants. */
+    private def isBinary(v: Variant): Boolean = v match
+    {
+        case Variant.BinaryStrict | Variant.BinaryLenient => true
+        case _                                            => false
     }
 
     /** Renders the decision state for a case under a variant. @param v Variant. @param c Case. @return State text. */
     private def stateOf(v: Variant, c: FrozenCase): String = v match
     {
-        case Variant.Baseline | Variant.BareOptions =>
+        case Variant.Baseline | Variant.BareOptions | Variant.BinaryStrict | Variant.BinaryLenient =>
             s"Question: ${c.question}\nReference answer: ${c.reference}\nCandidate answer: ${c.answer}"
         case Variant.RubricInState =>
             s"$RubricRules\nQuestion: ${c.question}\nReference answer: ${c.reference}\nCandidate answer: ${c.answer}"
@@ -211,13 +253,30 @@ object DecisionJudgeVariants
     }
 
     /** Builds the decision request for a case under a variant. @param v Variant. @param c Case. @return Decision request. */
-    private def requestOf(v: Variant, c: FrozenCase): DecisionRequest =
-        DecisionRequest(
-            kind     = DecisionKind.Score,
-            state    = stateOf(v, c),
-            question = DecisionQuestion,
-            options  = if (v == Variant.BareOptions) BareOptions else RubricOptions
-        )
+    private def requestOf(v: Variant, c: FrozenCase): DecisionRequest = v match
+    {
+        case Variant.BinaryStrict =>
+            DecisionRequest(
+                kind     = DecisionKind.NoUl,
+                state    = stateOf(v, c),
+                question = "Is the candidate answer fully correct for the question — every essential fact satisfied, with no substantive unsupported or contradictory claims?",
+                options  = BinaryStrictOptions
+            )
+        case Variant.BinaryLenient =>
+            DecisionRequest(
+                kind     = DecisionKind.NoUl,
+                state    = stateOf(v, c),
+                question = "Is the candidate answer fundamentally wrong for the question — the central conclusion incorrect or contradicted, or the question not answered?",
+                options  = BinaryLenientOptions
+            )
+        case _ =>
+            DecisionRequest(
+                kind     = DecisionKind.Score,
+                state    = stateOf(v, c),
+                question = DecisionQuestion,
+                options  = if (v == Variant.BareOptions) BareOptions else RubricOptions
+            )
+    }
 
     /**
      *  Scores every case under one variant, four workers in parallel. [[DecisionModel.decide]]
@@ -248,27 +307,59 @@ object DecisionJudgeVariants
         finally pool.shutdown()
     }
 
-    /** Computes aggregate metrics for one variant. @param name Variant label. @param scored Scored cases. @return Metrics bundle. */
-    private def metricsOf(name: String, scored: List[Scored]): VariantMetrics =
+    /**
+     *  Derives the binary reference label for a case from its qwen verdict.
+     *  Strict framing: true when fully correct. Lenient framing: true when wrong.
+     *  @param v Variant; only meaningful for binary variants.
+     *  @param qwenVerdict The qwen three-way verdict.
+     *  @return `"true"` or `"false"` as the model would emit them.
+     */
+    private def qwenBinaryLabel(v: Variant, qwenVerdict: String): String = v match
     {
-        val untrunc   = scored.filterNot(_.truncated)
-        val confusion = scored.groupBy(s => (s.qwen, s.shadow)).view.mapValues(_.size).toMap
-        def recall(v: String): (Int, Int) =
-            (scored.count(s => s.qwen == v && s.shadow == v), scored.count(_.qwen == v))
+        case Variant.BinaryStrict  => if (qwenVerdict == "correct") "true" else "false"
+        case Variant.BinaryLenient => if (qwenVerdict == "wrong") "true" else "false"
+        case _                     => qwenVerdict
+    }
+
+    /**
+     *  Computes aggregate metrics for one variant. Score variants report three-way
+     *  agreement and per-class recall; binary variants report agreement against the
+     *  derived binary label, recall of the flagged class (`targetRecall`) and false
+     *  alarms on the other class.
+     *  @param name Variant label.
+     *  @param v Variant, to decide the metric shape.
+     *  @param scored Scored cases.
+     *  @return Metrics bundle.
+     */
+    private def metricsOf(name: String, v: Variant, scored: List[Scored]): VariantMetrics =
+    {
+        val binary = isBinary(v)
+        val ref    = scored.map(s => s -> qwenBinaryLabel(v, s.qwen))
+        val untrunc = ref.filterNot(_._1.truncated)
+        val confusion = ref.groupBy((s, r) => (r, s.shadow)).view.mapValues(_.size).toMap
+        def recall(verdict: String): (Int, Int) =
+            (scored.count(s => s.qwen == verdict && s.shadow == verdict), scored.count(_.qwen == verdict))
+        // target class: deficient answers under strict framing, wrong answers under lenient
+        val target = if (v == Variant.BinaryLenient) "true" else "false"
+        val targetRecall = (ref.count((s, r) => r == target && s.shadow == target), ref.count((_, r) => r == target))
+        val falseAlarms  = (ref.count((s, r) => r != target && s.shadow == target), ref.count((_, r) => r != target))
         VariantMetrics(
             variant          = name,
-            agreement        = (scored.count(s => s.qwen == s.shadow), scored.size),
-            agreementUntrunc = (untrunc.count(s => s.qwen == s.shadow), untrunc.size),
-            partialRecall    = recall("partial"),
-            leniency         = scored.count(s => s.qwen == "partial" && s.shadow == "correct"),
-            wrongRecall      = recall("wrong"),
-            correctRecall    = recall("correct"),
-            meanExpected     = VerdictOrder.map { v =>
-                val group = scored.filter(_.qwen == v)
-                v -> (if (group.isEmpty) 0.0 else group.map(_.expectedLevel).sum / group.size)
+            binary           = binary,
+            agreement        = (ref.count((s, r) => r == s.shadow), scored.size),
+            agreementUntrunc = (untrunc.count((s, r) => r == s.shadow), untrunc.size),
+            partialRecall    = if (binary) (0, 0) else recall("partial"),
+            leniency         = if (binary) 0 else scored.count(s => s.qwen == "partial" && s.shadow == "correct"),
+            wrongRecall      = if (binary) (0, 0) else recall("wrong"),
+            correctRecall    = if (binary) (0, 0) else recall("correct"),
+            meanExpected     = if (binary) Map.empty else VerdictOrder.map { verdict =>
+                val group = scored.filter(_.qwen == verdict)
+                verdict -> (if (group.isEmpty) 0.0 else group.map(_.expectedLevel).sum / group.size)
             }.toMap,
             truncations      = scored.count(_.truncated),
-            confusion        = confusion
+            confusion        = confusion,
+            targetRecall     = if (binary) targetRecall else (0, 0),
+            falseAlarms      = if (binary) falseAlarms else (0, 0)
         )
     }
 
@@ -278,6 +369,7 @@ object DecisionJudgeVariants
         val json = ujson.Obj("variants" -> ujson.Arr(metrics.map { m =>
             ujson.Obj(
                 "variant"            -> m.variant,
+                "binary"             -> m.binary,
                 "agreement"          -> ujson.Obj("hits" -> m.agreement._1, "total" -> m.agreement._2),
                 "agreementUntruncated" -> ujson.Obj("hits" -> m.agreementUntrunc._1, "total" -> m.agreementUntrunc._2),
                 "partialRecall"      -> ujson.Obj("hits" -> m.partialRecall._1, "total" -> m.partialRecall._2),
@@ -286,6 +378,8 @@ object DecisionJudgeVariants
                 "correctRecall"      -> ujson.Obj("hits" -> m.correctRecall._1, "total" -> m.correctRecall._2),
                 "meanExpectedLevel"  -> ujson.Obj.from(m.meanExpected.toList.map((k, v) => k -> ujson.Num(v))),
                 "truncations"        -> m.truncations,
+                "targetRecall"       -> ujson.Obj("hits" -> m.targetRecall._1, "total" -> m.targetRecall._2),
+                "falseAlarms"        -> ujson.Obj("hits" -> m.falseAlarms._1, "total" -> m.falseAlarms._2),
                 "confusion"          -> ujson.Obj.from(m.confusion.toList.map { case ((q, s), n) => s"$q->$s" -> ujson.Num(n) })
             )
         }: _*))
@@ -299,16 +393,27 @@ object DecisionJudgeVariants
         sb.append("# Decision-judge rendering variants\n\n")
         sb.append(s"Model: `${config.model}` — frozen baseline sample, $caseCount cases. Same cases and same model in every variant; only the rendering changes.\n\n")
         sb.append("Methodology and the pre-registered decision rule: see the `DecisionJudgeVariants` Scaladoc.\n\n")
-        sb.append("## Headline\n\n")
+        val scoreVariants  = metrics.filterNot(_.binary)
+        val binaryVariants = metrics.filter(_.binary)
+
+        sb.append("## Three-way (score) variants\n\n")
         sb.append("| variant | agreement | agreement (untruncated) | **partial recall** | leniency (partial→correct) | wrong recall | truncated |\n")
         sb.append("|---|---|---|---|---|---|---|\n")
-        for (m <- metrics)
+        for (m <- scoreVariants)
         {
             sb.append(f"| ${m.variant} | ${m.agreement._1}/${m.agreement._2} | ${m.agreementUntrunc._1}/${m.agreementUntrunc._2} | **${m.partialRecall._1}/${m.partialRecall._2}** | ${m.leniency} | ${m.wrongRecall._1}/${m.wrongRecall._2} | ${m.truncations} |\n")
         }
+        sb.append("\n## Binary (noul) variants\n\n")
+        sb.append("Strict: true = fully correct, false = partial or wrong. Lenient: true = fundamentally wrong, false = partial or correct.\n\n")
+        sb.append("| variant | agreement | caught (deficient / wrong) | false alarms | truncated |\n|---|---|---|---|---|\n")
+        for (m <- binaryVariants)
+        {
+            val label = if (m.variant == "binaryLenient") "wrong" else "deficient"
+            sb.append(f"| ${m.variant} | ${m.agreement._1}/${m.agreement._2} | $label ${m.targetRecall._1}/${m.targetRecall._2} | ${m.falseAlarms._1}/${m.falseAlarms._2} | ${m.truncations} |\n")
+        }
         sb.append("\n## Calibration sketch: mean expected level (0=wrong .. 2=correct) by qwen verdict\n\n")
         sb.append("| variant | wrong | partial | correct | monotone? |\n|---|---|---|---|---|\n")
-        for (m <- metrics)
+        for (m <- scoreVariants)
         {
             val w = m.meanExpected.getOrElse("wrong", 0.0)
             val p = m.meanExpected.getOrElse("partial", 0.0)
@@ -319,10 +424,11 @@ object DecisionJudgeVariants
         for (m <- metrics)
         {
             sb.append(s"### ${m.variant}\n\n")
-            sb.append("| | " + VerdictOrder.mkString(" | ") + " |\n|---|---|---|---|\n")
-            for (qv <- VerdictOrder)
+            val labels = if (m.binary) Vector("true", "false") else VerdictOrder
+            sb.append("| | " + labels.mkString(" | ") + " |\n|---|---|---|---|\n")
+            for (qv <- labels)
             {
-                val row = VerdictOrder.map(sv => m.confusion.getOrElse((qv, sv), 0))
+                val row = labels.map(sv => m.confusion.getOrElse((qv, sv), 0))
                 sb.append(s"| **$qv** | ${row.mkString(" | ")} |\n")
             }
             sb.append("\n")

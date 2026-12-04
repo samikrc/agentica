@@ -4,7 +4,7 @@ Model: `decima-base-clean-int8` — frozen baseline sample, 100 cases. Same case
 
 Methodology and the pre-registered decision rule: see the `DecisionJudgeVariants` Scaladoc.
 
-## Headline
+## Three-way (score) variants
 
 | variant | agreement | agreement (untruncated) | **partial recall** | leniency (partial→correct) | wrong recall | truncated |
 |---|---|---|---|---|---|---|
@@ -12,6 +12,15 @@ Methodology and the pre-registered decision rule: see the `DecisionJudgeVariants
 | rubricInState | 39/100 | 35/85 | **6/53** | 40 | 5/9 | 15 |
 | bareOptions | 39/100 | 37/89 | **2/53** | 51 | 2/9 | 11 |
 | answerFirst | 39/100 | 38/89 | **3/53** | 46 | 5/9 | 11 |
+
+## Binary (noul) variants
+
+Strict: true = fully correct, false = partial or wrong. Lenient: true = fundamentally wrong, false = partial or correct.
+
+| variant | agreement | caught (deficient / wrong) | false alarms | truncated |
+|---|---|---|---|---|
+| binaryStrict | 60/100 | deficient 34/62 | 12/38 | 10 |
+| binaryLenient | 13/100 | wrong 3/9 | 81/91 | 10 |
 
 ## Calibration sketch: mean expected level (0=wrong .. 2=correct) by qwen verdict
 
@@ -55,6 +64,20 @@ Methodology and the pre-registered decision rule: see the `DecisionJudgeVariants
 | **wrong** | 5 | 3 | 1 |
 | **partial** | 4 | 3 | 46 |
 | **correct** | 5 | 2 | 31 |
+
+### binaryStrict
+
+| | true | false |
+|---|---|---|---|
+| **true** | 26 | 12 |
+| **false** | 28 | 34 |
+
+### binaryLenient
+
+| | true | false |
+|---|---|---|---|
+| **true** | 3 | 6 |
+| **false** | 81 | 10 |
 
 ## Reading
 

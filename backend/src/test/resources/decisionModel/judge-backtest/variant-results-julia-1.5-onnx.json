@@ -1,0 +1,281 @@
+{
+  "variants": [
+    {
+      "variant": "baseline",
+      "binary": false,
+      "agreement": {
+        "hits": 31,
+        "total": 100
+      },
+      "agreementUntruncated": {
+        "hits": 31,
+        "total": 100
+      },
+      "partialRecall": {
+        "hits": 3,
+        "total": 53
+      },
+      "leniency": 39,
+      "wrongRecall": {
+        "hits": 5,
+        "total": 9
+      },
+      "correctRecall": {
+        "hits": 23,
+        "total": 38
+      },
+      "meanExpectedLevel": {
+        "wrong": 0.9517333206323983,
+        "partial": 1.189785592855843,
+        "correct": 1.235249596252252
+      },
+      "truncations": 0,
+      "targetRecall": {
+        "hits": 0,
+        "total": 0
+      },
+      "falseAlarms": {
+        "hits": 0,
+        "total": 0
+      },
+      "confusion": {
+        "wrong->correct": 4,
+        "correct->wrong": 8,
+        "partial->partial": 3,
+        "correct->correct": 23,
+        "correct->partial": 7,
+        "partial->correct": 39,
+        "partial->wrong": 11,
+        "wrong->wrong": 5
+      }
+    },
+    {
+      "variant": "rubricInState",
+      "binary": false,
+      "agreement": {
+        "hits": 33,
+        "total": 100
+      },
+      "agreementUntruncated": {
+        "hits": 33,
+        "total": 100
+      },
+      "partialRecall": {
+        "hits": 21,
+        "total": 53
+      },
+      "leniency": 7,
+      "wrongRecall": {
+        "hits": 6,
+        "total": 9
+      },
+      "correctRecall": {
+        "hits": 6,
+        "total": 38
+      },
+      "meanExpectedLevel": {
+        "wrong": 0.7428124987797294,
+        "partial": 0.8384722866649261,
+        "correct": 0.8652806830372801
+      },
+      "truncations": 0,
+      "targetRecall": {
+        "hits": 0,
+        "total": 0
+      },
+      "falseAlarms": {
+        "hits": 0,
+        "total": 0
+      },
+      "confusion": {
+        "correct->wrong": 18,
+        "wrong->partial": 3,
+        "partial->partial": 21,
+        "correct->correct": 6,
+        "correct->partial": 14,
+        "partial->correct": 7,
+        "partial->wrong": 25,
+        "wrong->wrong": 6
+      }
+    },
+    {
+      "variant": "bareOptions",
+      "binary": false,
+      "agreement": {
+        "hits": 46,
+        "total": 100
+      },
+      "agreementUntruncated": {
+        "hits": 46,
+        "total": 100
+      },
+      "partialRecall": {
+        "hits": 11,
+        "total": 53
+      },
+      "leniency": 42,
+      "wrongRecall": {
+        "hits": 0,
+        "total": 9
+      },
+      "correctRecall": {
+        "hits": 35,
+        "total": 38
+      },
+      "meanExpectedLevel": {
+        "wrong": 1.5079159505448345,
+        "partial": 1.5644394222359186,
+        "correct": 1.7001586321789437
+      },
+      "truncations": 0,
+      "targetRecall": {
+        "hits": 0,
+        "total": 0
+      },
+      "falseAlarms": {
+        "hits": 0,
+        "total": 0
+      },
+      "confusion": {
+        "wrong->correct": 6,
+        "wrong->partial": 3,
+        "partial->partial": 11,
+        "correct->correct": 35,
+        "correct->partial": 3,
+        "partial->correct": 42
+      }
+    },
+    {
+      "variant": "answerFirst",
+      "binary": false,
+      "agreement": {
+        "hits": 31,
+        "total": 100
+      },
+      "agreementUntruncated": {
+        "hits": 31,
+        "total": 100
+      },
+      "partialRecall": {
+        "hits": 4,
+        "total": 53
+      },
+      "leniency": 40,
+      "wrongRecall": {
+        "hits": 4,
+        "total": 9
+      },
+      "correctRecall": {
+        "hits": 23,
+        "total": 38
+      },
+      "meanExpectedLevel": {
+        "wrong": 0.9588466145359943,
+        "partial": 1.227589971811152,
+        "correct": 1.183466667006836
+      },
+      "truncations": 0,
+      "targetRecall": {
+        "hits": 0,
+        "total": 0
+      },
+      "falseAlarms": {
+        "hits": 0,
+        "total": 0
+      },
+      "confusion": {
+        "wrong->correct": 4,
+        "correct->wrong": 4,
+        "wrong->partial": 1,
+        "partial->partial": 4,
+        "correct->correct": 23,
+        "correct->partial": 11,
+        "partial->correct": 40,
+        "partial->wrong": 9,
+        "wrong->wrong": 4
+      }
+    },
+    {
+      "variant": "binaryStrict",
+      "binary": true,
+      "agreement": {
+        "hits": 58,
+        "total": 100
+      },
+      "agreementUntruncated": {
+        "hits": 58,
+        "total": 100
+      },
+      "partialRecall": {
+        "hits": 0,
+        "total": 0
+      },
+      "leniency": 0,
+      "wrongRecall": {
+        "hits": 0,
+        "total": 0
+      },
+      "correctRecall": {
+        "hits": 0,
+        "total": 0
+      },
+      "meanExpectedLevel": {},
+      "truncations": 0,
+      "targetRecall": {
+        "hits": 29,
+        "total": 62
+      },
+      "falseAlarms": {
+        "hits": 9,
+        "total": 38
+      },
+      "confusion": {
+        "true->false": 9,
+        "false->false": 29,
+        "false->true": 33,
+        "true->true": 29
+      }
+    },
+    {
+      "variant": "binaryLenient",
+      "binary": true,
+      "agreement": {
+        "hits": 18,
+        "total": 100
+      },
+      "agreementUntruncated": {
+        "hits": 18,
+        "total": 100
+      },
+      "partialRecall": {
+        "hits": 0,
+        "total": 0
+      },
+      "leniency": 0,
+      "wrongRecall": {
+        "hits": 0,
+        "total": 0
+      },
+      "correctRecall": {
+        "hits": 0,
+        "total": 0
+      },
+      "meanExpectedLevel": {},
+      "truncations": 0,
+      "targetRecall": {
+        "hits": 8,
+        "total": 9
+      },
+      "falseAlarms": {
+        "hits": 81,
+        "total": 91
+      },
+      "confusion": {
+        "true->false": 1,
+        "false->false": 10,
+        "false->true": 81,
+        "true->true": 8
+      }
+    }
+  ]
+}
