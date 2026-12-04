@@ -287,9 +287,9 @@ object DecisionBakeoffMain
                 "latencyP95"  -> percentile(r.latencies, 0.95),
                 "latencyMean" -> r.latencies.sum.toDouble / r.latencies.size,
                 "perFamily"   -> ujson.Obj.from(r.perFamily.toList.sortBy(_._1).map { case (f, (h, t)) => f -> ujson.Obj("correct" -> h, "total" -> t) }),
-                "failures"    -> ujson.Arr(r.failures.map(ujson.Str(_)): _*)
+                "failures"    -> ujson.Arr(r.failures.map(ujson.Str(_))*)
             )
-        }: _*))
+        }*))
         Files.writeString(path, ujson.write(json, indent = 2), StandardCharsets.UTF_8)
     }
 }

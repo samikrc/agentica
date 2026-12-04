@@ -204,7 +204,7 @@ object DecisionJudgeVariants
                         "kind"     -> variantName(variant),
                         "state"    -> req.state,
                         "question" -> req.question,
-                        "options"  -> ujson.Arr(req.options.map(o => ujson.Obj("id" -> o.id, "description" -> o.description)): _*)
+                        "options"  -> ujson.Arr(req.options.map(o => ujson.Obj("id" -> o.id, "description" -> o.description))*)
                     ), indent = 2)
                 }
                 println(s"=== ${variantName(variant)} (case ${cases.head.id}) ===")
@@ -463,7 +463,7 @@ object DecisionJudgeVariants
                 "falseAlarms"        -> ujson.Obj("hits" -> m.falseAlarms._1, "total" -> m.falseAlarms._2),
                 "confusion"          -> ujson.Obj.from(m.confusion.toList.map { case ((q, s), n) => s"$q->$s" -> ujson.Num(n) })
             )
-        }: _*))
+        }*))
         Files.writeString(path, ujson.write(json, indent = 2), StandardCharsets.UTF_8)
     }
 

@@ -81,7 +81,7 @@ class HostedDecisionModel(
             "kind"     -> kindName(request.kind),
             "state"    -> request.state,
             "question" -> request.question,
-            "options"  -> ujson.Arr(request.options.map(o => ujson.Obj("id" -> o.id, "description" -> o.description)): _*)
+            "options"  -> ujson.Arr(request.options.map(o => ujson.Obj("id" -> o.id, "description" -> o.description))*)
         )
         ujson.write(json, indent = 2)
     }

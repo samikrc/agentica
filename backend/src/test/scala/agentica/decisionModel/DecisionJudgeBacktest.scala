@@ -517,7 +517,7 @@ object DecisionJudgeBacktest
                     "run"            -> p.run,
                     "sessionType"    -> p.sessionType
                 )
-            }: _*)
+            }*)
         )
         Files.writeString(path, ujson.write(json, indent = 2), StandardCharsets.UTF_8)
     }
@@ -562,7 +562,7 @@ object DecisionJudgeBacktest
                     "run"           -> c.pair.run,
                     "sessionType"   -> c.pair.sessionType
                 )
-            }: _*)
+            }*)
         )
         Files.writeString(path, ujson.write(json, indent = 2), StandardCharsets.UTF_8)
     }
