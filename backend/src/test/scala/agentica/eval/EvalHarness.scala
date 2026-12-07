@@ -242,7 +242,7 @@ case class EvalRunConfig(documents: List[String], providers: List[EvalProviderCo
         val root = resourceDir.toRealPath()
         documents.map { name =>
             require(name.nonEmpty && !name.contains('/') && !name.contains('\\') && !name.contains(':') && name != "." && name != "..",
-                "Evaluation documents must be filenames relative to /files.")
+                "Evaluation documents must be filenames relative to /eval.")
             require(List(".pdf", ".docx", ".pptx").exists(name.toLowerCase(java.util.Locale.ROOT).endsWith),
                 s"Unsupported evaluation document: $name")
             val document = root.resolve(name)
@@ -261,7 +261,7 @@ case class EvalRunConfig(documents: List[String], providers: List[EvalProviderCo
 object EvalConfig
 {
     /** Default classpath resource name used by [[resolve]]. */
-    private val DefaultResourceName = "/eval-config.json"
+    private val DefaultResourceName = "/eval/eval-config.json"
 
     /**
      *  Loads provider configs from a JSON file on disk.
@@ -301,7 +301,7 @@ object EvalConfig
     /**
      *  Loads provider configs from a classpath resource.
      *
-     *  @param resourceName  Resource path, defaulting to `/eval-config.json`.
+     *  @param resourceName  Resource path, defaulting to `/eval/eval-config.json`.
      *  @return              Some(configs) if the resource exists, None otherwise.
      */
     def loadFromResource(resourceName: String = DefaultResourceName): Option[List[EvalProviderConfig]] =
@@ -335,7 +335,7 @@ object EvalConfig
      *  Priority:
      *    1. If the `DOC_EVAL_CONFIG` Java system property is set, load that file.
      *    2. Else if the `DOC_EVAL_CONFIG` environment variable is set, load that file.
-     *    3. Otherwise try the default classpath resource `/eval-config.json`.
+     *    3. Otherwise try the default classpath resource `/eval/eval-config.json`.
      *
      *  @return  Some(configs) if a config source is found, None otherwise.
      */

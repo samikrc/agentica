@@ -19,7 +19,7 @@ import scala.collection.mutable.ListBuffer
  *  Covers `.md` generation, cache hit, staleness re-generation, small-cache
  *  rejection, `enrich_images=false`, permission denied/granted, VLM-over-LLM
  *  preference, vision-unsupported error, and `render` — using the PDF/DOCX/PPTX
- *  fixtures in `src/test/resources/files/`.
+ *  fixtures in `src/test/resources/eval/`.
  */
 class FilesReadToMarkdownTest extends AnyFunSuite
 {
@@ -125,9 +125,9 @@ class FilesReadToMarkdownTest extends AnyFunSuite
                     .forEach(p => Files.deleteIfExists(p))
     }
 
-    private val pdfFixture  = "/files/IT Support Analyst - India.pdf"
-    private val pptxFixture = "/files/sample.pptx"
-    private val docxFixture = "/files/sample.docx"
+    private val pdfFixture  = "/eval/IT Support Analyst - India.pdf"
+    private val pptxFixture = "/eval/sample.pptx"
+    private val docxFixture = "/eval/sample.docx"
 
     // ── PDF ───────────────────────────────────────────────────────────────────
 

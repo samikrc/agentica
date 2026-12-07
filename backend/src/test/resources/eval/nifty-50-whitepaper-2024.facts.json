@@ -1,5 +1,5 @@
 {
-  "file": "/files/nifty-50-whitepaper-2024.pdf",
+  "file": "/eval/nifty-50-whitepaper-2024.pdf",
   "description": "Expected facts for checking VLM transcriptions of tables, charts, and diagrams. Page numbers are PDF pages (1-based, cover = 1); the printed page number is one less. Values are as printed. 'row'/'column' identify the cell (for charts: category and series). Facts with 'terms' instead of 'value' require all terms on the page. 'wrong' lists values that indicate a specific misreading.",
   "sourceIssues": [
     "Exhibit 2 shows Avg. Full Market Cap 47.36%; Exhibit 3 and the page 4 prose show 47.35%.",

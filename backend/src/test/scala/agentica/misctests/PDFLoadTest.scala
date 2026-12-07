@@ -11,7 +11,7 @@ import org.apache.pdfbox.pdmodel.PDDocument
 object PDFLoadTest
 {
     val PdfPath: String =
-        getClass.getResource("/files/IT Support Analyst - India.pdf").toURI.getPath
+        getClass.getResource("/eval/IT Support Analyst - India.pdf").toURI.getPath
 
     /** Runs the standalone PDF loading diagnostic. */
     def main(args: Array[String]): Unit =

@@ -16,6 +16,7 @@ This directory contains the backend unit/integration tests and evaluation harnes
 | `agentica/testutil` | Shared test utilities — eval harness, eval suite base class, golden-scenario runner, scripted LLM stubs. |
 | `agentica/misctests` | Ad-hoc/manual test drivers — not run by `mvn test` (most are standalone `object`s with a `main` method). |
 | `agentica/eval` | Evaluation suites — see [Evaluation tests](#evaluation-tests) below. |
+| `agentica/decisionModel` | Decision-model runtime tests and benchmark tools — vendor parity, hosted-client contract, bake-off and judge-backtest harnesses. |
 
 ## Running tests
 
@@ -41,10 +42,10 @@ Evaluation suites live under `src/test/scala/agentica/eval` and test the agent a
 Create an active configuration from the example file:
 
 ```bash
-cp src/test/resources/eval-config.json.example src/test/resources/eval-config.json
+cp src/test/resources/eval/eval-config.json.example src/test/resources/eval/eval-config.json
 ```
 
-Edit `src/test/resources/eval-config.json` to select documents and configure your endpoints and models. The file is a run-level object:
+Edit `src/test/resources/eval/eval-config.json` to select documents and configure your endpoints and models. The file is a run-level object:
 
 ```json
 {
@@ -68,7 +69,7 @@ Edit `src/test/resources/eval-config.json` to select documents and configure you
 }
 ```
 
-`documents` is a non-empty list of filenames under `src/test/resources/files` (PDF, DOCX, or PPTX).
+`documents` is a non-empty list of filenames under `src/test/resources/eval` (PDF, DOCX, or PPTX).
 Each document requires a matching `<stem>.eval.json` question file. All selected inputs are
 validated before any model calls; missing inputs, duplicate documents, empty question sets,
 and empty provider lists fail the run instead of silently skipping work. Every document runs
@@ -107,7 +108,7 @@ The project uses `scalatest-maven-plugin`, so select the suite with `-Dsuites`:
 mvn test -Dsuites=agentica.eval.DocEvalTest
 ```
 
-If you placed the config at `src/test/resources/eval-config.json`, it will be picked up automatically. Otherwise set the path:
+If you placed the config at `src/test/resources/eval/eval-config.json`, it will be picked up automatically. Otherwise set the path:
 
 ```bash
 DOC_EVAL_CONFIG=/path/to/eval-config.json mvn test -Dsuites=agentica.eval.DocEvalTest
@@ -228,7 +229,7 @@ reporting tools recover which LLM/VLM/judge were used without re-reading the ori
 `questions.json` is an array of objects, each containing:
 
 - `question`
-- `category` — `"direct"` or `"rephrase"`
+- `category` — `"direct"`, `"derived"`, or `"rephrase"`
 - `referenceAnswer`
 - `actualAnswer` — the agent's final answer (last iteration only)
 - `thoughts` — reasoning and intermediate text from earlier iterations
@@ -312,7 +313,161 @@ Behaviour notes:
 1. Extend `agentica.eval.EvalSuite`.
 2. Add the `@DoNotDiscover` annotation to the concrete class so it is not auto-run.
 3. Call `loadProviderConfigs()` to read the active provider sweep.
-4. Add any required question/resource JSON files under `src/test/resources/files`.
+4. Add any required question/resource JSON files under `src/test/resources/eval`.
+
+### Decision-model benchmarks
+
+Two standalone tools and a parity suite cover the decision models: the embedded ONNX
+runtime (`InternalDecisionModel`) and hosted Valar decision models
+(`HostedDecisionModel`), both behind the shared `Decider` contract. Everything is
+driven by one configuration file, in the same spirit as the eval config.
+
+#### Configuration
+
+```bash
+cp src/test/resources/decisionModel/decision-config.json.example \
+   src/test/resources/decisionModel/decision-config.json
+```
+
+The file is gitignored and read fresh from disk on every run. A missing file fails with
+a clear message — there is deliberately no example or classpath fallback, because sample
+settings would make a run look configured when it is not.
+
+```json
+{
+  "providers": [
+    { "label": "decima-base-clean", "engine": "local", "model": "decima-base-clean-int8", "skip": false },
+    { "label": "elephant-1", "engine": "hosted", "baseURL": "https://api.valarhq.ai",
+      "model": "elephant-1", "apiKey": "${VALAR_API_KEY}", "completionWindow": "standard",
+      "requestTimeoutSeconds": 60, "skip": true, "limit": 5 }
+  ],
+  "corpora": ["decisionModel/corpus.json", "decisionModel/vendor-decima-bench.json", "decisionModel/parity-decima.json"],
+  "variants": ["baseline", "rubricInState", "bareOptions", "answerFirst", "binaryStrict", "binaryLenient"],
+  "sample": { "rebuild": false, "runs": 25, "target": 100, "judgeModelPrefix": "qwen" }
+}
+```
+
+Provider fields:
+
+- `label` — unique output name; also the report title.
+- `engine` — `local` (ONNX folder under `AppDirs.modelsDir`, i.e.
+  `~/.local/share/Agentica/models/`) or `hosted` (Valar Decisions API).
+- `model` — local folder name, or hosted model id (`elephant-1`).
+- `baseURL`, `apiKey`, `completionWindow`, `requestTimeoutSeconds` — hosted only.
+  `apiKey` is normally `"${VALAR_API_KEY}"`; `${VAR}` placeholders resolve from the
+  environment or `local.conf`, same as the eval config.
+- `skip` — keep the entry configured without running it. Applies to both engines; the
+  example keeps the hosted provider skipped so an accidental run cannot spend money.
+- `limit` — optional cap on cases per corpus (bake-off) or per variant (judge backtest).
+  Cost control for hosted runs; **a limited run is a smoke test, not a comparison** —
+  a handful of cases makes per-class metrics meaningless.
+
+`corpora` applies to the bake-off, `variants` and `sample` to the judge backtest; keys a
+tool does not need are ignored.
+
+#### `DecisionBakeoffMain` — provider × corpus benchmark
+
+```bash
+mvn test-compile exec:exec -Dexec.classpathScope=test \
+  -Dexec.args="--enable-native-access=ALL-UNNAMED -classpath %classpath agentica.decisionModel.DecisionBakeoffMain"
+```
+
+`--enable-native-access=ALL-UNNAMED` suppresses the JDK 24+ restricted-native-access
+warning emitted when ONNX Runtime loads its native library. It must be passed inside
+`exec.args`: setting that property replaces the plugin's `<arguments>` block entirely, so
+flags declared in the pom are not applied.
+
+Corpora support two shapes:
+
+- `{"cases": [...]}` — gold-labelled items (`name`, `family`, `kind`, `state`,
+  `question`, `options`, `expected`). Used by `corpus.json` and
+  `vendor-decima-bench.json`.
+- `{"fixtures": [...]}` — parity fixtures (`state`, `question`, `kind`, `choices`,
+  `probabilities`). The expected label is the argmax of the reference distribution and
+  the full distribution is retained, so the run reports mean absolute probability
+  difference and KL divergence against the reference. Parity fixtures are decima's own
+  outputs, so decima-family models look closest by construction — read the divergence as
+  *relative* model distance, not accuracy.
+
+Reports per provider/corpus cover accuracy, mean p(gold), per-family accuracy, order-flip
+stability (local engines only, to avoid doubling hosted spend), truncations, p50/p95
+latency and a failure listing.
+
+#### `DecisionJudgeBacktest` — rendering variants over real eval judgments
+
+```bash
+mvn test-compile exec:exec -Dexec.classpathScope=test \
+  -Dexec.args="--enable-native-access=ALL-UNNAMED -classpath %classpath agentica.decisionModel.DecisionJudgeBacktest"
+```
+
+Phase A builds or reuses a frozen sample of real qwen-judged eval answers:
+
+1. scan the eval state tree (`~/.local/state/Agentica/evals`) and the parallel logs tree;
+2. keep sweeps whose `manifest.json` `judgeModel` starts with `sample.judgeModelPrefix`;
+3. keep the last `sample.runs` runs, harvest judged answers, and deduplicate identical
+   (document, question, answer) triples;
+4. sample `sample.target` cases, minority-verdict-first (wrong → partial → correct) and
+   round-robin across questions, so scarce wrong/partial answers are included and every
+   question contributes equally.
+
+The sample is written to `~/.local/share/Agentica/decision-judge/sample.json` and reused
+on later runs; set `sample.rebuild: true` to regenerate it after new eval runs land. Reuse
+is what makes runs comparable — every provider and every variant sees identical cases.
+
+Phase B runs the configured variants per provider:
+
+| variant | framing | isolates |
+| --- | --- | --- |
+| `baseline` | score-3 | judge-order triple with rubric-compressed option descriptions |
+| `rubricInState` | score-3 | whether making the judge's rules visible changes behaviour |
+| `bareOptions` | score-3 | how much the option descriptions contribute |
+| `answerFirst` | score-3 | truncation position (candidate answer protected from the tail cut) |
+| `binaryStrict` | noul | fully correct vs partial-or-wrong (acceptability gate) |
+| `binaryLenient` | noul | fundamentally wrong vs not (pre-filter) |
+
+Phase C writes per-provider `-results.json` (aggregate metrics plus per-case verdicts and
+probabilities, joinable across runs by case id), `-report.md` (tables, confusion matrices,
+calibration sketch, concordance, per-case section) and a run-level `verify.html` — a blind-first
+manual-verification UI: cases shuffled with a fixed seed, qwen verdicts and model
+probabilities hidden until the reviewer commits their own verdict, labels exportable as
+JSON. `sample.json` and `config.json` snapshots are copied into the run directory.
+
+Reading the metrics: raw agreement is misleading because the eval corpus is dominated by
+correct answers. **Partial recall** (of qwen-partial cases, how many the model also calls
+partial) is the decisive number, with leniency (partial→correct) as its complement; also
+watch the monotonicity of mean expected level across qwen classes and, for binary variants,
+target recall against false alarms.
+
+#### Running, cost and outputs
+
+Add `--dry-run` to either tool to print the rendered request payloads without sending
+anything — the safe way to verify hosted request shapes before spending calls.
+
+Cost scales as providers × variants × cases for the backtest and providers × corpora ×
+cases for the bake-off; hosted providers bill per decision. A full three-model backtest is
+600 hosted decisions for the hosted provider alone. To trim spend, reduce `variants` (which
+applies to every provider, keeping the comparison like-for-like) before reducing cases.
+
+Both tools write timestamped directories under `~/.local/share/Agentica`:
+`decision-judge/<run-ts>/` and `decision-bakeoff/<run-ts>/`. Generated reports and results
+are never committed; only inputs (corpora, parity fixtures, the example config and the
+verify template) live under `src/test/resources/decisionModel/`.
+
+#### Tests
+
+- `LocalDecisionModelParityTest` — local ONNX parity against committed vendor reference
+  fixtures: decima distribution fixtures asserted within 0.02 through `decide`, and Julia
+  internals (token ids, markers, qtype, truncation, logits) asserted layer by layer. Parity
+  is local-only by design: a hosted model *is* the vendor runtime, so there is no
+  independent reference to compare it against.
+- `DecimaBenchParityTest` — accuracy floors on gold-labelled vendor bench items
+  (agnews/xnli/sst5); a CI guard that tokenization/rendering/scoring collapse toward chance.
+- `JuliaVendorReferenceTest` — vendor reference rows for the Julia serialization contract.
+- `HostedDecisionModelTest` — HTTP contract tests against a local stub server: per-kind
+  payload shapes, auth header, response mapping and error surfacing. No network access.
+
+All parity and bench tests cancel cleanly when model artifacts are absent, so the suite
+stays green on machines without the models.
 
 ### How the default skip works
 

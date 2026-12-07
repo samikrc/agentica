@@ -13,7 +13,7 @@ class GoldenScenarioTest extends AnyFunSuite
 {
 
     private val scenariosDir: Path =
-        Paths.get(getClass.getResource("/scenarios").toURI)
+        Paths.get(getClass.getResource("/agent-replays").toURI)
 
     /** Resolves a named golden scenario fixture. */
     private def scenarioPath(name: String): Path =

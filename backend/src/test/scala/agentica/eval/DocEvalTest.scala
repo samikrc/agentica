@@ -19,14 +19,14 @@ import java.nio.file.{Path, Paths}
  *
  *  The provider sweep is read from a JSON config file:
  *    - `DOC_EVAL_CONFIG` system property / env var, or
- *    - `/eval-config.json` on the test classpath.
+ *    - `/eval/eval-config.json` on the test classpath.
  */
 @DoNotDiscover
 class DocEvalTest extends EvalSuite
 {
     /** Base path for evaluation question sets under test resources. */
     private val evalResourceDir: Path =
-        Paths.get(getClass.getResource("/files").toURI)
+        Paths.get(getClass.getResource("/eval").toURI)
 
     /**
      *  Loads explicit document selection and providers from the active run configuration.

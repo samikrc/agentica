@@ -45,7 +45,7 @@ object SearchBenchmark
         val hits  = index.search(IndexScope(IndexKind.Workspace, "/bench", None, None), "revenue", 10)
         println(s"FTS search: ${hits.size} hits in ${System.currentTimeMillis() - t1} ms")
 
-        val pdfPath = Paths.get(getClass.getResource("/files/IT Support Analyst - India.pdf").toURI)
+        val pdfPath = Paths.get(getClass.getResource("/eval/IT Support Analyst - India.pdf").toURI)
         val pages   = agentica.doc.PDFPageRenderer.pageCount(pdfPath)
         TextExtractor.extract(pdfPath) // warm-up (PDFBox font/loader initialisation)
         val t2        = System.currentTimeMillis()

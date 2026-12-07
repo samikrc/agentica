@@ -1,64 +1,4 @@
-#!/usr/bin/env python3
-"""Generates verify.html — the manual-verification UI for the judge backtest.
-
-Reads results.json (written by DecisionJudgeBacktest) and emits a self-contained
-single-page HTML tool. Regenerate after any backtest rerun:
-
-    python3 generate_verify.py
-
-Blind-review design:
-  - cases are shuffled with a fixed seed so position carries no signal about
-    the qwen/shadow verdicts
-  - the bucket label (which names both verdicts) and the reveal panels stay
-    hidden until the reviewer commits their own verdict
-  - an explicit "priority order" toggle exists for informed review, but it is
-    off by default precisely because the ordering leaks the disagreement type
-  - "needs document check" is a first-class verdict: some cases cannot be
-    adjudicated from the reference alone (the judge rubric itself says the
-    reference is not exhaustive)
-
-Labels persist in browser localStorage and export to human-labels.json.
-"""
-
-import json
-import random
-
-SEED = 42
-
-BUCKET_ORDER = [
-    ("partial", "correct", "qwen partial / shadow correct"),
-    ("correct", "wrong", "qwen correct / shadow wrong"),
-    ("wrong", None, "qwen wrong / shadow not-wrong"),
-    ("partial", "wrong", "qwen partial / shadow wrong"),
-]
-
-def bucket_of(case):
-    q, s = case["qwenVerdict"], case["shadowVerdict"]
-    if q == s:
-        return 4, "agreement (spot-check)"
-    for rank, (bq, bs, label) in enumerate(BUCKET_ORDER):
-        if q == bq and (bs is None or s == bs):
-            return rank, label
-    return 5, "other disagreement"
-
-def build_cases():
-    data = json.load(open("results.json"))
-    out = []
-    for c in data["cases"]:
-        rank, label = bucket_of(c)
-        out.append({
-            "id": c["id"], "document": c["document"], "category": c["category"],
-            "provider": c["provider"], "question": c["question"],
-            "reference": c["referenceAnswer"], "answer": c["actualAnswer"],
-            "qwenVerdict": c["qwenVerdict"], "qwenRationale": c["qwenRationale"],
-            "shadowVerdict": c["shadowVerdict"], "probs": c["probabilities"],
-            "expectedLevel": c["expectedLevel"], "truncated": c["truncated"],
-            "bucket": label, "rank": rank, "agree": c["qwenVerdict"] == c["shadowVerdict"],
-        })
-    random.Random(SEED).shuffle(out)
-    return out
-
-TEMPLATE = r"""<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -103,6 +43,7 @@ TEMPLATE = r"""<!DOCTYPE html>
   .v-correct { background:#dcfce7; color:#166534; } .v-partial { background:#fef3c7; color:#92400e; } .v-wrong { background:#fee2e2; color:#991b1b; }
   .rationale { font-size:13px; white-space:pre-wrap; color:#334155; }
   .probs { font-family:ui-monospace,monospace; font-size:12px; }
+  .model-row { margin-bottom:10px; }
   .matchline { margin-top:10px; font-weight:600; font-size:14px; }
   .match-yes { color:var(--ok); } .match-no { color:var(--bad); } .match-na { color:#94a3b8; }
   textarea { width:100%; min-height:44px; font:inherit; font-size:13px; border:1px solid #cbd5e1; border-radius:6px; padding:8px; margin-top:10px; }
@@ -152,7 +93,7 @@ TEMPLATE = r"""<!DOCTYPE html>
   <div id="reveal">
     <div class="reveal-grid">
       <div class="panel" id="qwenPanel"></div>
-      <div class="panel" id="shadowPanel"></div>
+      <div class="panel" id="modelsPanel"></div>
     </div>
     <div class="matchline" id="matchline"></div>
     <textarea id="note" placeholder="optional note — e.g. reference itself wrong, qwen nitpicking, borderline because…"></textarea>
@@ -207,18 +148,23 @@ function render() {
   });
 
   el('reveal').className = revealed ? 'open' : '';
-  el('blindHint').textContent = revealed ? '' : 'qwen + shadow hidden until you pick';
+  el('blindHint').textContent = revealed ? '' : 'qwen + models hidden until you pick';
   if (revealed) {
     el('qwenPanel').innerHTML = '<h3>Qwen judge '+vtag(c.qwenVerdict)+'</h3><div class="rationale">'+esc(c.qwenRationale)+'</div>';
-    const p = c.probs;
-    el('shadowPanel').innerHTML = '<h3>Shadow (decima) '+vtag(c.shadowVerdict)+'</h3>' +
-      '<div class="probs">wrong='+(p.wrong||0).toFixed(3)+' partial='+(p.partial||0).toFixed(3)+' correct='+(p.correct||0).toFixed(3)+'<br>expected level '+c.expectedLevel.toFixed(3)+(c.truncated?' · truncated':'')+'</div>';
+    el('modelsPanel').innerHTML = '<h3>Models</h3>' + (c.models || []).map(m => {
+      const p = m.probs || {};
+      return '<div class="model-row"><b>'+esc(m.label)+'</b> '+vtag(m.verdict)+
+        '<div class="probs">wrong='+(p.wrong||0).toFixed(3)+' partial='+(p.partial||0).toFixed(3)+' correct='+(p.correct||0).toFixed(3)+
+        ' · level '+(m.expectedLevel||0).toFixed(3)+(m.truncated?' · truncated':'')+'</div></div>';
+    }).join('');
     const comparable = COMPARABLE.indexOf(lab.verdict) >= 0;
     const agreeYouQwen = lab.verdict === c.qwenVerdict;
-    const agreeYouShadow = lab.verdict === c.shadowVerdict;
+    const modelChips = (c.models || []).map(m => {
+      const ok = lab.verdict === m.verdict;
+      return esc(m.label)+': <span class="'+(ok?'match-yes':'match-no')+'">'+(ok?'agree':'differ')+'</span>';
+    }).join(' · ');
     el('matchline').innerHTML = comparable
-      ? 'you vs qwen: <span class="'+(agreeYouQwen?'match-yes':'match-no')+'">'+(agreeYouQwen?'agree':'differ')+'</span>' +
-        ' · you vs shadow: <span class="'+(agreeYouShadow?'match-yes':'match-no')+'">'+(agreeYouShadow?'agree':'differ')+'</span>'
+      ? 'you vs qwen: <span class="'+(agreeYouQwen?'match-yes':'match-no')+'">'+(agreeYouQwen?'agree':'differ')+'</span> · ' + modelChips
       : '<span class="match-na">no comparison — you flagged this case as '+(lab.verdict === 'check' ? 'needing the source document' : 'unsure')+'</span>';
     el('note').value = lab.note || '';
   }
@@ -290,15 +236,3 @@ render();
 </script>
 </body>
 </html>
-"""
-
-def main():
-    cases = build_cases()
-    blob = json.dumps(cases, ensure_ascii=False).replace("</", "<\\/")
-    html = TEMPLATE.replace("__CASES_BLOB__", blob)
-    with open("verify.html", "w") as f:
-        f.write(html)
-    print(f"verify.html written: {len(cases)} cases, {len(html)//1024} KB")
-
-if __name__ == "__main__":
-    main()

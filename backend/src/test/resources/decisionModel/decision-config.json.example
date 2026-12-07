@@ -1,0 +1,46 @@
+{
+  "providers": [
+    {
+      "label": "decima-base-clean",
+      "engine": "local",
+      "model": "decima-base-clean-int8",
+      "skip": false
+    },
+    {
+      "label": "julia-1.5",
+      "engine": "local",
+      "model": "julia-1.5-onnx",
+      "skip": false
+    },
+    {
+      "label": "elephant-1",
+      "engine": "hosted",
+      "baseURL": "https://api.valarhq.ai",
+      "model": "elephant-1",
+      "apiKey": "${VALAR_API_KEY}",
+      "completionWindow": "standard",
+      "requestTimeoutSeconds": 60,
+      "skip": true,
+      "limit": 5
+    }
+  ],
+  "corpora": [
+    "decisionModel/corpus.json",
+    "decisionModel/vendor-decima-bench.json",
+    "decisionModel/parity-decima.json"
+  ],
+  "variants": [
+    "baseline",
+    "rubricInState",
+    "bareOptions",
+    "answerFirst",
+    "binaryStrict",
+    "binaryLenient"
+  ],
+  "sample": {
+    "rebuild": false,
+    "runs": 25,
+    "target": 100,
+    "judgeModelPrefix": "qwen"
+  }
+}

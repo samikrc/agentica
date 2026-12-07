@@ -45,10 +45,10 @@ object VLMCompareTest
 
     /** Paths to the PDFs to transcribe, resolved from test resources. */
     val pdfPaths: List[java.nio.file.Path] = List(
-        java.nio.file.Paths.get(getClass.getResource("/files/IT Support Analyst - India.pdf").toURI),
-        java.nio.file.Paths.get(getClass.getResource("/files/Even OPD Policy Document.pdf").toURI),
-        java.nio.file.Paths.get(getClass.getResource("/files/ind_nifty50.pdf").toURI),
-        java.nio.file.Paths.get(getClass.getResource("/files/nifty-50-whitepaper-2024.pdf").toURI)
+        java.nio.file.Paths.get(getClass.getResource("/eval/IT Support Analyst - India.pdf").toURI),
+        java.nio.file.Paths.get(getClass.getResource("/eval/Even OPD Policy Document.pdf").toURI),
+        java.nio.file.Paths.get(getClass.getResource("/eval/ind_nifty50.pdf").toURI),
+        java.nio.file.Paths.get(getClass.getResource("/eval/nifty-50-whitepaper-2024.pdf").toURI)
     )
 
     /**

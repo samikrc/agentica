@@ -129,7 +129,7 @@ class WorkspaceIndexerTest extends AnyFunSuite with BeforeAndAfterEach
     }
 
     test("converted sibling supersedes the raw document") {
-        val pdfSrc = Paths.get(getClass.getResource("/files/IT Support Analyst - India.pdf").toURI)
+        val pdfSrc = Paths.get(getClass.getResource("/eval/IT Support Analyst - India.pdf").toURI)
         Files.copy(pdfSrc, ws.resolve("doc.pdf"))
         // Write the converted Markdown afterwards so it is at least as new as the PDF.
         write("doc.md", "converted revenue commentary")
@@ -171,7 +171,7 @@ class WorkspaceIndexerTest extends AnyFunSuite with BeforeAndAfterEach
     // ── Review regression tests ──────────────────────────────────────────────
 
     test("deleting the converted sibling re-indexes the raw document and clears the alias") {
-        val pdfSrc = Paths.get(getClass.getResource("/files/IT Support Analyst - India.pdf").toURI)
+        val pdfSrc = Paths.get(getClass.getResource("/eval/IT Support Analyst - India.pdf").toURI)
         Files.copy(pdfSrc, ws.resolve("doc.pdf"))
         write("doc.md", "converted commentary")
         indexer.refresh(ws, None)
@@ -250,7 +250,7 @@ class WorkspaceIndexerTest extends AnyFunSuite with BeforeAndAfterEach
     }
 
     test("an oversized fresh sibling does not supersede the raw document") {
-        val pdfSrc = Paths.get(getClass.getResource("/files/IT Support Analyst - India.pdf").toURI)
+        val pdfSrc = Paths.get(getClass.getResource("/eval/IT Support Analyst - India.pdf").toURI)
         Files.copy(pdfSrc, ws.resolve("doc.pdf"))
         // Over the 2 MB cap: neither arm can serve the sibling, so the PDF's
         // own text layer must stay indexed instead of being dropped.

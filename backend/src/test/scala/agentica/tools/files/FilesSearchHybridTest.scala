@@ -332,7 +332,7 @@ class FilesSearchHybridTest extends AnyFunSuite with BeforeAndAfterEach
     }
 
     test("unextractable markdown sibling does not supersede an office document") {
-        Files.copy(getClass.getResourceAsStream("/files/sample.docx"), ws.resolve("sample.docx"))
+        Files.copy(getClass.getResourceAsStream("/eval/sample.docx"), ws.resolve("sample.docx"))
         Files.write(ws.resolve("sample.md"), Array[Byte](0, 1, 2))
         Files.setLastModifiedTime(ws.resolve("sample.md"),
             java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 2000))

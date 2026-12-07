@@ -15,7 +15,7 @@ import org.scalatest.funsuite.AnyFunSuite
  *
  *  The provider sweep is read from a JSON config file:
  *    - `DOC_EVAL_CONFIG` system property / env var, or
- *    - `/eval-config.json` on the test classpath.
+ *    - `/eval/eval-config.json` on the test classpath.
  */
 abstract class EvalSuite extends AnyFunSuite
 {
