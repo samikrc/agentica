@@ -7,7 +7,7 @@ set -euo pipefail
 #   cd /home/samik/git/myprojects/agentica/backend
 #   ./src/test/resources/run-eval-loop.sh
 #
-# The script updates src/test/resources/eval-config.json for each provider,
+# The script updates src/test/resources/eval/eval-config.json for each provider,
 # runs the suite, and writes per-provider Maven console diagnostics to
 # logs/eval-<label>.log. Eval result artifacts are written by the harness to
 # the per-run tree under the Agentica application logs directory.
@@ -43,7 +43,7 @@ if [[ -f "${SCRIPT_DIR}/local.conf" ]]; then
 fi
 LM_STUDIO_URL="${LM_STUDIO_URL:-http://192.168.2.126:1234}"
 
-CONFIG_FILE="src/test/resources/eval-config.json"
+CONFIG_FILE="src/test/resources/eval/eval-config.json"
 LOG_DIR="logs"
 mkdir -p "${LOG_DIR}"
 

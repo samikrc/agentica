@@ -112,7 +112,7 @@ class TextExtractorTest extends AnyFunSuite
 
     test("PDF text layer is extracted from the fixture") {
         withTempDir { dir =>
-            val pdf = copyFixture("/files/IT Support Analyst - India.pdf", dir, "doc.pdf")
+            val pdf = copyFixture("/eval/IT Support Analyst - India.pdf", dir, "doc.pdf")
             val text = TextExtractor.extract(pdf)
             assert(text.isDefined, "PDF text layer should be extractable")
             assert(text.get.trim.nonEmpty)
@@ -121,7 +121,7 @@ class TextExtractorTest extends AnyFunSuite
 
     test("PPTX slide text is extracted from the fixture") {
         withTempDir { dir =>
-            val pptx = copyFixture("/files/sample.pptx", dir, "sample.pptx")
+            val pptx = copyFixture("/eval/sample.pptx", dir, "sample.pptx")
             val text = TextExtractor.extract(pptx)
             assert(text.isDefined, "PPTX text should be extractable")
             assert(text.get.contains("--- slide 1 ---"))
@@ -130,7 +130,7 @@ class TextExtractorTest extends AnyFunSuite
 
     test("DOCX paragraph text is extracted from the fixture") {
         withTempDir { dir =>
-            val docx = copyFixture("/files/sample.docx", dir, "sample.docx")
+            val docx = copyFixture("/eval/sample.docx", dir, "sample.docx")
             val text = TextExtractor.extract(docx)
             assert(text.isDefined, "DOCX text should be extractable")
             assert(text.get.trim.nonEmpty)

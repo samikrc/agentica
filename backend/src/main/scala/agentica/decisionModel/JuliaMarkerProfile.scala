@@ -46,7 +46,7 @@ class JuliaMarkerProfile(
      *  @return Token ids without special tokens.
      */
     private def encodeText(tokenizer: HuggingFaceTokenizer, text: String): Array[Long] =
-        tokenizer.encode(text.replace(DecisionModel.MaskToken, " "), false, false).getIds
+        tokenizer.encode(text.replace(InternalDecisionModel.MaskToken, " "), false, false).getIds
 
     /**
      *  Serialises one request into the Julia marker layout: `<bos>` + typed question
@@ -71,7 +71,7 @@ class JuliaMarkerProfile(
         val stateIds  = encodeText(tokenizer, state).map(_.toInt)
         val optionIds = options.map(x => encodeText(tokenizer, " " + x).map(_.toInt))
 
-        var opts = optionIds.map(x => Array(maskId.toInt) ++ x.take(DecisionModel.MaxOptionTokens))
+        var opts = optionIds.map(x => Array(maskId.toInt) ++ x.take(InternalDecisionModel.MaxOptionTokens))
         var budget = headLength - opts.map(_.length).sum
         if (budget < 16)
         {

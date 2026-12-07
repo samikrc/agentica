@@ -10,24 +10,25 @@
 
 ## 1. Overview
 
-Agentica is investigating an in-process, CPU-run decision model for bounded
-judgments: whether an answer passes an evaluation, whether retrieval should
-continue, which corpus or next action to choose, and whether context should be
-compacted. A decision model returns probabilities over caller-supplied options;
+Agentica is investigating a decision model — an in-process CPU runtime or a
+hosted decision-model API — for bounded judgments: whether an answer passes an
+evaluation, whether retrieval should continue, which corpus or next action to
+choose, and whether context should be compacted. A decision model returns probabilities over caller-supplied options;
 it does not generate the answer or replace the agent LLM. The intended benefit
 is a local, comparatively cheap control signal, but only if its *real-task*
 errors, calibration, latency, and licensing meet the needs of the particular
 decision point.
 
-**Working choice:** `decima-base-clean-int8` is the leading **shadow-mode
-candidate**, not an approved production judge. It is the strongest of the
-license-conscious candidates on our small Agentica-specific corpus (23/31),
-has no observed choice-order flips, and has a vendor-disclosed training set
-without non-commercial datasets. Its 428/992 exact matches on our SO-Arena
-subset, substantial input truncation, and CPU latency rule out a broader
-"general decision model works out of the box" claim. Keep the LLM judge and
-existing deterministic checks authoritative until representative, labeled
-shadow data supports a narrower handoff.
+**Working choice: the decision model is not adopted for eval judging (AG-64).**
+Human adjudication (§5.6) shows the hosted `elephant-1` tracking document-grounded
+judgment at 15/16 questions (baseline rendering, 48/50 answers), but the qwen judge
+tracks it at only 8/16 because it judges against the reference alone. The actionable
+gap is the eval judge's grounding, not model insertion; the backtest tooling is
+retained for other decision shapes. For those shapes, local
+`decima-base-clean-int8` remains the license-clean default where offline inference
+is required, with the capability ceiling and truncation caveats of §5.2 and §5.9.
+Keep the LLM judge and existing deterministic checks authoritative until
+representative, labeled data supports a narrower handoff.
 
 ---
 
@@ -100,7 +101,7 @@ be plotted as a SO-Arena or JevBench leaderboard entry.
 
 ## 3. Runtime and Correctness
 
-The public [DecisionModel API](../backend/src/main/scala/agentica/decisionModel/DecisionModel.scala)
+The public [InternalDecisionModel API](../backend/src/main/scala/agentica/decisionModel/InternalDecisionModel.scala)
 accepts `DecisionRequest(kind, state, question, options)` with 2-20 options
 and returns probabilities keyed by stable option ID, winner, optional expected
 score level, state-truncation flag, model ID, and latency. `noul` requires
@@ -131,7 +132,7 @@ small, base-clean, and base across choice, noul, score, and edge cases with
 maximum probability difference below 0.02 on the tested fixtures. A matching
 ONNX tensor signature alone is **not** evidence of behavioral parity.
 See [JuliaVendorReferenceTest](../backend/src/test/scala/agentica/decisionModel/JuliaVendorReferenceTest.scala)
-and [DecimaONNXParityTest](../backend/src/test/scala/agentica/decisionModel/DecimaONNXParityTest.scala).
+and [LocalDecisionModelParityTest](../backend/src/test/scala/agentica/decisionModel/LocalDecisionModelParityTest.scala).
 
 **Important behavioral difference:** the vendor's decima serving path rejects
 over-budget states; our profile truncates the state and reports `truncated`.
@@ -144,13 +145,23 @@ production policy for consequential judgments.
 ## 4. Experiments
 
 The reusable [DecisionBakeoffMain](../backend/src/test/scala/agentica/decisionModel/DecisionBakeoffMain.scala)
-runs any set of model folders over a corpus-shaped JSON fixture. It records
+runs every provider configured in `src/test/resources/decisionModel/decision-config.json` — local ONNX folders
+and hosted endpoints alike, through the shared `Decider` contract — over every
+configured corpus. It records
 exact-match accuracy per family, mean probability of the gold option
 (`mean p(gold)`), one cyclic option-rotation trial per **choice** item, model
 reported state truncation, and per-request p50/p95 latency after two warmups.
 Neither `noul` nor ordered `score` is rotated. This is **one** rotation, not a
 comprehensive permutation reliability test; no missing-answer/null probe has
 been run.
+
+The primary results in §5 come from the companion
+[DecisionJudgeBacktest](../backend/src/test/scala/agentica/decisionModel/DecisionJudgeBacktest.scala):
+it builds a frozen sample of real qwen-judged eval answers, then runs six
+renderings of the same score-3/binary judgment through every configured model —
+local ONNX folders and hosted endpoints alike — and reports agreement, per-class
+recall, calibration ordering and latency per case. The sample and renderings are
+described in §5.1; the corpus benchmarks remain in §5.9.
 
 | Corpus | Cases and preparation | What it can answer |
 |---|---|---|
@@ -174,11 +185,223 @@ the extractor and aggregate results are the reproducible interface.
 
 ## 5. Results
 
-Counts below are exact-match decisions from the JVM bake-off, not official
-vendor or SO-Arena scores. Model IDs are `julia-1.5`, `decima-small-int8`,
-`decima-base-clean-int8`, and `decima-base-int8` respectively.
+The primary results are from the **judge backtest**: a frozen sample of real
+eval judgments replayed through every candidate model under six renderings. The
+AG-63 corpus bake-off is retained in §5.9 because §7 still cites it for decision
+shapes the judge sample does not exercise (routing, retrieval stopping,
+compaction, conflict detection).
 
-### 5.1 Agentica corpus (31)
+### 5.1 Method: frozen sample, models and renderings
+
+The sample is built from the last 25 qwen-judged eval runs (59 provider
+sweeps): judged answers are harvested, identical (document, question, answer)
+triples deduplicated, and 100 cases sampled minority-first (wrong → partial →
+correct, round-robin across questions) so scarce classes are represented and
+every question contributes equally. Composition: **9 wrong, 53 partial, 38
+correct** across 22 questions in 2 documents; no identical answer was judged
+with conflicting verdicts. The same frozen sample and case order are used for
+every model and rendering; the local models are deterministic.
+
+| Model | Engine | Context | Notes |
+|---|---|---|---|
+| `decima-base-clean-int8` | local ONNX | 512 state tokens | License-clean AG-63 candidate |
+| `julia-1.5-onnx` | local ONNX | 1024 tokens | Marker-profile baseline |
+| `elephant-1` | hosted Valar Decisions API | 16K tokens | Billed per decision; network latency |
+
+| Rendering | Kind | What it isolates |
+|---|---|---|
+| `baseline` | score-3 | Judge-order triple with rubric-compressed option descriptions |
+| `rubricInState` | score-3 | Whether making the judge's rules visible changes behaviour |
+| `bareOptions` | score-3 | How much the option descriptions contribute |
+| `answerFirst` | score-3 | Truncation position (candidate answer protected from the tail cut) |
+| `binaryStrict` | noul | Fully correct vs partial-or-wrong (acceptability) |
+| `binaryLenient` | noul | Fundamentally wrong vs not (pre-filter) |
+
+Metrics: agreement with the qwen judge; **partial recall** (of qwen-partial
+cases, how many the model also calls partial) and its complement **leniency**
+(partial→correct), which dominate the error budget; per-class recall; mean
+expected level per qwen class (calibration ordering); for binary variants,
+recall of the flagged class and false alarms on the other.
+
+### 5.2 Score-3 renderings
+
+Cells: `agreement · partial recall · leniency · wrong recall · correct recall`.
+
+| Rendering | decima-base-clean | elephant-1 | julia-1.5 |
+|---|---|---|---|
+| baseline | 40/100 · 4/53 · 47 · 4/9 · 32/38 | **57/100 · 10/53 · 42 · 9/9 · 38/38** | 31/100 · 3/53 · 39 · 5/9 · 23/38 |
+| rubricInState | 36/100 · 4/53 · 42 · 5/9 · 27/38 | **68/100 · 24/53 · 28 · 9/9 · 35/38** | 33/100 · 21/53 · 7 · 6/9 · 6/38 |
+| bareOptions | 39/100 · 2/53 · 51 · 2/9 · 35/38 | 50/100 · 3/53 · 48 · 9/9 · 38/38 | 46/100 · 11/53 · 42 · 0/9 · 35/38 |
+| answerFirst | 39/100 · 3/53 · 46 · 5/9 · 31/38 | 56/100 · 10/53 · 43 · 9/9 · 37/38 | 31/100 · 4/53 · 40 · 4/9 · 23/38 |
+
+1. **The hosted model is materially better.** elephant-1 reaches 57/100 at
+   baseline — above both local models — with perfect wrong and correct recall
+   (9/9, 38/38). Its only weak class is partial (10/53), the boundary every
+   model misses.
+2. **The rubric channel works only for the instruction-capable model.**
+   `rubricInState` lifts elephant-1 from 57 to **68/100**, partial recall 10→24,
+   leniency 42→28, while keeping correct recall at 35/38 and wrong at 9/9. For
+   decima the same text changes nothing (4→4 partial recall); for julia it moves
+   the operating point instead of improving discrimination (partial 21/53 but
+   correct recall collapses 23→6). Adding rules helps only where the model can
+   use them. Against human labels (§5.6), however, baseline beats `rubricInState`
+   (48 vs 41 case-level): the rubric text converges toward qwen's over-strictness,
+   not toward correctness.
+3. **Local models are at a capability ceiling for this task.** Across all four
+   renderings decima stays at 36–40/100 agreement and julia at 31–46/100;
+   removing the option descriptions (`bareOptions`) degrades decima to 2/53
+   partial recall, so the descriptions contribute but cannot carry the
+   capability. This rules out both the 512-token budget and the rubric channel
+   as explanations.
+4. **Julia's `bareOptions` 46/100 is a leniency trap, not a win.** It calls
+   35/38 correct and 0/9 wrong: the highest raw agreement among its variants,
+   with no useful signal on the classes that matter.
+
+### 5.3 Binary renderings
+
+| Rendering | decima-base-clean | elephant-1 | julia-1.5 |
+|---|---|---|---|
+| binaryStrict | 60/100 · caught 34/62 deficient · 12/38 false alarms | 58/100 · caught 20/62 · **0/38 false alarms** | 58/100 · caught 29/62 · 9/38 |
+| binaryLenient | 13/100 · caught 3/9 wrong · 81/91 false alarms | **97/100 · 9/9 · 3/91** | 18/100 · 8/9 · 81/91 |
+
+- **binaryLenient is not a broken framing.** elephant-1 reaches 97/100, catches
+  all nine wrong answers and falsely flags three of 91 non-wrong ones. The local
+  models' collapse to "fundamentally wrong" on ~82/100 cases is an
+  out-of-distribution rendering artifact, not a property of the question shape.
+- **binaryStrict trades recall for precision.** elephant-1 never flags a correct
+  answer (0/38) but catches only 20/62 deficient ones (9 wrongs + 11 partials).
+  decima catches 34/62 at the cost of 12 false alarms. As an advisory
+  "human, look here" flag, elephant's precision-first profile is preferable; as
+  a gate, neither is sufficient.
+
+### 5.4 Calibration ordering
+
+Mean expected level by qwen class (0 = wrong … 2 = correct):
+
+| Model | baseline | rubricInState | monotone |
+|---|---|---|---|
+| elephant-1 | 0.102 / 1.592 / 1.838 | 0.062 / 1.476 / 1.812 | yes, wide separation |
+| julia-1.5 | 0.952 / 1.190 / 1.235 | 0.743 / 0.838 / 0.865 | yes, compressed |
+| decima-base-clean | 0.953 / 1.461 / 1.366 | 0.867 / 1.250 / 1.220 | **no** (partial > correct) |
+
+Only elephant-1's probabilities order the classes with usable separation;
+decima's are not monotone, so no threshold on its expected level is meaningful.
+This is ordering, not calibration: ECE/reliability against human labels is
+still unmeasured (§5.8).
+
+### 5.5 Head-to-head and residual weakness
+
+On the 25 cases where decima and elephant-1 disagree at baseline, elephant-1
+matches qwen 20 times, decima 3, neither 2. Against julia the split is 29 vs 3
+(37 disagreements). The hosted model dominates pairwise, not just on aggregate.
+
+The remaining error is concentrated and systematic: in the best variant
+(elephant-1 `rubricInState`) **28 of 53 qwen-partials are still called
+correct**, clustered in completeness-heavy questions — claims-process items
+(4), Exhibit 10 rolling returns (4), contact methods (3), Exhibit 15 turnover
+(3). These are the cases where qwen's rubric counts missing list items; even an
+instruction-capable model does not fully operationalize item counting from a
+paragraph of rules.
+
+### 5.6 Human adjudication and transcription errors
+
+A 50-case subset of the frozen sample was adjudicated by the project owner against
+the source documents — not against the reference answer — with the blind-first
+`verify.html` UI: the reviewer commits a verdict before seeing qwen's or any model's
+output. Two cases whose answers carry correct values but a mis-transcribed chart
+label (`Nov-24` instead of `Mar-24`) were corrected to `correct` after the
+transcription check below. Adjusted distribution: **40 correct, 3 partial, 7 wrong**.
+
+The labels are **not 50 independent observations**: the 50 answers cover 20 distinct
+questions (one answered 5×, three 4×, five 3×, seven 2×, four once). Case-level
+agreement overweights repeated questions, so the per-question view over the 16
+questions with unanimous human labels is the fairer estimate.
+
+| Rater | case-level (50 answers) | per-question (16 unanimous) |
+|---|---|---|
+| elephant-1 (baseline) | 48/50 | **15/16** |
+| decima-base-clean | 38/50 | 12/16 |
+| julia-1.5 | 33/50 | 10/16 |
+| qwen judge | 26/50 | **8/16** |
+
+Qwen's disagreement is systematic, not random: 21 of its 22 case-level errors are
+"human correct → qwen partial", concentrated in three questions (claims process,
+About Nifty 50, annual OPD cover). The reviewer's notes repeat the same reason: the
+extra information is in the document but not in the reference answer. Qwen judges
+against the reference alone, so it penalises document-grounded additions it cannot
+verify; the models' apparent leniency was mostly *correct* leniency.
+
+Against human truth the rendering conclusion also changes: **baseline beats
+`rubricInState`** for elephant-1 (48 vs 41 case-level), because the rubric text
+pushes the model toward qwen's over-strictness rather than toward correctness.
+`binaryLenient` for elephant-1 reaches **50/50** on the labeled subset — a perfect
+"fundamentally wrong" pre-filter.
+
+**Transcription versus answering errors.** Checking the suspect cases against the
+converted Markdown and the hand-verified `nifty-50-whitepaper-2024.facts.json` split
+the error sources:
+
+- **c040 / c084 (Nov-24 instead of Mar-24): VLM transcription error.** The Markdown
+  contains `| Nov-24 | 2775 | 522 |`; the facts file records the last Exhibit 17
+  point as **Mar-24** with index-fund AUM 522 (and 2775 as the ETF-series
+  distractor). Values are right; the axis label was misread. The answering model
+  faithfully quoted the Markdown.
+- **c022 (11.07% universe weight): answering-model error.** The Markdown has 27.91%
+  correctly in Exhibit 4's universe column; 11.07% comes from Exhibit 5 (a
+  single-stock maximum and the table total). The model picked the wrong column.
+- **c088 (missing footnote): VLM omission.** The Markdown lacks the Exhibit 4
+  footnote on 1995 full-market-cap versus 2024 free-float weights, so the answer
+  correctly reported its absence from what it was given.
+
+Two of the three investigated failures originate in transcription, not generation.
+Date/number mismatches in eval results should therefore be checked against the
+Markdown before being treated as model fabrication.
+
+**Decision: the decision model is not adopted for eval judging.** The hosted model
+tracks document-grounded human judgment closely (15/16 questions), but that argues
+for fixing the *judge's grounding*, not for inserting a second model into the judge
+path. The backtest tooling is retained as reusable infrastructure for other decision
+shapes.
+
+### 5.7 Latency, truncation and cost
+
+| Model | p50 | p95 | max | truncated (baseline) |
+|---|---|---|---|---|
+| julia-1.5 | 751 ms | 2,428 ms | 3,838 ms | 0/100 |
+| decima-base-clean | 2,609 ms | 5,256 ms | 5,542 ms | 11/100 |
+| elephant-1 | 12,385 ms | 30,175 ms | 35,520 ms | 0/100 |
+
+The hosted model removes the truncation problem (16K context) but is ~5× slower
+than decima and ~16× slower than julia. A full six-variant run over 100 cases is
+600 billed decisions and took ~70 minutes with two workers at the default
+`standard` completion window; `priority`/`asap` may trade cost for latency. This
+confines the hosted model to batch/offline judging, not interactive gates.
+
+### 5.8 Caveats
+
+- **qwen is the reference, not ground truth.** Agreement measures tracking of
+  that judge, which is itself an LLM. A 50-case subset is now human-adjudicated
+  (§5.6), and it shows qwen agreeing with the human only 26/50; the remaining 50
+  cases are unlabeled.
+- **The sample is clustered and small.** 100 cases over 22 questions; repeated
+  questions are not independent observations, and per-class counts (9 wrong) are
+  thin.
+- **One run per model.** Local models are deterministic; the hosted model was
+  run once, so its variance is unmeasured.
+- **The rendering is not the full judge prompt.** It carries the verdict
+  definitions and a compressed rule set, not the item-counting/exact-value
+  procedures; a fully rubric-faithful rendering may behave differently.
+- **One decima case shifted after the ONNX Runtime upgrade** (partial recall
+  5/53 → 4/53), consistent with numerics moving within the 0.02 parity tolerance.
+
+### 5.9 Corpus benchmarks (AG-63 bake-off)
+
+Retained for the decision shapes the judge sample does not exercise. Counts are
+exact-match decisions from the JVM bake-off, not official vendor or SO-Arena
+scores. Model IDs are `julia-1.5`, `decima-small-int8`, `decima-base-clean-int8`,
+and `decima-base-int8` respectively.
+
+#### 5.9.1 Agentica corpus (31)
 
 | Family | Julia | Small | Base-clean | Base |
 |---|---:|---:|---:|---:|
@@ -206,7 +429,7 @@ training sets, model capacity, tokenization, and other recipe details differ
 between small and base, and 31 items cannot establish parity of base and
 base-clean on real inputs.
 
-### 5.2 Decima vendor sample (75)
+#### 5.9.2 Decima vendor sample (75)
 
 | Suite | Julia | Small | Base-clean | Base |
 |---|---:|---:|---:|---:|
@@ -226,7 +449,7 @@ still obtains 20/25 on this XNLI slice, but 25 items do not validate a
 general zero-shot NLI capability. These results do not overturn the
 Agentica-corpus result or select the production model.
 
-### 5.3 SO-Arena subset (992)
+#### 5.9.3 SO-Arena subset (992)
 
 | Family/tier | Julia | Small | Base-clean | Base |
 |---|---:|---:|---:|---:|
@@ -266,7 +489,7 @@ selection, transformed questions, truncation policy, and single
 rotation differ; the aggregate 43-52% here is not an SO-Arena
 Capability or Reliability score.
 
-### 5.4 Latency and confidence
+#### 5.9.4 Latency and confidence
 
 The evaluated mmBERT-base encoder is substantially larger than the
 e5-small encoder (approximately 321M vs 122M total parameters); larger
@@ -289,32 +512,39 @@ false-stop costs, and thresholds on held-out real data.
 
 ## 6. Decisions and Risks
 
-1. **Keep `decima-base-clean-int8` as the provisional shadow candidate.**
-   It leads our constructed Agentica set and avoids the vendor's
-   disclosed non-commercial training-data sets. This is a research
-   choice, not authorization to replace the LLM judge or automate
-   safety-critical decisions.
-2. **Keep decima-small and Julia as baselines; retain decima-base as
-   an ablation only.** The base family shares a scorer contract with
-   small but not the same encoder or training provenance. Reconsider
-   selection if real-data metrics disagree with the 31-case set.
-3. **Treat model license and training provenance separately.** Decima
-   artifacts are labeled Apache-2.0, but small/base (and
-   base-derived agent) disclose non-commercial source datasets.
-   Base-clean explicitly excludes such datasets, per its model card.
-   Whether source-data restrictions attach to weights is legally
-   unsettled; this is a conservative engineering choice, not legal
-   advice. Verify the exact pinned artifact, upstream base license,
-   and provenance before redistribution/commercial shipping.
-4. **Do not silently act on truncated states.** The JVM currently
-   exposes a truncation flag; upstream decima serving rejects such
-   requests. Any production path must fail, summarize/window with
-   validation, or escalate to the LLM instead of trusting the cut-off
-   prediction.
-5. **No generic mmBERT-small model is available to drop in.**
-   Training one would require its own data provenance, calibration,
-   export, and independent parity/capability evaluation. There is no
-   current latency requirement that justifies starting that project.
+1. **Do not adopt the decision model for eval judging (AG-64 closed).** The
+   human-adjudicated subset (§5.6) shows the hosted `elephant-1` tracking
+   document-grounded judgment at 15/16 questions (baseline rendering, 48/50
+   answers), while the qwen judge tracks it at 8/16 because it sees only the
+   reference. That gap is a judge-grounding problem: fix the judge (document-
+   grounded rubric or evidence) rather than inserting a second model into the
+   path. The backtest tooling stays as reusable infrastructure for other shapes.
+2. **Local models remain usable only for narrower shapes.**
+   `decima-base-clean-int8` stays the license-clean local default for offline
+   experiments and the `binaryStrict` advisory flag (60/100, 34/62 deficient
+   caught), but the judge backtest shows a capability ceiling for score-3
+   judging: no local rendering exceeds 40/100 agreement.
+3. **Keep decima-small and Julia as baselines; retain decima-base as an
+   ablation only.** The base family shares a scorer contract with small but not
+   the same encoder or training provenance. Reconsider selection if real-data
+   metrics disagree with the frozen-sample results.
+4. **Treat model license and training provenance separately.** Decima artifacts
+   are labeled Apache-2.0, but small/base (and base-derived agent) disclose
+   non-commercial source datasets. Base-clean explicitly excludes such datasets,
+   per its model card. Whether source-data restrictions attach to weights is
+   legally unsettled; this is a conservative engineering choice, not legal
+   advice. Verify the exact pinned artifact, upstream base license, and
+   provenance before redistribution/commercial shipping.
+5. **Do not silently act on truncated states.** The JVM exposes a truncation
+   flag; upstream decima serving rejects such requests. The hosted model removes
+   truncation (16K context, 0/100 truncated), but any local production path must
+   fail, summarize/window with validation, or escalate to the LLM instead of
+   trusting the cut-off prediction.
+6. **No generic mmBERT-small model is available to drop in.** Training one would
+   require its own data provenance, calibration, export, and independent
+   parity/capability evaluation. The hosted model now covers the score-3 judge
+   shape; a local model for it would need fine-tuning on judge data, not merely
+   a larger context.
 
 ---
 
@@ -322,13 +552,14 @@ false-stop costs, and thresholds on held-out real data.
 
 AG-19 defines the decision model as the memory control plane (write path, read
 path) plus bounded eval judgments. The assessment below is a **pre-implementation
-judgment from the evidence in §5**, not a test result. It deliberately narrows
-AG-19's "control plane" framing to what the current evidence supports.
+judgment from the evidence in §5** — the judge backtest in §5.1–5.8 and the
+corpus benchmarks in §5.9 — not a test result. It deliberately narrows AG-19's
+"control plane" framing to what the current evidence supports.
 
 | Decision point | Ticket | Shape | Placement | Evidence we have | Verdict |
 |---|---|---|---|---|---|
-| Eval pass/fail + rubric score | AG-64 (also AG-28) | `noul`, `score` | Batch/async judge seam | 9/10 eval family; 13/15 `noul`; 4/5 `score` | **Strongest fit — start here** |
-| Completion verification | AG-58 | `noul`, advisory | Turn end | Same `noul` evidence | Plausible as an advisory tier behind deterministic checks |
+| Eval pass/fail + rubric score | AG-64 (also AG-28) | `noul`, `score` | Batch/async judge seam | Human labels: elephant-1 48/50 answers (15/16 questions) vs qwen 26/50 (8/16) (§5.6); elephant-1 `binaryLenient` 50/50 on the labeled subset | **Not adopted — fix judge grounding instead (AG-64 closed)** |
+| Completion verification | AG-58 | `noul`, advisory | Turn end | elephant-1 `binaryLenient` 97/100, 9/9 wrong caught, 3/91 false alarms (§5.3) | Plausible as an advisory tier behind deterministic checks |
 | Adaptive retrieval stopping | AG-65 | `noul`/`choice` | Per retrieval round | 7/10 `retrieval_stopping` | Promising, unproven — shadow before gating |
 | Corpus routing | AG-65 | `choice` | Per round | Failed both routing cases (0/2); SO-Arena intent-hard 34% | **Weak/negative — needs its own corpus** |
 | Chunk relevance pruning | AG-59 | per-chunk binary | Per chunk, high volume | SO-Arena retrieval 53/50/22%; no query+chunk test | **No supporting evidence — do not build the gate yet** |
@@ -340,24 +571,30 @@ AG-19's "control plane" framing to what the current evidence supports.
 
 **Cross-cutting constraints that override per-decision verdicts**
 
-1. **The 512-token state budget hits exactly the high-value decisions.** AG-59
-   (query + chunk), AG-64 (full eval answers), AG-49 (transcripts) and AG-53
-   (diffs) all exceed it; we already observe 35% truncation on SO-Arena. Any
-   long-input consumer needs a summarize/window-with-validation path or a
-   longer-context model before its accuracy numbers mean anything.
-2. **Latency placement differs by consumer.** Acceptable for shadow mode,
-   batch eval, and background checks; marginal for per-chunk gates (AG-59) and
-   tight per-tool-call loops.
-3. **Calibration is unmeasured.** Every planned gate thresholds probabilities,
-   so ECE/reliability on real data must precede promotion.
+1. **The 512-token budget is a local-model constraint, not a task constraint.**
+   AG-59 (query + chunk), AG-64 (full eval answers), AG-49 (transcripts) and
+   AG-53 (diffs) all exceed it locally; decima truncated 11/100 judge cases and
+   35% of SO-Arena. The hosted elephant-1 (16K) truncates nothing, but only at
+   network latency and per-call cost. A local long-input consumer still needs a
+   summarize/window-with-validation path or a longer-context model.
+2. **Latency placement differs by consumer.** Local models suit shadow mode,
+   batch eval, and background checks; the hosted model is batch-only (~12.4 s
+   p50, p95 30 s) and unsuitable for per-chunk gates (AG-59) or tight
+   per-tool-call loops.
+3. **Calibration ordering is measured; calibration is not.** elephant-1's
+   probabilities are monotone with wide class separation (§5.4), but
+   ECE/reliability against human labels must still precede any thresholded gate.
 4. **Two planned shapes are untested.** Neither pairwise relevance
-   (query, chunk) nor fact conflict (fact, fact) appears in the current corpus;
-   concluding fitness for AG-59/AG-49 from today's numbers would be extrapolation.
+   (query, chunk) nor fact conflict (fact, fact) appears in the judge sample or
+   the corpora; concluding fitness for AG-59/AG-49 from today's numbers would be
+   extrapolation.
 
-**Recommended sequencing.** AG-64 shadow judge → long-state experiment →
+**Recommended sequencing.** Eval-judge grounding (document-aware rubric, its own
+ticket) → AG-58 advisory completion check (hosted `binaryLenient` evidence) →
 AG-65 adaptive stopping (shadow) → dedicated chunk-relevance and fact-conflict
-corpora → only then AG-59 and write-path gating → memory work (AG-49/57/50/61).
-AG-61 arrives with prospective memory (AG-50), not before.
+corpora → only then AG-59 and write-path gating → memory work
+(AG-49/57/50/61). AG-61 arrives with prospective memory (AG-50), not before.
+Long-state/context work is needed only if a local model is required.
 
 ---
 
@@ -384,7 +621,9 @@ AG-61 arrives with prospective memory (AG-50), not before.
    contention, model order, warmup, request size and options; report
    p50/p95 and memory footprint by family and kind. Determine whether
    ~0.5 s short-input and ~1.9 s SO-Arena p50 for base-clean matter
-   for the proposed asynchronous vs synchronous placements.
+   for the proposed asynchronous vs synchronous placements. For the hosted
+   model, measure network latency distribution and completion-window effects
+   (`standard` vs `priority`/`asap`).
 5. **If real data expose a quality or latency bottleneck, scope training
    under AG-65.** Compare license-clean mmBERT-small and base-clean
    under controlled training/eval splits, including a with/without
@@ -435,7 +674,7 @@ tokenizer, and a `model.json` descriptor selecting the profile:
 - Julia family: `model.onnx`, `tokenizer.json`, and `model.json` with
   `"profile": "julia-marker"` plus `maxLength`/`headLength`.
 - A candidate with a different tensor contract needs a new
-  `DecisionModelProfile` implementation registered in `DecisionModel.load`
+  `DecisionModelProfile` implementation registered in `InternalDecisionModel.load`
   first; everything below still applies unchanged.
 
 **Step 2 — generate reference fixtures with the vendor's own runtime.**
@@ -455,31 +694,38 @@ family, write the equivalent generator against that vendor's reference code
 (see `gen_parity.py` for the Julia example). Python tooling dependencies:
 `backend/src/main/python/requirements.txt`.
 
-**Step 3 — prove numerical parity before benchmarking.** Add the
-`(model folder, fixture resource)` pair to the `variants` list in
-[DecimaONNXParityTest](../backend/src/test/scala/agentica/decisionModel/DecimaONNXParityTest.scala)
-(one line for decima-family models) and run the suite. JVM probabilities must
+**Step 3 — prove numerical parity before benchmarking.** Add a
+`DistributionModel(folder, fixture, tolerance)` entry to `distributionModels` in
+[LocalDecisionModelParityTest](../backend/src/test/scala/agentica/decisionModel/LocalDecisionModelParityTest.scala)
+(or an `InternalModel` entry when the fixture records internals), and run the
+suite. JVM probabilities must
 match the reference within 0.02 across every kind, sum to 1, and expose
 `expectedLevel` for score. A parity failure means tokenization, rendering,
 or config interpretation diverges — fix that first; bake-off numbers from an
 unvalidated integration are worthless. Tests cancel cleanly when artifacts
 are absent, so the suite stays green on machines without the models.
 
-**Step 4 — run the bake-off matrix**, one invocation per corpus with the
-incumbent included so the comparison is paired on identical items:
+**Step 4 — run the bake-off matrix**: add the candidate to `providers` in
+`decisionModel/decision-config.json` (created from the committed
+`decisionModel/decision-config.json.example`), list the corpora you want, and run once — the
+incumbent stays in the same config so every comparison is paired on
+identical items:
 
 ```bash
 mvn test-compile exec:exec -Dexec.classpathScope=test \
-  -Dexec.args="-classpath %classpath agentica.decisionModel.DecisionBakeoffMain --corpus decisionModel/corpus.json <new-model-folder> decima-base-clean-int8"
+  -Dexec.args="--enable-native-access=ALL-UNNAMED -classpath %classpath agentica.decisionModel.DecisionBakeoffMain"
 ```
 
-Repeat for `decisionModel/vendor-decima-bench.json` and the generated
-SO-Arena corpus. Compare against the baselines in §5, reading the caveats
+`corpora` selects the inputs: `decisionModel/corpus.json`,
+`decisionModel/vendor-decima-bench.json`, `decisionModel/parity-decima.json`
+(parity fixtures act as a reference-distribution benchmark with divergence
+metrics), and any generated SO-Arena corpus path. Compare against the
+baselines in §5.9, reading the caveats
 first: vendor-bench contamination for non-clean decima variants, the small
 hand-written Agentica corpus, exact-match vs official SO-Arena scoring, and
 the 512-token truncation confound. Judge decision quality (accuracy, mean
 p(gold), order flips) before latency; treat cross-run latency ratios as
-indicative only (§5.4).
+indicative only (§5.9.4).
 
 **Step 5 — selection is a licensing decision too.** Re-verify provenance of
 the exact pinned artifact before adopting anything; the bake-off answers
@@ -492,30 +738,34 @@ From `backend/`, with model folders installed under `AppDirs.modelsDir`:
 ```bash
 mvn test
 mvn test-compile exec:exec -Dexec.classpathScope=test \
-  -Dexec.args="-classpath %classpath agentica.decisionModel.DecisionBakeoffMain julia-1.5-onnx decima-small-int8 decima-base-clean-int8 decima-base-int8"
+  -Dexec.args="--enable-native-access=ALL-UNNAMED -classpath %classpath agentica.decisionModel.DecisionBakeoffMain"
 mvn test-compile exec:exec -Dexec.classpathScope=test \
-  -Dexec.args="-classpath %classpath agentica.decisionModel.DecisionBakeoffMain --corpus decisionModel/vendor-decima-bench.json julia-1.5-onnx decima-small-int8 decima-base-clean-int8 decima-base-int8"
+  -Dexec.args="--enable-native-access=ALL-UNNAMED -classpath %classpath agentica.decisionModel.DecisionJudgeBacktest"
 ```
 
-For SO-Arena, supply `--corpus <path-to-generated-so-arena-corpus.json>`
-with the same model folders. The extractor takes the pinned data archive
-directory containing `inputs.jsonl` and `answers.jsonl`; the full fixture
-and reports are local, not tracked. The runner writes
-`decision-bakeoff/bakeoff-report-<corpus-name>.{md,json}` under
-`AppDirs.dataDir`. **Each invocation overwrites that corpus's report**:
-run all comparison models in one invocation, or preserve each report
-before the next run. The current four-model comparison was reconstructed
-from earlier two-model, base-clean, and base-only report sets; only
-model-agnostic corpora and reference fixtures under `backend/src/test`
-are versioned. The historical local reports are not a durable CI artifact.
+Both tools read `decisionModel/decision-config.json` fresh from disk (a missing
+file is an error, never a silent example fallback); `providers` lists local folders and hosted
+endpoints, `corpora` the bake-off inputs, `variants`/`sample` the judge
+backtest settings. `--dry-run` prints the rendered request payloads without
+sending anything.
+
+For SO-Arena, add the generated corpus path to `corpora`. The extractor takes
+the pinned data archive directory containing `inputs.jsonl` and
+`answers.jsonl`; the full fixture and reports are local, not tracked. Runs
+write timestamped directories — `decision-bakeoff/<run-ts>/` and
+`decision-judge/<run-ts>/` under `AppDirs.dataDir` — so earlier results are
+never overwritten. Only model-agnostic corpora and reference fixtures under
+`backend/src/test` are versioned; run reports stay in the data directory and
+are not a durable CI artifact.
 
 ### 9.3 References
 
 Local sources:
 
-- [API and model loader](../backend/src/main/scala/agentica/decisionModel/DecisionModel.scala),
+- [API and model loader](../backend/src/main/scala/agentica/decisionModel/InternalDecisionModel.scala),
   [decima profile](../backend/src/main/scala/agentica/decisionModel/DecimaLateInteractionProfile.scala),
-  [bake-off runner](../backend/src/test/scala/agentica/decisionModel/DecisionBakeoffMain.scala).
+  [bake-off runner](../backend/src/test/scala/agentica/decisionModel/DecisionBakeoffMain.scala),
+  [judge backtest](../backend/src/test/scala/agentica/decisionModel/DecisionJudgeBacktest.scala).
 - [Agentica corpus](../backend/src/test/resources/decisionModel/corpus.json),
   [vendor sample](../backend/src/test/resources/decisionModel/vendor-decima-bench.json),
   [SO-Arena extractor](../backend/src/main/python/onnx/extract_so_arena.py),

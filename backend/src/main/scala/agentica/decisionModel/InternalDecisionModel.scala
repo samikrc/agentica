@@ -68,6 +68,22 @@ case class DecisionResult(
 )
 
 /**
+ *  Common contract for anything that answers a [[DecisionRequest]]: the embedded
+ *  [[InternalDecisionModel]] and the hosted [[HostedDecisionModel]] client. Harnesses depend
+ *  on this trait so a local model folder and a remote endpoint are interchangeable.
+ */
+trait Decider extends AutoCloseable
+{
+
+    /**
+     *  Runs one decision.
+     *  @param request The typed decision request; see [[DecisionRequest]] for per-kind contracts.
+     *  @return Probability distribution over the caller's option ids, plus metadata.
+     */
+    def decide(request: DecisionRequest): DecisionResult
+}
+
+/**
  *  In-process System One decision model: state + typed question + options in,
  *  probability distribution out. Instances load from a model folder containing
  *  `model.json` (profile descriptor) plus the profile's ONNX artifacts and tokenizer.
@@ -77,11 +93,11 @@ case class DecisionResult(
  *  Thread-safety: `decide` may be called concurrently; the tokenizer and the ONNX
  *  sessions are thread-safe for inference. Native memory is released by [[close]].
  */
-class DecisionModel private (
+class InternalDecisionModel private (
     private[decisionModel] val tokenizer: HuggingFaceTokenizer,
     private[decisionModel] val profile:   DecisionModelProfile,
     val modelId:                          String
-) extends AutoCloseable
+) extends Decider
 {
 
     /**
@@ -131,9 +147,9 @@ class DecisionModel private (
 }
 
 /**
- *  Loader for [[DecisionModel]] model folders.
+ *  Loader for [[InternalDecisionModel]] model folders.
  */
-object DecisionModel
+object InternalDecisionModel
 {
     /** Reserved marker token the Julia family places in front of every option. */
     private[decisionModel] val MaskToken = "<mask>"
@@ -147,7 +163,7 @@ object DecisionModel
      *  @return A ready-to-use model instance.
      *  @throws IllegalArgumentException if the folder is missing artifacts or the profile is unsupported.
      */
-    def load(dir: Path): DecisionModel =
+    def load(dir: Path): InternalDecisionModel =
     {
         val descriptorPath = dir.resolve("model.json")
         require(Files.exists(descriptorPath), s"model.json not found in $dir")
@@ -173,7 +189,7 @@ object DecisionModel
     }
 
     /** Loads the Julia marker profile from a model folder. @param dir Model folder. @param descriptor Parsed model.json. @param modelId Model identifier. @param env ONNX environment. @return A ready model instance. */
-    private def loadJulia(dir: Path, descriptor: ujson.Value, modelId: String, env: OrtEnvironment): DecisionModel =
+    private def loadJulia(dir: Path, descriptor: ujson.Value, modelId: String, env: OrtEnvironment): InternalDecisionModel =
     {
         val maxLength  = descriptor("maxLength").num.toInt
         val headLength = descriptor("headLength").num.toInt
@@ -191,11 +207,11 @@ object DecisionModel
             maxLength = maxLength,
             headLength = headLength
         )
-        new DecisionModel(tokenizer, profile, modelId)
+        new InternalDecisionModel(tokenizer, profile, modelId)
     }
 
     /** Loads the decima late-interaction profile from a model folder. @param dir Model folder. @param descriptor Parsed model.json. @param modelId Model identifier. @param env ONNX environment. @return A ready model instance. */
-    private def loadDecima(dir: Path, descriptor: ujson.Value, modelId: String, env: OrtEnvironment): DecisionModel =
+    private def loadDecima(dir: Path, descriptor: ujson.Value, modelId: String, env: OrtEnvironment): InternalDecisionModel =
     {
         val cfgPath = dir.resolve("decima.json")
         require(Files.exists(cfgPath), s"decima.json not found in $dir")
@@ -223,7 +239,7 @@ object DecisionModel
             ordGapW          = ord("ord_gap_w").arr.map(_.num).toArray,
             ordGapB          = ord("ord_gap_b").num
         )
-        new DecisionModel(newTokenizer(tokenizerPath), profile, modelId)
+        new InternalDecisionModel(newTokenizer(tokenizerPath), profile, modelId)
     }
 
     /**

@@ -1292,7 +1292,7 @@ Given the dependency graph, the recommended order is:
 - `ui/log-viewer.html` — dedicated log viewer page (opens via `window.open`)
 - `ui/js/log-viewer.js` — connects to `GET /log/stream` via **WebSocket**, renders/filters log lines, shows connection status, auto-reconnects
 - `ui/js/marked.min.js` — self-hosted Markdown renderer (JavaFX WebView compatible)
-- `scenarios/*.json` — golden scenario response scripts
+- `agent-replays/*.json` — golden scenario response scripts
 
 ### New persistence layer (Phase 2.5):
 - `session/AgentTurnStore.scala` — `init()`, `insert()`, `listForSession()`; steps as JSON column

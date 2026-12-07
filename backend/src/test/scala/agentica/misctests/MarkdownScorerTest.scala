@@ -96,7 +96,7 @@ class MarkdownScorerTest extends AnyFunSuite
         for ((file, pages) <- List("IT Support Analyst - India.pdf" -> 2, "Even OPD Policy Document.pdf" -> 8,
                                   "ind_nifty50.pdf" -> 2))
         {
-            val texts = MarkdownScorer.extractPDFPageTexts(Paths.get(getClass.getResource(s"/files/$file").toURI))
+            val texts = MarkdownScorer.extractPDFPageTexts(Paths.get(getClass.getResource(s"/eval/$file").toURI))
             assert(texts.size == pages, file)
             assert(texts.forall(_.trim.nonEmpty), file)
         }
@@ -251,7 +251,7 @@ class MarkdownScorerTest extends AnyFunSuite
 
     test("the whitepaper facts file loads, and untranscribed pages count as missing") {
         val facts = MarkdownScorer.loadFacts(
-            Paths.get(getClass.getResource("/files/nifty-50-whitepaper-2024.facts.json").toURI))
+            Paths.get(getClass.getResource("/eval/nifty-50-whitepaper-2024.facts.json").toURI))
         assert(facts.size == 50 && facts.map(_.id).distinct.size == 50)
         assert(facts.forall(f => f.page >= 2 && f.page <= 14))
         val report = MarkdownScorer.checkFacts(List("page one only"), facts)

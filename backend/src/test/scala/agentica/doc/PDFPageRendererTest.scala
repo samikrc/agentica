@@ -8,7 +8,7 @@ import java.nio.file.Paths
 /**
  *  Tests for [[PDFPageRenderer]] and the Vision ingestion pipeline.
  *
- *  Uses the fixture PDF at src/test/resources/files/IT Support Analyst - India.pdf.
+ *  Uses the fixture PDF at src/test/resources/eval/IT Support Analyst - India.pdf.
  *
  *  Covers:
  *  - PDFBox class initialisation (catches NoClassDefFoundError for LogManager)
@@ -18,7 +18,7 @@ import java.nio.file.Paths
 class PDFPageRendererTest extends AnyFunSuite
 {
 
-    private val pdfResource = "/files/IT Support Analyst - India.pdf"
+    private val pdfResource = "/eval/IT Support Analyst - India.pdf"
 
     /** Resolves the PDF fixture used by rendering tests. */
     private def pdfPath =

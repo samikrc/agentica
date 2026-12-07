@@ -227,10 +227,10 @@ never sole arbiter.
 
 *In-process CPU decision model behind a model-agnostic API, vendor-validated numerics, and a reusable bake-off harness. Provisional shadow candidate: `decima-base-clean-int8` — evidence, licensing and caveats in `docs/decision_model_runtime.md`.*
 
-- [x] Implement `DecisionModel` API with `choice`/`noul`/`score` kinds, explicit profile dispatch, truncation flag and latency reporting.
+- [x] Implement `InternalDecisionModel` API with `choice`/`noul`/`score` kinds, explicit profile dispatch, truncation flag and latency reporting.
 - [x] Implement Julia and decima profiles over ONNX Runtime + DJL tokenizers; config-driven decima loading (prefixes, temperature, budgets, ordinal head).
 - [x] Vendor parity fixtures and JVM-vs-Python probability tests for Julia and all three decima variants.
-- [x] Bake-off harness: multi-model comparison, `--corpus` filesystem/classpath loading, mean p(gold), per-family accuracy, option-order flips, latency percentiles, failure detail.
+- [x] Bake-off harness: config-driven providers (local folders and hosted endpoints), multi-corpus loading, parity fixtures as a reference-distribution benchmark, mean p(gold), per-family accuracy, option-order flips, latency percentiles, failure detail.
 - [x] Benchmark corpora: Agentica 31-case, decima vendor 75-case, SO-Arena 992-case subset with deterministic extractor.
 - [x] Architecture, results, licensing and fit analysis write-up: `docs/decision_model_runtime.md`.
 
@@ -238,21 +238,23 @@ never sole arbiter.
 
 *Highest-evidence consumer: binary pass/fail and rubric scoring at the existing judge seam. Shadow only — logs decisions, gates nothing.*
 
-- [ ] Wire `DecisionModel` into the eval harness judge seam in shadow mode: run pass/fail and rubric decisions alongside every bounded judge call; persist probabilities, truncation flag and latency with the verdict record.
-- [ ] Analysis artifacts over a full eval run, split by decision kind: agreement rate and confusion breakdown vs LLM judge, calibration (ECE/reliability) of the probability distributions, variance across repeated runs, truncation rate on real eval answers.
-- [ ] Config flag to promote shadow → gate per decision kind, default OFF.
-- [ ] Documented promotion criteria: agreement/calibration thresholds per kind, and which kinds qualify.
+- [x] Config-driven judge backtest (`decision-config.json`, any provider): frozen sample from real qwen-judged eval runs, six rendering variants per provider, per-case results and manual-verification UI, outputs under the data directory.
+- [x] Three-model comparison on the frozen sample (decima-base-clean, julia-1.5, hosted elephant-1): agreement, partial recall/leniency, per-class recall, calibration ordering, binary recall/false alarms and latency — `docs/decision_model_runtime.md` §5.
+- [x] Human adjudication of a 50-case subset via the run-level `verify.html`, document-grounded rather than reference-grounded; transcription-vs-answering error split recorded (§5.6).
+- [x] Decision recorded: **no eval-judge integration**. Human labels show qwen agreeing 26/50 (8/16 questions) because it judges against the reference alone, while elephant-1 tracks document-grounded judgment at 48/50 (15/16). The gap is judge grounding, not model insertion; the backtest tooling stays as reusable infrastructure.
+
+**Closed (AG-64).** No online shadow wiring, gate flag, or promotion criteria: the consumer itself is not viable. Follow-ups: eval-judge grounding (document-aware rubric/evidence) and VLM transcription fidelity (chart labels/footnotes).
 
 ### Step 3 — Add an advisory completion check behind the Stop hook (AG-58)
 
-*The deterministic Stop-hook checks stay primary; the decider is advisory evidence, never a blocker.*
+*The deterministic Stop-hook checks stay primary; the decider is advisory evidence, never a blocker. Judge-backtest evidence for this shape: hosted `elephant-1` `binaryLenient` 97/100, 9/9 wrong caught, 3/91 false alarms; local models collapse on that framing.*
 
 - [ ] Add an optional advisory decider tier to the Stop-hook verification: `noul` completion judgment logged alongside the deterministic verdicts, never overriding them.
 - [ ] Analysis on real runs: agreement between decider, deterministic verdicts and human adjudication; whether the advisory tier adds signal worth keeping.
 
 ### Step 4 — Provision local models generically: detection, availability UX, lazy download (AG-66)
 
-*Everything before this step degrades silently in dev tooling; everything after it is user-facing. Generic infrastructure shared with Whisper (AG-51) and the Phase 5 embedding models — decision models are the first registered entries.*
+*Everything before this step degrades silently in dev tooling; everything after it is user-facing. Generic infrastructure shared with Whisper (AG-51) and the Phase 5 embedding models — decision models are the first registered entries. Hosted providers (Valar) need only an API key and are not registry entries.*
 
 - [ ] Model registry: declared entries (id, artifact layout, source, pinned revision + checksum, size, license note, consuming features); decision models registered first.
 - [ ] Startup detection and cached availability verdict per registered model, surfaced in the Settings UI and `deps.check` (`DocToolDetector` pattern).
@@ -274,6 +276,8 @@ never sole arbiter.
 - [ ] Bake-off both corpora; decisions on building the AG-59 pruning gate and write-path gating only from those results.
 
 ### Step 7 — Decide how to handle states longer than the token budget
+
+*The hosted `elephant-1` (16K context, 0/100 truncated on the judge sample) removes this constraint for the eval-judge task at the cost of latency and per-call billing; the open question is local/offline shapes.*
 
 - [ ] Validate a summarize/window strategy for long decision inputs, using the truncation measurements from Steps 2 and 5.
 - [ ] If windowing is insufficient: evaluate a longer-context variant on the same harness (decima-agent — encumbered lineage — or a scoped mmBERT training project).
@@ -556,7 +560,9 @@ Ordered by enables-most → cost-per-point → trigger-driven. Items 1–3 land 
 
 ## Near-Term Recommended Next Steps
 
-- [ ] Phase 4 Step 2: shadow the eval judge and measure agreement before gating (AG-64) — highest-evidence decision-model consumer.
+- [x] Phase 4 Step 2 (AG-64): closed — no eval-judge integration. Human labels: qwen 8/16 questions, elephant-1 15/16; the gap is judge grounding, not model choice.
+- [ ] Eval-judge grounding: document-aware rubric/evidence so document-verified additions are not penalised (new ticket, AG-28 adjacent).
+- [ ] VLM transcription fidelity: validate chart labels and footnotes against `*.facts.json`; date/number mismatches must be checked against the Markdown before being called hallucinations (new ticket).
 - [x] Phase 1 security hardening (AG-40, branch `sr-AG-40-phase1-security-hardening`): random per-launch token when `AGENTICA_TOKEN` unset; `#token=` fragment bootstrap stripped via `history.replaceState`; `PathSandbox` `toRealPath()` containment + symlink tests; `POST /log/ticket` one-time tickets for the `log/stream` WebSocket (`?token=` removed); `AGENTICA_HOST` bind (default `127.0.0.1`); `_t=` URL leak removed. Done earlier: `rootPath` constrained by `AllowedRoots`.
 - [ ] Implement `llm.summarize`, `llm.extract`, `llm.classify` tool bodies (Phase 2 Step 5 — currently stubs).
 - [x] Add configurable `AGENTICA_HOST` bind address (Phase 1 cleanup — done with AG-40, default `127.0.0.1`).

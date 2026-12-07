@@ -26,13 +26,13 @@ class DecimaBenchParityTest extends AnyFunSuite with BeforeAndAfterAll
         Files.exists(modelDir.resolve("decima.json")) &&
         Files.exists(modelDir.resolve("model.json"))
 
-    private var model: DecisionModel = null
+    private var model: InternalDecisionModel = null
 
     override def beforeAll(): Unit =
     {
         if (artifactsPresent)
         {
-            model = DecisionModel.load(modelDir)
+            model = InternalDecisionModel.load(modelDir)
         }
     }
 
