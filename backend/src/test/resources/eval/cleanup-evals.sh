@@ -4,9 +4,9 @@ set -euo pipefail
 # Delete evaluation result folders older than two weeks.
 #
 # Usage:
-#   ./src/test/resources/cleanup-evals.sh            # delete folders 14+ days old
-#   ./src/test/resources/cleanup-evals.sh --dry-run  # list what would be deleted
-#   DAYS=30 ./src/test/resources/cleanup-evals.sh    # custom age threshold
+#   ./src/test/resources/eval/cleanup-evals.sh            # delete folders 14+ days old
+#   ./src/test/resources/eval/cleanup-evals.sh --dry-run  # list what would be deleted
+#   DAYS=30 ./src/test/resources/eval/cleanup-evals.sh    # custom age threshold
 #
 # The evals directory defaults to the harness's AppDirs location and can be
 # overridden with EVALS_DIR. The .markdown-cache directory is never touched.

@@ -5,7 +5,7 @@ set -euo pipefail
 #
 # Usage:
 #   cd /home/samik/git/myprojects/agentica/backend
-#   ./src/test/resources/run-eval-loop.sh
+#   ./src/test/resources/eval/run-eval-loop.sh
 #
 # The script updates src/test/resources/eval/eval-config.json for each provider,
 # runs the suite, and writes per-provider Maven console diagnostics to
@@ -19,26 +19,21 @@ set -euo pipefail
 #   "valar-gpt5|gpt-5|https://api.valarhq.ai|\${VALAR_API_KEY}"
 # then run with:  VALAR_API_KEY=sk-... ./run-eval-loop.sh
 #
-# To run only Valar (without editing this file), override MODELS on the command
-# line — the secret still comes from the environment:
-#   VALAR_API_KEY=sk-... \
-#     MODELS=("valar-gpt5|gpt-5|https://api.valarhq.ai|\${VALAR_API_KEY}") \
-#     ./src/test/resources/run-eval-loop.sh
-#
-# To run only Valar by editing this file, comment out the local entries and
-# uncomment the Valar entry below, then run:
-#   VALAR_API_KEY=sk-... ./src/test/resources/run-eval-loop.sh
+# Bash arrays cannot be passed through the environment, so selecting providers
+# means editing the MODELS list below: comment out the entries you do not want
+# and uncomment the ones you do. For Valar providers, run with the key exported:
+#   VALAR_API_KEY=sk-... ./src/test/resources/eval/run-eval-loop.sh
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BACKEND_DIR="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
+BACKEND_DIR="$(cd "${SCRIPT_DIR}/../../../.." && pwd)"
 cd "${BACKEND_DIR}"
 
 # Machine-local settings (see local.conf.example). Values are also readable by
 # the Scala harnesses through agentica.testutil.LocalConf.
-if [[ -f "${SCRIPT_DIR}/local.conf" ]]; then
+if [[ -f "${SCRIPT_DIR}/../local.conf" ]]; then
     set -a
     # shellcheck disable=SC1091
-    source "${SCRIPT_DIR}/local.conf"
+    source "${SCRIPT_DIR}/../local.conf"
     set +a
 fi
 LM_STUDIO_URL="${LM_STUDIO_URL:-http://192.168.2.126:1234}"
@@ -58,11 +53,12 @@ trap restore_config EXIT
 # Provider entries: label|llmModel|llmBaseURL|llmAPIKey
 # llmAPIKey may be a ${VAR} placeholder resolved from the environment at runtime.
 MODELS=(
-    # "local-qwen-3.5|qwen3.5-9b-mtp|${LM_STUDIO_URL}|lm-studio"
-    "local-ornith-1.5-9b-uncensored|ornith-1.5-9b-uncensored|${LM_STUDIO_URL}|lm-studio"
+    "local-qwen-3.5|qwen3.5-9b-mtp|${LM_STUDIO_URL}|lm-studio"
+    # "local-ornith-1.5-9b-uncensored|ornith-1.5-9b-uncensored|${LM_STUDIO_URL}|lm-studio"
+    "local-minicpm5-15B-A2.5B|minicpm5-15b-a2.5b|${LM_STUDIO_URL}|lm-studio"
     # "local-ministral-3|mistralai/ministral-3-14b-reasoning|${LM_STUDIO_URL}|lm-studio"
     # "local-gemma4-it|google/gemma-4-12b|${LM_STUDIO_URL}|lm-studio"
-    # "local-gemma4-qat|google/gemma-4-12b-qat|${LM_STUDIO_URL}|lm-studio"
+    "local-gemma4-qat|google/gemma-4-12b-qat|${LM_STUDIO_URL}|lm-studio"
     # "local-gemma4-26b-a4b-qat|google/gemma-4-26b-a4b-qat|${LM_STUDIO_URL}|lm-studio"
     # "local-gemma4-e4b|google/gemma-4-e4b|${LM_STUDIO_URL}|lm-studio"
     # "valar-glm-5.3|zai-org/GLM-5.3|https://api.valarhq.ai|\${VALAR_API_KEY}"
