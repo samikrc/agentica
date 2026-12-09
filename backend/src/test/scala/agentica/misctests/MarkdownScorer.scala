@@ -1,5 +1,6 @@
 package agentica.misctests
 
+import agentica.doc.PageVisionTranscriber
 import org.apache.pdfbox.Loader
 import org.apache.pdfbox.text.PDFTextStripper
 import java.nio.file.{Files, Path, Paths}
@@ -603,7 +604,7 @@ object MarkdownScorer
         println(s"PDF            : $pdfPath")
         println(s"Reference words: $refWordCount")
 
-        // Infer page count from separator count in any markdown, or default to 1
+        // Infer page count from canonical page markers, or default to 1
         val mdFiles = Files.list(dir).iterator().asScala
             .filter(_.getFileName.toString.toLowerCase.endsWith(".md"))
             .toList
@@ -617,7 +618,7 @@ object MarkdownScorer
 
         // Use first md to estimate page count
         val firstMd    = Files.readString(mdFiles.head)
-        val pageCount  = firstMd.split("\n\n---\n\n").length
+        val pageCount  = PageVisionTranscriber.splitPages(firstMd).map(_.length).getOrElse(1)
 
         println(s"Pages (est.)   : $pageCount")
         println(s"Markdown files : ${mdFiles.size}\n")
@@ -659,21 +660,23 @@ object MarkdownScorer
      */
     def score(markdown: String, referenceText: String, pageCount: Int): MarkdownScore =
     {
-        val refWords = wordCount(referenceText)
-        val vlmWords = wordCount(markdown)
+        val splitPages = PageVisionTranscriber.splitPages(markdown)
+        val content    = splitPages.map(_.mkString("\n")).getOrElse(markdown)
+        val refWords   = wordCount(referenceText)
+        val vlmWords   = wordCount(content)
 
         val wordRatio = if (refWords == 0) 0.0
                         else (vlmWords.toDouble / refWords).min(1.0)
 
         val refTokens = tokenise(referenceText)
-        val vlmTokens = tokenise(markdown)
+        val vlmTokens = tokenise(content)
         val overlap   = if (refTokens.isEmpty) 0.0
                         else vlmTokens.intersect(refTokens).size.toDouble / refTokens.size
 
-        val headings  = headingCount(markdown)
-        val tableRows = tableRowCount(markdown)
+        val headings  = headingCount(content)
+        val tableRows = tableRowCount(content)
 
-        val pages     = markdown.split("\n\n---\n\n")
+        val pages     = splitPages.getOrElse(List(content))
         val nonEmptyPages = pages.count(_.trim.length >= MinPageChars)
         val nonEmptyRatio = if (pageCount == 0) 0.0
                             else nonEmptyPages.toDouble / pageCount

@@ -13,7 +13,7 @@ import scala.util.{Try, Success, Failure}
  *  Pipeline:
  *  1. For each PNG byte array: base64-encode → call LLM with transcription prompt
  *  2. Collect per-page Markdown strings
- *  3. Assemble with `---` separators (horizontal rule in Markdown)
+ *  3. Assemble with numbered HTML-comment page markers
  *
  *  The transcription prompt instructs the model to transcribe only what is visually
  *  present on the page — no inferred headings or added structure. Pages from
@@ -75,7 +75,7 @@ object PageVisionTranscriber
      *  @param onProgress     Callback `(completedPages, totalPages)` invoked after each page.
      *  @param pageTimeoutMs  Per-page VLM call timeout in milliseconds. 0 = no timeout.
      *                        If any page exceeds this, a [[PageTimeoutException]] is thrown.
-     *  @return               Markdown string with `---` separators between pages.
+     *  @return               Markdown string carrying one `<!-- page N -->` marker per page.
      *  @throws PageTimeoutException if any page VLM call exceeds `pageTimeoutMs`.
      */
     def transcribe(
@@ -94,13 +94,102 @@ object PageVisionTranscriber
         if (totalPages <= 0) { "[No pages found in document]" }
         else
         {
-            transcribePages(totalPages, renderBatch, llmProvider, traceId, prompt, parallelism,
-                debugImageDir, debugStem, onProgress, pageTimeoutMs).mkString(PageSeparator)
+            joinPages(transcribePages(totalPages, renderBatch, llmProvider, traceId, prompt, parallelism,
+                debugImageDir, debugStem, onProgress, pageTimeoutMs))
         }
     }
 
-    /** Separator placed between page transcriptions by [[transcribe]]. */
+    /**
+     *  Legacy separator placed between page transcriptions before numbered page markers
+     *  were introduced. It is ambiguous with ordinary Markdown horizontal rules, so it
+     *  must never be used to infer page provenance.
+     */
     val PageSeparator: String = "\n\n---\n\n"
+
+    /** Strict multiline pattern for canonical page marker lines. */
+    private val PageMarkerRE = "(?m)^<!-- page ([1-9][0-9]{0,8}) -->$".r
+
+    /**
+     *  Returns the canonical, machine-parseable marker for one 1-based page number.
+     *  The marker is an HTML comment, so it is invisible in rendered Markdown.
+     *
+     *  @param pageNumber  1-based page or slide number.
+     *  @return            Canonical marker line, without a trailing newline.
+     *  @throws IllegalArgumentException when `pageNumber` is not positive.
+     */
+    def pageMarker(pageNumber: Int): String =
+    {
+        require(pageNumber > 0, "pageNumber must be positive")
+        s"<!-- page $pageNumber -->"
+    }
+
+    /**
+     *  Joins per-page Markdown into the canonical paginated representation. Every
+     *  page is preceded by its numbered marker and one blank line; pages are separated
+     *  by one blank line. The fixed framing lets [[splitPages]] reconstruct page
+     *  bodies exactly, including leading or trailing newlines. Marker-shaped lines
+     *  inside a body can make the in-band framing ambiguous; duplicate or malformed
+     *  collisions fail closed during parsing.
+     *
+     *  @param pages  Page Markdown bodies in document order.
+     *  @return       Canonical paginated Markdown, or the empty string for no pages.
+     */
+    def joinPages(pages: List[String]): String =
+    {
+        pages.zipWithIndex.map { case (page, index) =>
+            s"${pageMarker(index + 1)}\n\n$page"
+        }.mkString("\n\n")
+    }
+
+    /**
+     *  Splits canonical paginated Markdown into page bodies. The document is accepted
+     *  only when it starts at page 1, page numbers are contiguous, and all markers use
+     *  the exact framing produced by [[joinPages]]. Documents with no markers, legacy
+     *  `---` separators, leading content, duplicate/missing page numbers, or malformed
+     *  marker framing return `None` rather than risking incorrect attribution.
+     *
+     *  @param markdown  Full converted Markdown document.
+     *  @return          `Some(pageBodies)` in page order for canonical paginated input;
+     *                   `None` when the input has no trustworthy page provenance.
+     */
+    def splitPages(markdown: String): Option[List[String]] =
+    {
+        val markers = PageMarkerRE.findAllMatchIn(markdown).toList
+        val expectedNumbers = (1 to markers.length).toList
+        if (markers.isEmpty || markers.head.start != 0 || markers.map(_.group(1).toInt) != expectedNumbers)
+        {
+            None
+        }
+        else
+        {
+            val parsedPages = markers.zipWithIndex.map { case (marker, index) =>
+                val nextStart = if (index + 1 < markers.length) markers(index + 1).start else -1
+                val bodyStart = marker.end + 2
+                val bodyEnd = if (nextStart >= 0) nextStart - 2 else markdown.length
+                val hasMarkerFraming = marker.end + 1 < markdown.length &&
+                    markdown.charAt(marker.end) == '\n' &&
+                    markdown.charAt(marker.end + 1) == '\n'
+                val hasNextFraming = nextStart < 0 ||
+                    (nextStart >= 2 &&
+                        markdown.charAt(nextStart - 1) == '\n' &&
+                        markdown.charAt(nextStart - 2) == '\n')
+                if (!hasMarkerFraming || !hasNextFraming || bodyEnd < bodyStart) None
+                else Some(markdown.substring(bodyStart, bodyEnd))
+            }
+            if (parsedPages.exists(_.isEmpty)) None
+            else Some(parsedPages.flatten)
+        }
+    }
+
+    /**
+     *  Counts pages in canonical paginated Markdown without guessing from ambiguous
+     *  legacy separators.
+     *
+     *  @param markdown  Full converted Markdown document.
+     *  @return          Number of provenance-bearing pages, or 0 when pagination is unknown.
+     */
+    def pageCount(markdown: String): Int =
+        splitPages(markdown).map(_.length).getOrElse(0)
 
     /**
      *  Transcribes document pages like [[transcribe]], but returns one Markdown string per page
@@ -208,7 +297,9 @@ object PageVisionTranscriber
             val result = allMarkdowns.toList
             TraceLogger.info(traceId, "page_vision_transcriber_complete",
                 Map("pages" -> totalPages.toString,
-                    "total_chars" -> (result.map(_.length).sum + PageSeparator.length * (totalPages - 1)).toString))
+                    "total_chars" -> (result.map(_.length).sum +
+                        (1 to totalPages).map(n => pageMarker(n).length + 2).sum +
+                        2 * (totalPages - 1)).toString))
             result
         }
         finally
@@ -326,6 +417,6 @@ object PageVisionTranscriber
      */
     def stubMarkdown(pageCount: Int): String =
     {
-        (1 to pageCount).map(n => s"[page $n: vision enrichment skipped]").mkString("\n\n---\n\n")
+        joinPages((1 to pageCount).map(n => s"[page $n: vision enrichment skipped]").toList)
     }
 }

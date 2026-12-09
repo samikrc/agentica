@@ -1,5 +1,6 @@
 package agentica.tools.files
 
+import agentica.doc.PageVisionTranscriber
 import agentica.permissions.{GrantDecision, PermissionCoordinator, ScopeStore}
 import agentica.search.{SearchIndex, SearchIndexDisabled, SearchIndexImpl, WorkspaceIndexer}
 import agentica.session.{MemoryStore, Session}
@@ -354,6 +355,17 @@ class FilesSearchHybridTest extends AnyFunSuite with BeforeAndAfterEach
         val afterDashes = index.meta(key).getOrElse(fail("sample.docx must remain indexed"))
         assert(afterDashes.replacedBy.isEmpty,
             "a separator-only conversion artifact must not alias away the raw document")
+
+        Files.writeString(ws.resolve("sample.md"), PageVisionTranscriber.joinPages(List(
+            "[Empty page]",
+            "[Page 2: transcription failed — timeout]"
+        )))
+        Files.setLastModifiedTime(ws.resolve("sample.md"),
+            java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 4000))
+        new WorkspaceIndexer(index).refresh(ws, None)
+        val afterMarkers = index.meta(key).getOrElse(fail("sample.docx must remain indexed"))
+        assert(afterMarkers.replacedBy.isEmpty,
+            "a marker-only failed conversion artifact must not alias away the raw document")
 
         val ctx = mkCtx(SessionScratchpad())
         val out = FilesSearch.execute(input("query" -> "First paragraph", "path" -> "sample.docx"), ctx)

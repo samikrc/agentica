@@ -81,7 +81,7 @@ ROUND-TRIP EDITING PATTERN
 
 ## 3. Ingestion Pipeline (Vision-First)
 
-**Approach:** Each supported format is rendered to per-page or per-slide images by a format-specific renderer, then each image is passed to the Vision LLM to produce Markdown. Results are assembled in order with `---` separators and returned as a single Markdown document.
+**Approach:** Each supported format is rendered to per-page or per-slide images by a format-specific renderer, then each image is passed to the Vision LLM to produce Markdown. Results are assembled in order with numbered HTML-comment page markers (`<!-- page N -->`) and returned as a single Markdown document. The markers are invisible in rendered Markdown but provide deterministic machine-parseable page provenance; legacy conversion caches using bare `---` separators remain readable but are not treated as paginated.
 
 **Font bundling:** At startup, Agentica registers a set of bundled fonts (common web-safe families) with PDFBox and POI XSLF via their programmatic font registration APIs. This ensures consistent rendering quality across machines regardless of locally installed fonts.
 
@@ -94,7 +94,7 @@ ROUND-TRIP EDITING PATTERN
 2. `PDFRenderer.renderImageWithDPI(pageIndex, dpi=150)` → `BufferedImage` per page
 3. Encode each image as PNG bytes (base64 for VLM call)
 4. VLM prompt: "Convert this document page to Markdown, preserving headings, lists, tables, and captions."
-5. Concatenate per-page Markdown with `---` separators
+5. Concatenate per-page Markdown with numbered `<!-- page N -->` markers
 6. Write assembled Markdown to `<document>.md` (e.g., `report.pdf` → `report.md`) in the same directory as the source PDF
 
 **Tools exposed:** `files.read_pdf_to_markdown`
@@ -107,7 +107,7 @@ ROUND-TRIP EDITING PATTERN
 1. `XMLSlideShow.open(path)` — load PPTX
 2. For each slide: create `BufferedImage` at target DPI, call `slide.draw(Graphics2D)` → PNG bytes
 3. VLM prompt: "Convert this presentation slide to Markdown. Capture title, bullet points, and any visible text."
-4. Concatenate per-slide Markdown with `---` separators
+4. Concatenate per-slide Markdown with numbered `<!-- page N -->` markers
 5. Write assembled Markdown to `<document>.md` (e.g., `slides.pptx` → `slides.md`) in the same directory as the source PPTX
 
 **Note:** POI XSLF is the same library used for in-place PPTX editing (§5d) — no extra dependency for either path.
@@ -122,7 +122,7 @@ ROUND-TRIP EDITING PATTERN
 1. `soffice --headless --convert-to png --outdir <tmp_dir> <input.docx>` → per-page PNG files
 2. Read PNG files from temp directory in page order
 3. VLM prompt: same page-to-Markdown prompt as PDF
-4. Concatenate per-page Markdown with `---` separators
+4. Concatenate per-page Markdown with numbered `<!-- page N -->` markers
 5. Write assembled Markdown to `<document>.md` (e.g., `report.docx` → `report.md`) in the same directory as the source DOCX
 
 **Note:** LibreOffice is also used for DOCX→PDF output (§5a), making it dual-role: rendering input documents and converting output documents.

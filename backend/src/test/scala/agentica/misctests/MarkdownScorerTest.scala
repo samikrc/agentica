@@ -1,5 +1,6 @@
 package agentica.misctests
 
+import agentica.doc.PageVisionTranscriber
 import org.scalatest.funsuite.AnyFunSuite
 import java.nio.file.Paths
 
@@ -90,6 +91,13 @@ class MarkdownScorerTest extends AnyFunSuite
         assert(doc.pages.map(_.page) == List(1, 2))
         assert(doc.total.wordRecall.contains(4.0 / 6))
         intercept[IllegalArgumentException](MarkdownScorer.scoreTextPages(List("a"), List("a", "b")))
+    }
+
+    test("page markers are structural metadata rather than scored transcription content") {
+        val markdown = PageVisionTranscriber.joinPages(List("alpha beta", "gamma delta"))
+        val score    = MarkdownScorer.score(markdown, "alpha beta gamma delta", pageCount = 2)
+        assert(score.vlmWordCount == 4)
+        assert(score.nonEmptyPages == 0, "short synthetic pages remain below the non-empty threshold")
     }
 
     test("per-page PDF extraction matches the page count of each fixture") {

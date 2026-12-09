@@ -1958,7 +1958,7 @@ object EvalHarness
     private val DefaultLocalPauseMs: Long = 30000L
 
     /** Version marker invalidating entries when the conversion pipeline or prompt changes. */
-    private val MarkdownCacheVersion = "vision-v1"
+    private val MarkdownCacheVersion = "vision-v2-page-markers"
 
     /** Whether document conversion requests image enrichment; part of the cache key. */
     private val ConversionEnrichImages: Boolean = true

@@ -20,7 +20,8 @@ case class FilesReadPPTXToMarkdownInput(path: java.nio.file.Path, enrichImages: 
 /**
  *  Raw output of [[FilesReadPPTXToMarkdown.execute]].
  *  @param markdownPath Path to the generated/cached Markdown file (e.g., `slides.md` for `slides.pptx`).
- *  @param slideCount   Number of slides in the PPTX.
+ *  @param slideCount   Number of provenance-bearing slides in the converted Markdown;
+ *                        0 when a legacy cache has unknown pagination.
  *  @param sizeBytes    File size in bytes.
  *  @param sourcePath   Relative source path (for metadata).
  *  @param wasRegenerated Whether the Markdown was freshly generated (true) or cached (false).
@@ -44,7 +45,7 @@ case class FilesReadPPTXToMarkdownOutput(
  *  3. If cached `.md` is fresh, return its path
  *  4. Render PPTX slides to PNG images via [[PPTXSlideRenderer]] (Apache POI XSLF)
  *  5. Transcribe each slide via [[PageVisionTranscriber]] using VLM (or primary LLM fallback)
- *  6. Assemble with `---` separators and write to `<document>.md`
+ *  6. Assemble with numbered page markers and write to `<document>.md`
  *  7. Return path to the Markdown file
  *
  *  Supports `enrich_images=false` to skip vision and write stub Markdown.
@@ -164,7 +165,7 @@ object FilesReadPPTXToMarkdown extends Tool[FilesReadPPTXToMarkdownInput, FilesR
                 val slideCount = try
                 {
                     val content = Files.readString(mdPath)
-                    content.split("\n---\n").length
+                    PageVisionTranscriber.pageCount(content)
                 }
                 catch
                 {
@@ -296,17 +297,18 @@ object FilesReadPPTXToMarkdown extends Tool[FilesReadPPTXToMarkdownInput, FilesR
                 ToolResult(status = ToolStatus.Err(code = error.toErrorCode, message = s"PPTX conversion failed: ${error.toErrorCode.value}"))
             case None =>
                 val cacheStatus = if (output.wasRegenerated) "generated" else "cached"
+                val slideCountText = if (output.slideCount > 0) output.slideCount.toString else "unknown"
                 ToolResult(
                     status   = ToolStatus.Ok,
                     metadata = ListMap(
                         "markdown_path" -> output.markdownPath,
-                        "slides"        -> output.slideCount.toString,
+                        "slides"        -> slideCountText,
                         "size"          -> f"${output.sizeBytes / 1024.0}%.1f KB",
                         "cache_status"  -> cacheStatus
                     ),
                     body = Some(ToolBody.Inline(
                         s"PPTX converted to Markdown: ${output.markdownPath}\n" +
-                        s"($cacheStatus, ${output.slideCount} slides, ${f"${output.sizeBytes / 1024.0}%.1f"} KB)\n" +
+                        s"($cacheStatus, $slideCountText slides, ${f"${output.sizeBytes / 1024.0}%.1f"} KB)\n" +
                         s"To read or search the content, use path=\"${output.markdownPath}\" — not the original .pptx path."
                     ))
                 )

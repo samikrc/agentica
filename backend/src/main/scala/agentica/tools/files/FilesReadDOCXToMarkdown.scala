@@ -20,7 +20,8 @@ case class FilesReadDOCXToMarkdownInput(path: java.nio.file.Path, enrichImages: 
 /**
  *  Raw output of [[FilesReadDOCXToMarkdown.execute]].
  *  @param markdownPath Path to the generated/cached Markdown file (e.g., `report.md` for `report.docx`).
- *  @param pageCount    Number of pages rendered from the DOCX.
+ *  @param pageCount    Number of provenance-bearing pages in the converted Markdown;
+ *                        0 when a legacy cache has unknown pagination.
  *  @param sizeBytes    File size in bytes.
  *  @param sourcePath   Relative source path (for metadata).
  *  @param wasRegenerated Whether the Markdown was freshly generated (true) or cached (false).
@@ -45,7 +46,7 @@ case class FilesReadDOCXToMarkdownOutput(
  *  4. If cached `.md` is fresh, return its path
  *  5. Render DOCX pages to PNG images via [[DOCXPageRenderer]] (LibreOffice headless)
  *  6. Transcribe each page via [[PageVisionTranscriber]] using VLM (or primary LLM fallback)
- *  7. Assemble with `---` separators and write to `<document>.md`
+ *  7. Assemble with numbered page markers and write to `<document>.md`
  *  8. Return path to the Markdown file
  *
  *  Supports `enrich_images=false` to skip vision and write stub Markdown.
@@ -167,7 +168,7 @@ object FilesReadDOCXToMarkdown extends Tool[FilesReadDOCXToMarkdownInput, FilesR
                 val pageCount = try
                 {
                     val content = Files.readString(mdPath)
-                    content.split("\n---\n").length
+                    PageVisionTranscriber.pageCount(content)
                 }
                 catch
                 {
@@ -316,17 +317,18 @@ object FilesReadDOCXToMarkdown extends Tool[FilesReadDOCXToMarkdownInput, FilesR
                 ToolResult(status = ToolStatus.Err(code = error.toErrorCode, message = s"DOCX conversion failed: ${error.toErrorCode.value}"))
             case None =>
                 val cacheStatus = if (output.wasRegenerated) "generated" else "cached"
+                val pageCountText = if (output.pageCount > 0) output.pageCount.toString else "unknown"
                 ToolResult(
                     status   = ToolStatus.Ok,
                     metadata = ListMap(
                         "markdown_path" -> output.markdownPath,
-                        "pages"         -> output.pageCount.toString,
+                        "pages"         -> pageCountText,
                         "size"          -> f"${output.sizeBytes / 1024.0}%.1f KB",
                         "cache_status"  -> cacheStatus
                     ),
                     body = Some(ToolBody.Inline(
                         s"DOCX converted to Markdown: ${output.markdownPath}\n" +
-                        s"($cacheStatus, ${output.pageCount} pages, ${f"${output.sizeBytes / 1024.0}%.1f"} KB)\n" +
+                        s"($cacheStatus, $pageCountText pages, ${f"${output.sizeBytes / 1024.0}%.1f"} KB)\n" +
                         s"To read or search the content, use path=\"${output.markdownPath}\" — not the original .docx path."
                     ))
                 )

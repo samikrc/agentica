@@ -71,9 +71,11 @@ class PDFPageRendererTest extends AnyFunSuite
             llmProvider = StubVisionProvider(),
             traceId     = "test"
         )
-        val sections = markdown.split("\n\n---\n\n")
+        val sections = PageVisionTranscriber.splitPages(markdown)
+            .getOrElse(fail("transcribed Markdown must carry canonical page markers"))
         assert(sections.length == total,
             s"expected $total sections (one per page), got ${sections.length}")
+        assert(markdown.startsWith(PageVisionTranscriber.pageMarker(1)))
     }
 
     test("PageVisionTranscriber: transcribePages returns pages that transcribe joins unchanged") {
@@ -91,15 +93,50 @@ class PDFPageRendererTest extends AnyFunSuite
             traceId     = "test"
         )
         assert(pages.size == total)
-        assert(pages.mkString(PageVisionTranscriber.PageSeparator) == joined)
+        assert(PageVisionTranscriber.joinPages(pages) == joined)
+        assert(PageVisionTranscriber.splitPages(joined).contains(pages))
         assert(PageVisionTranscriber.transcribePages(0, (_, _) => Nil, StubVisionProvider(), "test").isEmpty)
         assert(PageVisionTranscriber.transcribe(0, (_, _) => Nil, StubVisionProvider(), "test") == "[No pages found in document]")
+    }
+
+    test("PageVisionTranscriber: splitPages round-trips joined pages exactly") {
+        val pages = List(
+            "first page\n\nwith a paragraph break",
+            "\nleading newline",
+            "trailing newline\n",
+            "a body with an ordinary\n\n---\n\nhorizontal rule",
+            ""
+        )
+        val joined = PageVisionTranscriber.joinPages(pages)
+        assert(PageVisionTranscriber.splitPages(joined).contains(pages))
+        assert(PageVisionTranscriber.pageCount(joined) == pages.length)
+    }
+
+    test("PageVisionTranscriber: legacy separators and malformed markers have no page provenance") {
+        val legacy = "first page" + PageVisionTranscriber.PageSeparator + "second page"
+        assert(PageVisionTranscriber.splitPages(legacy).isEmpty)
+        assert(PageVisionTranscriber.pageCount(legacy) == 0)
+        assert(PageVisionTranscriber.splitPages("# hand-written\n\n---\n\ncontent").isEmpty)
+
+        val malformedSequence = PageVisionTranscriber.joinPages(List("one", "two"))
+            .replace(PageVisionTranscriber.pageMarker(2), PageVisionTranscriber.pageMarker(3))
+        assert(PageVisionTranscriber.splitPages(malformedSequence).isEmpty)
+
+        val leadingContent = "preface\n" + PageVisionTranscriber.joinPages(List("one"))
+        assert(PageVisionTranscriber.splitPages(leadingContent).isEmpty)
+
+        val collision = PageVisionTranscriber.joinPages(List(
+            "transcribed text containing a literal marker line\n\n<!-- page 1 -->"
+        ))
+        assert(PageVisionTranscriber.splitPages(collision).isEmpty,
+            "duplicate marker lines must fail closed rather than risk wrong attribution")
     }
 
     test("PageVisionTranscriber: stubMarkdown returns one placeholder per page") {
         val images = PDFPageRenderer.renderToImages(pdfPath)
         val stub   = PageVisionTranscriber.stubMarkdown(images.size)
-        val lines  = stub.split("\n\n---\n\n")
+        val lines  = PageVisionTranscriber.splitPages(stub)
+            .getOrElse(fail("stub Markdown must carry canonical page markers"))
         assert(lines.length == images.size)
         assert(lines.head.contains("vision enrichment skipped"))
     }
