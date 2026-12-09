@@ -41,11 +41,20 @@ speedup with no quality loss (1.00 → 0.98 avg judge score, within noise).
 
 ### GPU offload
 
-Set GPU Offload to **all layers** for every model on a 12 GB card. Any layer on
-CPU costs several × decode speed. Approximate Q4/Q6 weights: 9B ≈ 5–6 GB,
-12–14B ≈ 7–9 GB, e4b ≈ 3–4 GB, gpt-oss-20b (judge) ≈ 12 GB (spills some layers
-to CPU — judging is slower; expected, not a bug). Exception: models too large
-to fit at all — for MoE models see the cpu-moe section below.
+Start from **all layers on GPU** and reduce only if the model does not fit —
+any layer on CPU costs several × decode speed. But "fits" means fits *well*,
+not loads-without-error: near the VRAM ceiling llama.cpp spills dense tensors
+silently and decode collapses (gpt-oss-20b measured 17.9 tok/s at 21 of 24
+layers vs 5.7 tok/s at 22 — a 3× cliff one layer apart). There is no warning;
+the only reliable test is a throwaway streamed generation after every load.
+
+Approximate Q4/Q6 weights: 9B ≈ 5–6 GB, 12–14B ≈ 7–9 GB, e4b ≈ 3–4 GB,
+gpt-oss-20b ≈ 12 GB. For models at or over the card's capacity, sweep the
+offload layer count one at a time and keep the fastest setting that stays
+clear of the cliff — the optimum is often 1–3 layers below maximum, leaving
+those layers *entirely* on CPU (dense and experts together). For large MoE
+models that cannot fit even majority-offloaded, see the cpu-moe section below —
+but note its mixed record per model.
 
 ### Oversized MoE models: cpu-moe offload + expert cache
 
@@ -68,9 +77,12 @@ Configuration (validated 2026-11-26 on RTX 4080 12 GB):
   with 5120 MiB cache**; 13.3 tok/s sustained over 3.3K-token generations;
   ~400 tok/s prompt ingestion. Leave ≥1–1.5 GB VRAM headroom for activations
   on long prompts.
-- **q8_0 K/V cache quantization and low slot count** free VRAM for the cache —
-  but note they only *free* memory: with a manually pinned layer count nothing
-  automatically spends it, and quantization alone slightly *costs* speed.
+- **q8_0 K/V cache quantization** frees VRAM for the cache — but note it only
+  *frees* memory: with a manually pinned layer count nothing automatically
+  spends it, and quantization alone slightly *costs* speed. Slot count is **not**
+  a memory knob: with LM Studio's unified KV cache, measured VRAM at 1 vs 4
+  max-concurrent-predictions was byte-identical (11,253 MiB, gpt-oss-20b,
+  2026-12-09), so don't lower slots expecting headroom.
 - CPU thread pool matters: experts are computed CPU-side; 7 threads
   bottlenecked, 15 performed better.
 - Watch for the load-log warning about mmap with CPU tensor overrides; the
@@ -78,8 +90,44 @@ Configuration (validated 2026-11-26 on RTX 4080 12 GB):
   warm the model with one throwaway generation before measuring or running
   evals.
 
+**This recipe does not transfer across MoE models.** It was validated on Gemma
+26B-A4B and failed badly on `gpt-oss-20b` on the same card (measured 2026-12-08):
+cpu-moe 24 layers + 5120 MiB cache decoded at ~2.5 tok/s, and even a minimal
+cpu-moe 3 + 1024 MiB cache split managed only 3.5 tok/s — versus 17.9–18.8 tok/s
+for ordinary partial layer offload (see the gpt-oss-20b note below). The cache
+helps *small-batch decode* only; llama.cpp's own docs state that large prompt
+batches upload the experts they use regardless, and every host-to-device expert
+transfer costs far more than computing the layer fully on CPU. Treat cpu-moe as
+a per-model experiment, never a default.
+
 ### Validated per-model notes
 
+- **`openai/gpt-oss-20b`** (arch `gpt-oss`, MoE 20.9B total / 3.6B active,
+  MXFP4 ≈ 12 GB, 24 layers, 4 active experts of 32): does **not** fit a 12 GB
+  card whole, and the winning split is plain partial layer offload, measured
+  2026-12-08 on RTX 4080 12 GB by sweeping one knob at a time with a streamed
+  short prompt (72–102 completion tokens, reasoning effort medium):
+
+  | GPU layers (of 24) | Decode | Notes |
+  |---|---|---|
+  | 20 | 12.4 tok/s | leaves GPU capacity unused |
+  | **21** | **17.9–18.8 tok/s** | **baseline — use this** |
+  | 22 | 5.7–6.0 tok/s | VRAM overcommit cliff: loads fine, runs slow |
+
+  Full configuration: context **24576**, GPU offload **21**, cpu-moe **0**,
+  expert cache **0**, CPU threads 7, Flash Attention on, K/V q8_0, 4 concurrent
+  slots (irrelevant for sequential judging). Keep **Number of Experts at 4** —
+  that is the trained routing width, not a performance knob. Two failure modes
+  measured: (a) 22+ layers overcommits VRAM and llama.cpp spills dense tensors
+  with no warning beyond slowness; (b) any cpu-moe split forces per-token
+  host-to-device expert transfers that dominate everything — a layer fully on
+  CPU (dense *and* experts, no copying) is far cheaper than a layer whose
+  experts shuttle across PCIe. Wall-clock per judge call is dominated by prompt
+  ingestion, not decode: a ~9k-token document prompt costs ~53 s cold, ~30 s
+  when the previous call shared the document prefix. KV prefix reuse across
+  requests is real but partial, so batch same-document cases adjacently and put
+  the document text *first* in the prompt, before the case-specific part.
+  Budget ~30–60 s per grounded judge call at these settings.
 - **`ornith-1.5-9b-uncensored`** (arch `qwen35`, dense 9B, Q4_K_S ≈ 5 GB): full GPU
   offload + 40960 context validated 2026-11-29 — 17.6 tok/s decode on the eval
   workload. No MTP support (MTP heads do not survive fine-tune merging), so treat
@@ -107,7 +155,7 @@ Configuration (validated 2026-11-26 on RTX 4080 12 GB):
 - **Keep Model in Memory / Try mmap(): on.**
 - **K/V cache quantization:** optional `q8_0` if VRAM-constrained at larger
   contexts; skip at 16–32K.
-- **Max concurrent predictions:** default fine for single-user.
+- **Max concurrent predictions:** irrelevant for memory (see above) and for sequential workloads; leave the default. Parallel request streams share the GPU and halve-ish per-stream decode — measured on gpt-oss-20b, and they interleave documents in the KV cache, hurting prefix reuse.
 
 ---
 

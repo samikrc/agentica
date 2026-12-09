@@ -148,6 +148,20 @@ The VLM step is the core of ingestion for all three formats — it is not option
 
 **Prompt:** A single shared system prompt is used for all formats. It instructs the model to preserve headings, lists, tables, inline code, captions, and alt-text for embedded images. Slide-specific variants are minimal overrides on top of this shared base.
 
+### 4a. Known issues
+
+- **Chart-dense tables lose rows and misread labels (confirmed 2026-12-09).** In the
+  nifty-50-whitepaper-2024 transcription, Exhibit 17 (a bimonthly Mar/May/Jul/Sep/Nov/Jan
+  series) lost four rows (Mar-23, Nov-23, Jan-24, Mar-24) and the final row was misread as
+  `Nov-24` where the original chart almost certainly says `Mar-24`. Errors of this kind are
+  invisible without diffing the Markdown against the source document, and they propagate
+  silently: agent answers cite the corrupted row faithfully, and any downstream consumer of
+  the Markdown — including evidence-grounded eval judging — treats the error as document
+  truth. Eval verdicts on chart-heavy documents are therefore bounded by transcription
+  fidelity, not judge quality. Dense financial tables at 6–7 pt fonts are the known fragile
+  zone (see `serving_optimization.md`, document conversion caveat); consider sweeping
+  `maxImageDimension` 1600–2000 via `VLMCompareTest` when a document matters for evaluation.
+
 ---
 
 ## 5. Output Rendering
