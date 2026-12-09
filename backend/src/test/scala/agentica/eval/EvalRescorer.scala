@@ -59,7 +59,7 @@ import scala.jdk.CollectionConverters.*
 object EvalRescorer
 {
     /** Default per-answer judge call timeout. */
-    private val DefaultJudgeTimeoutMs: Long = 120000L
+    private val DefaultJudgeTimeoutMs: Long = EvalHarness.JudgeTimeoutMs
 
     /**
      *  Parsed command line.
@@ -147,8 +147,10 @@ object EvalRescorer
             modelName             = judgeModel,
             apiKey                = cfg.judgeAPIKey.getOrElse(cfg.llmAPIKey),
             requestTimeoutSeconds = (cli.judgeTimeoutMs / 1000).toInt.max(1),
-            temperature           = cfg.temperature
+            temperature           = cfg.temperature,
+            reasoningEffort       = Some(EvalHarness.JudgeReasoningEffort)
         )
+        println("Grounded judging: sweep Markdown will be passed as evidence when within budget")
 
         for qf <- questionFiles do rescoreSweep(qf, provider, judgeModel, cli)
 
@@ -268,6 +270,51 @@ object EvalRescorer
     }
 
     /**
+     *  Resolves the document Markdown for one sweep as grounding evidence.
+     *
+     *  New runs keep the sweep workspace (and its `<document>.md`) in the state tree
+     *  while `questions.json` lives in the logs artifact tree, so the artifact path is
+     *  mirrored onto `AppDirs.evalsDir`; legacy runs keep both in the same directory.
+     *  Evidence larger than the harness budget falls back to reference-only judging,
+     *  matching the sweep behavior.
+     *
+     *  @param artifactSweepDir  Directory containing the sweep's `questions.json`.
+     *  @param sweep             Display name used in log lines.
+     *  @return                  Markdown evidence when exactly within budget; None otherwise.
+     */
+    private def sweepEvidence(artifactSweepDir: Path, sweep: String): Option[String] =
+    {
+        val normalized  = artifactSweepDir.toAbsolutePath.normalize()
+        val logsRoot    = AppDirs.logsDir.toAbsolutePath.normalize()
+        val stateMirror =
+            if (normalized.startsWith(logsRoot))
+                Some(AppDirs.evalsDir.resolve(logsRoot.relativize(normalized)))
+            else None
+        val candidates = (List(normalized) ++ stateMirror.toList).distinct.filter(Files.isDirectory(_))
+        val mdFile = candidates.flatMap { dir =>
+            scala.util.Using.resource(Files.list(dir)) { stream =>
+                stream.iterator().asScala
+                    .filter(f => Files.isRegularFile(f) && f.getFileName.toString.endsWith(".md"))
+                    .toList
+            }
+        }.headOption
+        mdFile match
+        {
+            case None =>
+                println(s"  grounded: no Markdown found for $sweep — judging reference-only")
+                None
+            case Some(f) =>
+                val md = Files.readString(f)
+                if (md.length <= EvalHarness.GroundedJudgeMaxEvidenceChars) Some(md)
+                else
+                {
+                    println(s"  grounded: Markdown is ${md.length} chars, exceeding the evidence budget — judging reference-only")
+                    None
+                }
+        }
+    }
+
+    /**
      *  Re-scores one sweep's `questions.json`.
      *
      *  In repair mode, only answered questions with failed judge calls are
@@ -294,6 +341,7 @@ object EvalRescorer
         }
         println(s"$sweep: ${eligible.size}/${entries.size} answers to re-judge")
         if (eligible.isEmpty || cli.dryRun) return
+        val evidence = sweepEvidence(dir, sweep)
 
         val now  = Instant.now().toString
         val out  = Arr()
@@ -305,7 +353,7 @@ object EvalRescorer
             {
                 val (verdict, rationale, status, attempts) = EvalHarness.judgeAnswer(
                     o("question").str, o("referenceAnswer").str, o("actualAnswer").str,
-                    provider, cli.judgeTimeoutMs)
+                    provider, cli.judgeTimeoutMs, evidence)
                 done += 1
                 println(s"  [$done/${eligible.size}] ${status.label} ${verdict.map(_.label).getOrElse("-")} — ${o("question").str.take(70)}")
 
