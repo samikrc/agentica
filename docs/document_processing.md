@@ -83,6 +83,8 @@ ROUND-TRIP EDITING PATTERN
 
 **Approach:** Each supported format is rendered to per-page or per-slide images by a format-specific renderer, then each image is passed to the Vision LLM to produce Markdown. Results are assembled in order with numbered HTML-comment page markers (`<!-- page N -->`) and returned as a single Markdown document. The markers are invisible in rendered Markdown but provide deterministic machine-parseable page provenance; legacy conversion caches using bare `---` separators remain readable but are not treated as paginated.
 
+**Citation attribution:** A fresh `<stem>.md` conversion sibling has one canonical citation target: the original `<stem>.pdf/.docx/.pptx`, whether the agent opened the document path or the Markdown sibling directly. When the conversion is canonically paginated, `files_read` replaces machine markers with `[Page N]` anchors in the model-visible rendering and ranges that begin mid-page start with `(-- continued from page N --)`. `files_search` maps hit line ranges through the same boundary map and renders the original document plus `page N` or `pages N-M` in the hit header. Raw text-layer hits, stale or legacy caches, ambiguous source names, and scratch content receive no page attribution rather than a fabricated one; legacy caches may still use the canonical document name without page numbers.
+
 **Font bundling:** At startup, Agentica registers a set of bundled fonts (common web-safe families) with PDFBox and POI XSLF via their programmatic font registration APIs. This ensures consistent rendering quality across machines regardless of locally installed fonts.
 
 ### 3a. PDF — Apache PDFBox

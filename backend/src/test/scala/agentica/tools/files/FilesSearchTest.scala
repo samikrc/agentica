@@ -21,7 +21,7 @@ import scala.compiletime.uninitialized
  *  paging metadata, degradation without an index, the `resolveRefs` guard for
  *  `ref`/`path`, and ref re-hydration from disk.
  */
-class FilesSearchHybridTest extends AnyFunSuite with BeforeAndAfterEach
+class FilesSearchTest extends AnyFunSuite with BeforeAndAfterEach
 {
 
     private var index:    SearchIndexImpl = uninitialized
@@ -73,6 +73,30 @@ class FilesSearchHybridTest extends AnyFunSuite with BeforeAndAfterEach
         val path = ws.resolve(rel)
         Files.createDirectories(path.getParent)
         Files.writeString(path, content, StandardCharsets.UTF_8)
+    }
+
+    /** Copies a classpath resource into the workspace. */
+    private def copyResource(resource: String, destination: Path): Unit =
+    {
+        val in = getClass.getResourceAsStream(resource)
+        if (in == null) fail(s"missing test resource: $resource")
+        try Files.copy(in, destination)
+        finally in.close()
+    }
+
+    /**
+     *  Installs the real IT Support PDF and its checked-in vision transcript as
+     *  a same-stem source/conversion pair, with the Markdown freshly stamped.
+     */
+    private def installITSupportConversion(): (String, String) =
+    {
+        val pdfName = "IT Support Analyst - India.pdf"
+        val mdName  = "IT Support Analyst - India.md"
+        copyResource(s"/eval/$pdfName", ws.resolve(pdfName))
+        copyResource(s"/eval/$mdName", ws.resolve(mdName))
+        Files.setLastModifiedTime(ws.resolve(mdName),
+            java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis()))
+        pdfName -> mdName
     }
 
     /**
@@ -371,6 +395,147 @@ class FilesSearchHybridTest extends AnyFunSuite with BeforeAndAfterEach
         val out = FilesSearch.execute(input("query" -> "First paragraph", "path" -> "sample.docx"), ctx)
         assert(out.hits.exists(_.sourcePath == "sample.docx"),
             s"the raw document path must not redirect to the invalid artifact, got ${out.hits}")
+    }
+
+    test("paginated converted Markdown hits use canonical document and page attribution") {
+        Files.writeString(ws.resolve("report.pdf"), "raw document placeholder")
+        write("report.md", PageVisionTranscriber.joinPages(List(
+            "intro\nspantarget crossterm",
+            "after page\ncrossterm"
+        )))
+        val ctx = mkCtx(SessionScratchpad())
+
+        val spanning = FilesSearch.execute(input("query" -> "spantarget",
+            "path" -> "report.pdf", "mode" -> "exact"), ctx)
+        val spanningHit = spanning.hits.find(_.sourcePath == "report.pdf")
+            .getOrElse(fail(s"expected a canonical report.pdf hit, got ${spanning.hits}"))
+        assert(spanningHit.startLine == 2 && spanningHit.endLine == 6,
+            s"the context-expanded hit must cross the page boundary, got ${spanningHit.startLine}-${spanningHit.endLine}")
+        assert(spanningHit.pageRange.contains(1 -> 1),
+            s"context reaching the next page marker must not widen the evidence citation, got ${spanningHit.pageRange}")
+        val spanningBody = FilesSearch.render(spanning, ctx).body.get.asInstanceOf[ToolBody.Inline].text
+        assert(spanningBody.contains("report.pdf  page 1  lines 2-6"),
+            s"hit header must cite the matching evidence rather than presentation context, got:\n$spanningBody")
+        assert(!spanningBody.contains("report.md  pages"),
+            "the Markdown sibling must not become the citation target")
+
+        val pageTwo = FilesSearch.execute(input("query" -> "after",
+            "path" -> "report.pdf", "mode" -> "exact"), ctx)
+        val pageTwoHit = pageTwo.hits.find(_.sourcePath == "report.pdf")
+            .getOrElse(fail(s"expected a page-two report.pdf hit, got ${pageTwo.hits}"))
+        assert(pageTwoHit.pageRange.contains(2 -> 2))
+        val pageTwoBody = FilesSearch.render(pageTwo, ctx).body.get.asInstanceOf[ToolBody.Inline].text
+        assert(pageTwoBody.contains("report.pdf  page 2  lines 6-9"),
+            s"single-page hit header must use singular page attribution, got:\n$pageTwoBody")
+
+        val crossing = FilesSearch.execute(input("query" -> "crossterm",
+            "path" -> "report.pdf", "mode" -> "exact"), ctx)
+        val crossingHit = crossing.hits.find(_.sourcePath == "report.pdf")
+            .getOrElse(fail(s"expected a cross-page report.pdf hit, got ${crossing.hits}"))
+        assert(crossingHit.pageRange.contains(1 -> 2),
+            s"evidence present on both pages must produce a page span, got ${crossingHit.pageRange}")
+    }
+
+    test("non-paginated Markdown hits receive no page attribution") {
+        write("orphan.md", PageVisionTranscriber.joinPages(List("orphan content")))
+        Files.writeString(ws.resolve("legacy.pdf"), "raw document placeholder")
+        write("legacy.md", "legacy page one" + PageVisionTranscriber.PageSeparator + "legacy needle")
+        val ctx = mkCtx(SessionScratchpad())
+
+        val orphan = FilesSearch.execute(input("query" -> "orphan", "path" -> "orphan.md", "mode" -> "exact"), ctx)
+        assert(orphan.hits.nonEmpty)
+        assert(orphan.hits.forall(_.sourcePath == "orphan.md"))
+        assert(orphan.hits.forall(_.pageRange.isEmpty),
+            "even marker-shaped hand-written Markdown needs a canonical source document")
+
+        val legacy = FilesSearch.execute(input("query" -> "legacy", "path" -> "legacy.pdf", "mode" -> "exact"), ctx)
+        assert(legacy.hits.nonEmpty)
+        assert(legacy.hits.forall(_.sourcePath == "legacy.pdf"),
+            "even a legacy conversion cache uses the canonical source document name")
+        assert(legacy.hits.forall(_.pageRange.isEmpty),
+            "legacy separator-only Markdown must not fabricate page attribution")
+
+        Files.writeString(ws.resolve("Report.PDF"), "raw document placeholder")
+        write("report.md", PageVisionTranscriber.joinPages(List("case sensitive content")))
+        Files.writeString(ws.resolve("failed.pdf"), "raw document placeholder")
+        write("failed.md", PageVisionTranscriber.joinPages(List("[Empty page]")))
+
+        val mixedCase = FilesSearch.execute(input("query" -> "case sensitive", "path" -> "report.md", "mode" -> "exact"), ctx)
+        assert(mixedCase.hits.forall(_.sourcePath == "report.md"),
+            "source stems must match exactly; Report.PDF must not own lowercase report.md")
+
+        val failed = FilesSearch.execute(input("query" -> "Empty", "path" -> "failed.md", "mode" -> "exact"), ctx)
+        assert(failed.hits.forall(_.sourcePath == "failed.md"),
+            "failed conversion artifacts must not be relabeled as authoritative document citations")
+        assert(failed.hits.forall(_.pageRange.isEmpty))
+    }
+
+    test("raw document text-layer hits receive no page attribution") {
+        Files.copy(getClass.getResourceAsStream("/eval/IT Support Analyst - India.pdf"), ws.resolve("raw.pdf"))
+        val extracted = agentica.search.TextExtractor.extract(ws.resolve("raw.pdf"))
+            .getOrElse(fail("fixture PDF must have an extractable text layer"))
+        val term = extracted.split("[^A-Za-z]+").filter(_.length >= 6).headOption
+            .getOrElse(fail("fixture PDF text layer must contain an alphabetic search term"))
+        val ctx = mkCtx(SessionScratchpad())
+
+        val out = FilesSearch.execute(input("query" -> term, "path" -> "raw.pdf", "mode" -> "ranked"), ctx)
+
+        assert(out.hits.nonEmpty, s"raw PDF text-layer search must find term '$term'")
+        assert(out.hits.exists(_.sourcePath == "raw.pdf"))
+        assert(out.hits.forall(_.pageRange.isEmpty),
+            "raw text layers have no trustworthy vision-page boundary map")
+    }
+
+    test("real PDF transcript exact hits cite the source document page") {
+        val (pdfName, _) = installITSupportConversion()
+        val ctx = mkCtx(SessionScratchpad())
+
+        List("Bangalore" -> 1, "Escalate" -> 2, "Intune" -> 2).foreach { case (term, page) =>
+            val out = FilesSearch.execute(input("query" -> term, "path" -> pdfName, "mode" -> "exact"), ctx)
+            val hit = out.hits.find(_.sourcePath == pdfName)
+                .getOrElse(fail(s"expected a canonical $pdfName hit for '$term', got ${out.hits}"))
+            assert(hit.pageRange.contains(page -> page),
+                s"'$term' must cite page $page of the real transcript, got ${hit.pageRange}")
+            val body = FilesSearch.render(out, ctx).body.get.asInstanceOf[ToolBody.Inline].text
+            assert(body.contains(s"$pdfName  page $page"),
+                s"hit header for '$term' must name the PDF and page, got:\n$body")
+            assert(!body.contains("IT Support Analyst - India.md  page"),
+                "the Markdown sibling must not become the citation target")
+        }
+    }
+
+    test("real PDF transcript matches on both sides of a boundary cite the page span") {
+        val (pdfName, _) = installITSupportConversion()
+        val ctx = mkCtx(SessionScratchpad())
+
+        // `productivity` is the final bullet of page 1 and `Escalate` is the
+        // first bullet of page 2. Their context-expanded exact ranges overlap,
+        // so fusion produces one piece of evidence whose matched lines genuinely
+        // cross the boundary.
+        val out = FilesSearch.execute(input("query" -> "productivity escalate",
+            "path" -> pdfName, "mode" -> "exact"), ctx)
+        val hit = out.hits.find(_.sourcePath == pdfName)
+            .getOrElse(fail(s"expected a canonical cross-page hit, got ${out.hits}"))
+
+        assert(hit.pageRange.contains(1 -> 2),
+            s"matched evidence on both sides of the boundary must cite pages 1-2, got ${hit.pageRange}")
+        val body = FilesSearch.render(out, ctx).body.get.asInstanceOf[ToolBody.Inline].text
+        assert(body.contains(s"$pdfName  pages 1-2"),
+            s"hit header must use the plural page-range form, got:\n$body")
+    }
+
+    test("real PDF transcript hybrid hits keep source-page attribution") {
+        val (pdfName, _) = installITSupportConversion()
+        val ctx = mkCtx(SessionScratchpad())
+
+        val out = FilesSearch.execute(input("query" -> "Intune", "path" -> pdfName), ctx)
+        val hit = out.hits.find(_.sourcePath == pdfName)
+            .getOrElse(fail(s"expected a canonical $pdfName hybrid hit, got ${out.hits}"))
+
+        assert(hit.origin == "exact+ranked",
+            s"the unambiguous transcript term should be found by both retrieval arms, got ${hit.origin}")
+        assert(hit.pageRange.contains(2 -> 2),
+            s"Intune appears on page two of the transcript, got ${hit.pageRange}")
     }
 
     // ── Stored scope ─────────────────────────────────────────────────────────

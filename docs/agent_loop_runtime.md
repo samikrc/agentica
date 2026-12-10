@@ -795,6 +795,14 @@ ok
     …we expect the pace of expansion to moderate…
 ```
 
+For hits in a fresh vision-converted `<stem>.md` sibling with canonical page
+markers, the header names the original document rather than the Markdown file
+and inserts page provenance before the line range — for example
+`[1] reports/q3.pdf  page 12  lines 118-124  score 0.049  (exact+ranked)`;
+a cross-boundary hit uses `pages N-M`. Raw document text-layer hits, legacy
+separator-only conversions, ambiguous source names, and scratch entries carry
+no page attribution rather than a fabricated one.
+
 Hits are best-first, so further pages are strictly less relevant in the ranked
 arms; the continuation note says so because the productive next step is usually
 reading the file region around the best hit rather than paging. In `mode=exact`

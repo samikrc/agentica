@@ -1651,6 +1651,28 @@ object EvalHarness
         "^\\[(\\d+)\\]\\s+(.*\\S)\\s+lines\\s+(\\d+)-(\\d+)\\s+score\\s+([0-9.]+)\\s+\\(([^)]+)\\)$".r
 
     /**
+     *  Splits the optional page attribution preceding `lines` from a hit header
+     *  path. The header format uses whitespace separators, so the main regex's
+     *  greedy path group intentionally captures `page N`/`pages N-M`; this
+     *  second pass removes only a numeric attribution suffix and leaves ordinary
+     *  spaces in document names intact.
+     *
+     *  @param rawPath  Path text captured from the hit header.
+     *  @return         Canonical path and optional inclusive page range.
+     */
+    private def splitHitPathAndPages(rawPath: String): (String, Option[(Int, Int)]) =
+    {
+        val pagesRE = "^(.*\\S)\\s+pages\\s+(\\d+)-(\\d+)$".r
+        val pageRE  = "^(.*\\S)\\s+page\\s+(\\d+)$".r
+        rawPath match
+        {
+            case pagesRE(path, first, last) => path -> Some(first.toInt -> last.toInt)
+            case pageRE(path, page)         => path -> Some(page.toInt -> page.toInt)
+            case _                          => rawPath -> None
+        }
+    }
+
+    /**
      *  In-process capture of execution-level observability events, keyed by trace.
      *
      *  `search_executed` and `search_ranked_passes` events carry what the
@@ -1751,8 +1773,9 @@ object EvalHarness
                     if (isSearch)
                     {
                         ujson.Arr(outLines.zipWithIndex.collect {
-                            case (SearchHitRe(rank, path, startL, endL, score, origin), li) =>
-                                ujson.Obj(
+                            case (SearchHitRe(rank, rawPath, startL, endL, score, origin), li) =>
+                                val (path, pageRange) = splitHitPathAndPages(rawPath)
+                                val hit = ujson.Obj(
                                     "rank"      -> ujson.Num(rank.toInt),
                                     "path"      -> ujson.Str(path),
                                     "startLine" -> ujson.Num(startL.toInt),
@@ -1761,6 +1784,11 @@ object EvalHarness
                                     "origin"    -> ujson.Str(origin),
                                     "snippet"   -> ujson.Str(hitSnippetAt(outLines, li))
                                 )
+                                pageRange.foreach { case (first, last) =>
+                                    hit("pageStart") = ujson.Num(first)
+                                    hit("pageEnd")   = ujson.Num(last)
+                                }
+                                hit
                         }*)
                     }
                     else ujson.Arr()

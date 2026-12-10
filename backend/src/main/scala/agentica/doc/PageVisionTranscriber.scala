@@ -8,6 +8,17 @@ import java.util.concurrent.{Executors, Future => JFuture, TimeUnit, TimeoutExce
 import scala.util.{Try, Success, Failure}
 
 /**
+ *  One inclusive line span of canonical paginated Markdown belonging to a page.
+ *  `startLine` is the machine marker line; `endLine` is the line immediately
+ *  before the next marker, or the final Markdown line for the last page.
+ *
+ *  @param pageNumber  1-based page or slide number.
+ *  @param startLine   1-based first line of the span.
+ *  @param endLine     1-based last line of the span, inclusive.
+ */
+case class PageBoundary(pageNumber: Int, startLine: Int, endLine: Int)
+
+/**
  *  Transcribes page/slide images to Markdown using a Vision-capable LLM.
  *
  *  Pipeline:
@@ -190,6 +201,33 @@ object PageVisionTranscriber
      */
     def pageCount(markdown: String): Int =
         splitPages(markdown).map(_.length).getOrElse(0)
+
+    /**
+     *  Computes 1-based inclusive line spans for canonical paginated Markdown.
+     *  The input is first validated with [[splitPages]], so legacy separators,
+     *  malformed numbering, and ambiguous framing produce no boundary map.
+     *  Marker lines belong to the page they introduce; separator blank lines
+     *  belong to the preceding page. Line numbering matches the no-trailing-
+     *  empty-line convention of `java.nio.file.Files.readAllLines`.
+     *
+     *  @param markdown  Full converted Markdown document.
+     *  @return          `Some(boundaries)` in page order for canonical paginated
+     *                   input; `None` when page provenance is absent or invalid.
+     */
+    def pageBoundaries(markdown: String): Option[List[PageBoundary]] =
+    {
+        splitPages(markdown).map { pages =>
+            val rawLines  = markdown.split("\n", -1).toIndexedSeq
+            val lines     = if (markdown.endsWith("\n")) rawLines.dropRight(1) else rawLines
+            val startIdxs = lines.indices.filter(i =>
+                PageMarkerRE.pattern.matcher(lines(i)).matches()).toList
+            startIdxs.zipWithIndex.map { case (startIdx, pageIdx) =>
+                val endIdx = if (pageIdx + 1 < startIdxs.length) startIdxs(pageIdx + 1) - 1
+                             else lines.length - 1
+                PageBoundary(pageIdx + 1, startIdx + 1, endIdx + 1)
+            }
+        }
+    }
 
     /**
      *  Transcribes document pages like [[transcribe]], but returns one Markdown string per page

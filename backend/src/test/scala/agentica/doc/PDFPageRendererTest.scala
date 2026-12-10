@@ -132,6 +132,15 @@ class PDFPageRendererTest extends AnyFunSuite
             "duplicate marker lines must fail closed rather than risk wrong attribution")
     }
 
+    test("PageVisionTranscriber: pageBoundaries maps canonical markers to source lines") {
+        val markdown = PageVisionTranscriber.joinPages(List("alpha\nbeta", "gamma"))
+        assert(PageVisionTranscriber.pageBoundaries(markdown).contains(List(
+            PageBoundary(1, 1, 5),
+            PageBoundary(2, 6, 8)
+        )))
+        assert(PageVisionTranscriber.pageBoundaries("alpha\n\n---\n\nbeta").isEmpty)
+    }
+
     test("PageVisionTranscriber: stubMarkdown returns one placeholder per page") {
         val images = PDFPageRenderer.renderToImages(pdfPath)
         val stub   = PageVisionTranscriber.stubMarkdown(images.size)

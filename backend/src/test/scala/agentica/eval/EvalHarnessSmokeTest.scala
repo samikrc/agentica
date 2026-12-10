@@ -326,8 +326,10 @@ class EvalHarnessSmokeTest extends AnyFunSuite
                     List("rank", "path", "startLine", "endLine", "score", "origin", "snippet").foreach { k =>
                         assert(hit.obj.contains(k), s"hit missing $k")
                     }
-                    assert(hit("path").str == "smoke.md",
-                        s"PDF and workspace searches must resolve to Markdown evidence, got ${hit("path").str}")
+                    assert(hit("path").str == "smoke.pdf",
+                        s"PDF and workspace searches must use the canonical document citation target, got ${hit("path").str}")
+                    assert(hit("pageStart").num.toInt == 1 && hit("pageEnd").num.toInt == 1,
+                        s"converted smoke.pdf hits must carry page-one attribution, got $hit")
                 }
             }
             assert(searchRecords.exists(_("hits").arr.nonEmpty),

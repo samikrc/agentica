@@ -1,5 +1,6 @@
 package agentica.tools.files
 
+import agentica.doc.{DocumentProvenance, PageBoundary, PageVisionTranscriber}
 import agentica.shell.{PathSandbox, ScratchEntry}
 import agentica.tools.{ArgError, ArgSpec, CommandSchema, ErrorCode, ExecutionContext, FilesError, ToolBody, ToolResult, ToolStatus}
 import agentica.tools.Tool
@@ -7,6 +8,8 @@ import agentica.shell.Presentation
 import java.nio.file.{Files, NoSuchFileException}
 import java.nio.file.attribute.BasicFileAttributes
 import scala.collection.immutable.ListMap
+import scala.collection.mutable.ListBuffer
+import scala.jdk.CollectionConverters.*
 
 
 /**
@@ -24,16 +27,21 @@ case class FilesReadInput(path: java.nio.file.Path, lineRange: Option[(Int, Int)
  *  @param truncated    Whether a `lines=` range was applied.
  *  @param sourcePath   Relative source path (relative to rootPath).
  *  @param lastModified File's `lastModifiedTime` at read time (epoch ms).
- *  @param error        `None` on success; `Some(e)` on failure.
+ *  @param error          `None` on success; `Some(e)` on failure.
+ *  @param displayContent Model-visible content with page anchors when paginated;
+ *                        `None` means `content` is presented unchanged.
+ *  @param citationPath   Canonical original document path when page provenance exists.
  */
 case class FilesReadOutput(
-    content:      String,
-    sizeBytes:    Long,
-    totalLines:   Int,
-    truncated:    Boolean,
-    sourcePath:   String,
-    lastModified: Long,
-    error:        Option[FilesError] = None
+    content:        String,
+    sizeBytes:      Long,
+    totalLines:     Int,
+    truncated:      Boolean,
+    sourcePath:     String,
+    lastModified:   Long,
+    error:          Option[FilesError] = None,
+    displayContent: Option[String]     = None,
+    citationPath:   Option[String]     = None
 )
 
 /**
@@ -115,26 +123,23 @@ object FilesRead extends Tool[FilesReadInput, FilesReadOutput]
             case Right(rawResolved) =>
                 // If the path points to a document file (.pdf/.docx/.pptx) and a sibling .md
                 // exists (produced by the read_*_to_markdown tools), read the .md instead.
-                val resolved =
-                {
-                    val name  = rawResolved.getFileName.toString.toLowerCase
-                    val isDoc = Files.exists(rawResolved) && Files.isRegularFile(rawResolved) &&
-                        (name.endsWith(".pdf") || name.endsWith(".docx") || name.endsWith(".pptx"))
+                val isDoc = Files.exists(rawResolved) && Files.isRegularFile(rawResolved) &&
+                    DocumentProvenance.isOfficeDocument(rawResolved)
+                val mdSibling = if (isDoc) DocumentProvenance.markdownSiblingFor(rawResolved).filter(Files.exists(_)) else None
+                val resolved  = mdSibling.getOrElse(rawResolved)
+                val citationPath =
                     if (isDoc)
-                    {
-                        val baseName = rawResolved.getFileName.toString
-                        val mdName   = baseName.lastIndexOf('.') match
-                        {
-                            case i if i > 0 => baseName.substring(0, i) + ".md"
-                            case _          => baseName + ".md"
+                        mdSibling.flatMap { md =>
+                            DocumentProvenance.uniqueSourceForMarkdown(md)
+                                .filter(source => source.toAbsolutePath.normalize() == rawResolved.toAbsolutePath.normalize())
+                                .filter(source => DocumentProvenance.isUsableConversionFor(md, source))
+                                .map(_ => workspaceRelative(rootPath, rawResolved))
                         }
-                        val mdPath = rawResolved.getParent.resolve(mdName)
-                        if (Files.exists(mdPath)) mdPath else rawResolved
-                    }
-                    else rawResolved
-                }
-                val sourcePath = rootPath.relativize(resolved).toString
-                readFromDisk(input, ctx, resolved, sourcePath)
+                    else DocumentProvenance.uniqueSourceForMarkdown(rawResolved)
+                        .filter(source => DocumentProvenance.isUsableConversionFor(rawResolved, source))
+                        .map(source => workspaceRelative(rootPath, source))
+                val sourcePath = workspaceRelative(rootPath, resolved)
+                readFromDisk(input, ctx, resolved, sourcePath, citationPath)
         }
     }
 
@@ -147,10 +152,11 @@ object FilesRead extends Tool[FilesReadInput, FilesReadOutput]
      *  @return           Read output with content or a typed error.
      */
     private def readFromDisk(
-        input:      FilesReadInput,
-        ctx:        ExecutionContext,
-        resolved:   java.nio.file.Path,
-        sourcePath: String
+        input:        FilesReadInput,
+        ctx:          ExecutionContext,
+        resolved:     java.nio.file.Path,
+        sourcePath:   String,
+        citationPath: Option[String]
     ): FilesReadOutput =
     {
         try
@@ -164,7 +170,7 @@ object FilesRead extends Tool[FilesReadInput, FilesReadOutput]
                 if (input.lineRange.isEmpty && !ctx.scratchpad.isStale(sourcePath, lastModified))
                 {
                     ctx.scratchpad.get(s"$$scratch/$sourcePath").map { entry =>
-                        FilesReadOutput(
+                        val cached = FilesReadOutput(
                             content      = entry.content,
                             sizeBytes    = entry.sizeBytes,
                             totalLines   = entry.lineCount,
@@ -172,6 +178,7 @@ object FilesRead extends Tool[FilesReadInput, FilesReadOutput]
                             sourcePath   = sourcePath,
                             lastModified = lastModified
                         )
+                        withAttribution(cached, entry.content.split("\n", -1).toIndexedSeq, None, citationPath)
                     }
                 }
                 else None
@@ -196,7 +203,7 @@ object FilesRead extends Tool[FilesReadInput, FilesReadOutput]
                     }
 
                     val content = lines.toArray.mkString("\n")
-                    FilesReadOutput(
+                    val output = FilesReadOutput(
                         content      = content,
                         sizeBytes    = sizeBytes,
                         totalLines   = totalLines,
@@ -204,6 +211,7 @@ object FilesRead extends Tool[FilesReadInput, FilesReadOutput]
                         sourcePath   = sourcePath,
                         lastModified = lastModified
                     )
+                    withAttribution(output, allLines.asScala.toIndexedSeq, input.lineRange, citationPath)
             }
         }
         catch
@@ -213,6 +221,74 @@ object FilesRead extends Tool[FilesReadInput, FilesReadOutput]
             case ex: Exception =>
                 FilesReadOutput("", 0, 0, false, sourcePath, 0, Some(FilesError.IoError(ex.getMessage)))
         }
+    }
+
+    /**
+     *  Workspace-relative display path with stable forward slashes.
+     */
+    private def workspaceRelative(rootPath: java.nio.file.Path, path: java.nio.file.Path): String =
+        rootPath.relativize(path).toString.replace('\\', '/')
+
+    /**
+     *  Adds canonical citation metadata and a model-visible paginated rendering when
+     *  the served Markdown has trustworthy page markers. The raw `content` remains
+     *  byte-for-byte file text for scratchpad caching; only `displayContent` carries
+     *  presentation anchors.
+     */
+    private def withAttribution(
+        output:       FilesReadOutput,
+        lines:        IndexedSeq[String],
+        lineRange:    Option[(Int, Int)],
+        citationPath: Option[String]
+    ): FilesReadOutput =
+    {
+        citationPath match
+        {
+            case Some(canonical) =>
+                val canonicalOutput = output.copy(citationPath = Some(canonical))
+                PageVisionTranscriber.pageBoundaries(lines.mkString("\n")) match
+                {
+                    case Some(boundaries) if boundaries.nonEmpty =>
+                        canonicalOutput.copy(
+                            displayContent = Some(annotatePages(lines, lineRange, boundaries))
+                        )
+                    case _ => canonicalOutput
+                }
+            case None => output
+        }
+    }
+
+    /**
+     *  Renders a full or ranged view of paginated Markdown. Canonical HTML-comment
+     *  markers are replaced one-for-one by visible `[Page N]` anchors, and a range
+     *  that starts after a page boundary is prefixed with a continuation indicator.
+     */
+    private def annotatePages(lines: IndexedSeq[String], lineRange: Option[(Int, Int)],
+                              boundaries: List[PageBoundary]): String =
+    {
+        if (lines.isEmpty) return ""
+        val total = lines.length
+        val start = lineRange.map(_._1).getOrElse(1)
+        val end   = lineRange.map { case (_, e) => math.min(e, total) }.getOrElse(total)
+        if (start > end) return ""
+
+        val boundaryStarts = boundaries.map(b => b.startLine -> b.pageNumber).toMap
+        val startsMidPage  = boundaries.exists(b => start > b.startLine && start <= b.endLine)
+        val rendered       = ListBuffer.empty[String]
+        if (startsMidPage)
+        {
+            val page = boundaries.find(b => start > b.startLine && start <= b.endLine).get.pageNumber
+            rendered += s"(-- continued from page $page --)"
+        }
+        for (lineNo <- start to end)
+        {
+            boundaryStarts.get(lineNo) match
+            {
+                case Some(page) => rendered += s"[Page $page]"
+                case None       => rendered += lines(lineNo - 1)
+            }
+        }
+        rendered.mkString("\n")
     }
 
     /**
@@ -242,7 +318,9 @@ object FilesRead extends Tool[FilesReadInput, FilesReadOutput]
             case Some(error) =>
                 ToolResult(status = ToolStatus.Err(code = error.toErrorCode, message = s"File read failed: ${error.toErrorCode.value}"))
             case None =>
-                val rangeNote = if (output.truncated) " · partial" else ""
+                val rangeNote      = if (output.truncated) " · partial" else ""
+                val visibleContent = output.displayContent.getOrElse(output.content)
+                val citationMeta   = output.citationPath.map("citation_source" -> _).toList
                 if (!output.truncated)
                 {
                     // Full file read: always store path-keyed; return inline + stored: for small,
@@ -256,12 +334,12 @@ object FilesRead extends Tool[FilesReadInput, FilesReadOutput]
                         storedAt     = System.currentTimeMillis()
                     )
                     val ref  = ctx.scratchpad.store(output.sourcePath, entry)
-                    val body = if (output.content.length <= Presentation.BODY_BUDGET_CHARS)
-                        ToolBody.Inline(output.content)
+                    val body = if (visibleContent.length <= Presentation.BODY_BUDGET_CHARS)
+                        ToolBody.Inline(visibleContent)
                     else
                         ToolBody.ScratchRef(
                             ref        = ref,
-                            sourcePath = output.sourcePath,
+                            sourcePath = output.citationPath.getOrElse(output.sourcePath),
                             sizeBytes  = output.sizeBytes,
                             lineCount  = output.totalLines
                         )
@@ -269,7 +347,7 @@ object FilesRead extends Tool[FilesReadInput, FilesReadOutput]
                         "size"   -> f"${output.sizeBytes / 1024.0}%.1f KB",
                         "lines"  -> s"${output.totalLines}",
                         "stored" -> ref
-                    )
+                    ) ++ citationMeta
                     val fullMeta = body match
                         case ToolBody.Inline(_) =>
                             meta + ("hint" -> "complete file returned — answer from content above before searching")
@@ -289,8 +367,8 @@ object FilesRead extends Tool[FilesReadInput, FilesReadOutput]
                         metadata = ListMap(
                             "size"  -> f"${output.sizeBytes / 1024.0}%.1f KB",
                             "lines" -> s"${output.totalLines}$rangeNote"
-                        ),
-                        body = Some(ToolBody.Inline(output.content))
+                        ) ++ citationMeta,
+                        body = Some(ToolBody.Inline(visibleContent))
                     )
                 }
         }
