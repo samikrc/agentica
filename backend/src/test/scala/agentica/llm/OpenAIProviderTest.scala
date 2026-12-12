@@ -134,8 +134,15 @@ class OpenAIProviderTest extends AnyFunSuite
                 .streamChatCompletions(List(agentica.session.Message("u", "s", agentica.session.MessageRole.User, "hi", "")), _ => ())
             OpenAIProvider(baseURL = url, modelName = "m", reasoningEffort = Some("low"))
                 .streamChatCompletions(List(agentica.session.Message("u", "s", agentica.session.MessageRole.User, "hi", "")), _ => ())
+            OpenAIProvider(baseURL = url, modelName = "m", reasoningEffort = Some("low"))
+                .streamChatCompletionsWithOptions(
+                    List(agentica.session.Message("u", "s", agentica.session.MessageRole.User, "hi", "")),
+                    _ => (),
+                    Nil,
+                    LLMRequestOptions(reasoningEffort = Some("none"))
+                )
         }
-        assert(bodies.size == 4)
+        assert(bodies.size == 5)
         assert(bodies(0)("reasoning_effort").str == "none")
         assert(bodies(0)("chat_template_kwargs")("enable_thinking").bool == false)
         assert(!bodies(1).obj.contains("reasoning_effort"))
@@ -144,5 +151,8 @@ class OpenAIProviderTest extends AnyFunSuite
         assert(bodies(2)("chat_template_kwargs")("enable_thinking").bool == false)
         assert(bodies(3)("reasoning_effort").str == "low")
         assert(!bodies(3).obj.contains("chat_template_kwargs"))
+        assert(bodies(4)("reasoning_effort").str == "none",
+            "per-request reasoning override must win over the provider default")
+        assert(bodies(4)("chat_template_kwargs")("enable_thinking").bool == false)
     }
 }

@@ -25,6 +25,12 @@ case class ToolSpec(name: String, description: String, parameters: ujson.Obj)
  */
 case class NativeToolCall(id: String, name: String, argumentsJson: String)
 
+/**
+ *  Optional per-request overrides for one provider call.
+ *  @param reasoningEffort  Reasoning effort override; `None` keeps the provider default.
+ */
+case class LLMRequestOptions(reasoningEffort: Option[String] = None)
+
 trait LLMProvider
 {
     /**
@@ -40,6 +46,24 @@ trait LLMProvider
         onToken:  String => Unit,
         tools:    List[ToolSpec] = Nil
     ): LLMResponse
+
+    /**
+     *  Calls the Chat Completions API with optional per-request overrides.
+     *  Providers that do not support overrides fall back to the plain call.
+     *
+     *  @param messages  Full conversation history.
+     *  @param onToken   Called for each content chunk.
+     *  @param tools     Tool definitions to advertise.
+     *  @param options   Per-request overrides.
+     *  @return          [[LLMResponse]] with token counts and tool calls.
+     */
+    def streamChatCompletionsWithOptions(
+        messages: List[Message],
+        onToken:  String => Unit,
+        tools:    List[ToolSpec],
+        options:  LLMRequestOptions
+    ): LLMResponse =
+        streamChatCompletions(messages, onToken, tools)
 
     /**
      *  Calls the Responses API with a structured input message list.

@@ -1149,67 +1149,6 @@ class AgentLoopTest extends AnyFunSuite
 
     // ── Session title generation ───────────────────────────────────────────────
 
-    test("isDefaultSessionTitle returns true for default-named sessions") {
-        // This test uses reflection to access the private helper function.
-        // In production code, consider making the function package-private or public for testing.
-        val loop = new AgentLoop(
-            ScriptedLLMProvider(List("")),
-            None,
-            new StubMessageStore(),
-            new StubRunStore(),
-            new StubAgentTurnStore(),
-            new StubTokenAccounting(),
-            new EchoVirtualShell(),
-            defaultSettings,
-            null.asInstanceOf[ScopeStore],
-            null.asInstanceOf[MemoryStore],
-            null.asInstanceOf[agentica.session.SessionStore]
-        )
-
-        // Use reflection to access the private method
-        val isDefaultMethod = loop.getClass.getDeclaredMethod("isDefaultSessionTitle", classOf[String])
-        isDefaultMethod.setAccessible(true)
-
-        assert(isDefaultMethod.invoke(loop, "New Session") == true)
-        assert(isDefaultMethod.invoke(loop, "Session 2024-01-01 12:00:00") == true)
-        assert(isDefaultMethod.invoke(loop, "Session 123") == true)
-        assert(isDefaultMethod.invoke(loop, "Custom Title") == false)
-        assert(isDefaultMethod.invoke(loop, "Session") == false) // No timestamp
-        assert(isDefaultMethod.invoke(loop, "") == false)
-        assert(isDefaultMethod.invoke(loop, "  Session 2024-01-01 12:00:00  ") == true) // Trimmed
-    }
-
-    test("generateSessionTitle extracts meaningful title from first turn") {
-        val loop = new AgentLoop(
-            ScriptedLLMProvider(List("")),
-            None,
-            new StubMessageStore(),
-            new StubRunStore(),
-            new StubAgentTurnStore(),
-            new StubTokenAccounting(),
-            new EchoVirtualShell(),
-            defaultSettings,
-            null.asInstanceOf[ScopeStore],
-            null.asInstanceOf[MemoryStore],
-            null.asInstanceOf[agentica.session.SessionStore]
-        )
-
-        val generateMethod = loop.getClass.getDeclaredMethod("generateSessionTitle", classOf[String], classOf[String])
-        generateMethod.setAccessible(true)
-
-        // Test with assistant heading
-        val result1 = generateMethod.invoke(loop, "Help me with files", "## File Summary\nHere's the summary.")
-        assert(result1.toString.contains("File Summary"))
-
-        // Test without heading (falls back to user message)
-        val result2 = generateMethod.invoke(loop, "Analyze the data", "Here is the analysis.")
-        assert(result2.toString.contains("Analyze"))
-
-        // Test with markdown heading in user message
-        val result3 = generateMethod.invoke(loop, "# Create a report", "Done.")
-        assert(result3.toString.contains("Create"))
-    }
-
     test("AgentEvent.Final includes sessionTitle on first turn with default title") {
         val store = new StubMessageStore()
         val sessionWithDefaultTitle = Session(
@@ -1222,9 +1161,14 @@ class AgentLoopTest extends AnyFunSuite
         )
 
         var capturedTitle: Option[String] = None
+        val provider = new ScriptedLLMProvider(List(
+            ScriptedResponse("Final answer here"),
+            ScriptedResponse("Title: \"Quarterly Revenue Analysis.\"")
+        ))
         val (loop, _, _, _, _) = makeLoop(
-            llmResponses = List(ScriptedResponse("Final answer here")),
-            store        = store
+            llmResponses = Nil,
+            store        = store,
+            provider     = Some(provider)
         )
 
         loop.run(
@@ -1241,8 +1185,49 @@ class AgentLoopTest extends AnyFunSuite
             }
         )
 
-        assert(capturedTitle.isDefined, "sessionTitle should be generated on first turn")
-        assert(capturedTitle.get.nonEmpty, "generated title should not be empty")
+        assert(capturedTitle.contains("Quarterly Revenue Analysis"),
+            s"expected cleaned LLM title, got $capturedTitle")
+        assert(provider.recordedInputs.size == 2, "first turn should make one answer call and one title call")
+        assert(provider.recordedTools(1).isEmpty, "title call must advertise no tools")
+        assert(provider.recordedInputs(1).exists(_.content.contains("User question:")),
+            "title call must include the compact exchange context")
+    }
+
+    test("session title falls back to the deterministic heuristic when the title call fails") {
+        val store = new StubMessageStore()
+        val sessionWithDefaultTitle = Session(
+            id        = "s1",
+            title     = "Session 2024-01-01 12:00:00",
+            createdAt = "",
+            updatedAt = "",
+            model     = "test-model",
+            rootPath  = Some("/tmp/workspace")
+        )
+
+        var capturedTitle: Option[String] = None
+        val provider = new ScriptedLLMProvider(List(ScriptedResponse("Final answer here")))
+        val (loop, _, _, _, _) = makeLoop(
+            llmResponses = Nil,
+            store        = store,
+            provider     = Some(provider)
+        )
+
+        loop.run(
+            sessionWithDefaultTitle,
+            Nil,
+            userMsg,
+            "t1",
+            new AtomicBoolean(false), new PermissionCoordinator("test-run"),
+            emitToken = _ => (),
+            emitEvent = {
+                case AgentEvent.Final(_, sessionTitle) =>
+                    capturedTitle = sessionTitle
+                case _ => ()
+            }
+        )
+
+        assert(capturedTitle.contains("Do something"),
+            s"provider failure must fall back to the user-text heuristic, got $capturedTitle")
     }
 
     test("AgentEvent.Final does NOT include sessionTitle on subsequent turns") {
