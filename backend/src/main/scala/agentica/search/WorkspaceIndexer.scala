@@ -1,5 +1,6 @@
 package agentica.search
 
+import agentica.doc.DocumentProvenance
 import agentica.observability.TraceLogger
 import java.nio.file.{Files, Path}
 import scala.collection.mutable.ListBuffer
@@ -128,7 +129,7 @@ class WorkspaceIndexer(index: SearchIndex)
             val meta    = existing.get(rel)
             val mtime   = Files.getLastModifiedTime(p).toMillis
             val size    = Files.size(p)
-            val sibling = convertedSibling(p).filter(mdPath => isSearchableReplacement(mdPath, mtime))
+            val sibling = convertedSibling(p).filter(mdPath => DocumentProvenance.isUsableConversionFor(mdPath, p))
             val mdRel   = sibling.map(md => relPath(rootAbs, md))
             val plan    = (meta, mdRel) match
             {
@@ -283,30 +284,6 @@ class WorkspaceIndexer(index: SearchIndex)
             Files.exists(path) &&
                 Files.size(path) <= TextExtractor.MaxFileBytes &&
                 isCandidate(rootAbs, scopeAbs, path)
-        catch
-        {
-            case _: Throwable => false
-        }
-
-    /**
-     *  Whether a converted Markdown sibling can actually serve as the
-     *  replacement corpus for its source document. Superseding is only sound
-     *  when the sibling is itself searchable: a sibling over the size cap,
-     *  a symlink, missing content, malformed/non-text bytes, or separator-only
-     *  failure artifacts is never indexed usefully, so aliasing the document to it would leave the
-     *  document unsearchable in both arms. Stale siblings do not supersede
-     *  either — the document is re-indexed from its own text layer instead.
-     *  @param mdPath       Candidate `<stem>.md` sibling.
-     *  @param sourceMtime  Source document modification time (epoch ms).
-     *  @return             `true` when the sibling is fresh and indexable.
-     */
-    private def isSearchableReplacement(mdPath: Path, sourceMtime: Long): Boolean =
-        try
-            Files.isRegularFile(mdPath) &&
-                !Files.isSymbolicLink(mdPath) &&
-                Files.size(mdPath) <= TextExtractor.MaxFileBytes &&
-                Files.getLastModifiedTime(mdPath).toMillis >= sourceMtime &&
-                TextExtractor.extract(mdPath).exists(TextExtractor.hasSearchableText)
         catch
         {
             case _: Throwable => false

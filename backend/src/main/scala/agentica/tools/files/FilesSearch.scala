@@ -1,6 +1,7 @@
 package agentica.tools.files
 
 import agentica.agent.AgentEvent
+import agentica.doc.{DocumentProvenance, PageBoundary, PageVisionTranscriber}
 import agentica.search.{IndexKind, IndexScope, WorkspaceIndexer}
 import agentica.shell.{PathSandbox, Presentation, ScratchEntry}
 import agentica.tools.{ArgError, ArgSpec, CommandSchema, ErrorCode, ExecutionContext, FilesError, ToolBody, ToolResult, ToolStatus}
@@ -45,6 +46,8 @@ case class FilesSearchInput(
  *  @param score       Fused RRF score; only comparable within one result set.
  *  @param snippet     Excerpt shown to the model.
  *  @param origin      Which arms contributed: `exact`, `ranked`, or `exact+ranked`.
+ *  @param pageRange   Inclusive source-document page span when the hit has trustworthy
+ *                     paginated provenance; `None` for non-paginated or scratch content.
  */
 case class SearchHitView(
     sourcePath: String,
@@ -52,7 +55,8 @@ case class SearchHitView(
     endLine:    Int,
     score:      Double,
     snippet:    String,
-    origin:     String
+    origin:     String,
+    pageRange:  Option[(Int, Int)] = None
 )
 
 /**
@@ -427,7 +431,8 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
                 // what the cap sees.
                 val exactFiltered  = exactHits.filter(h => passesFilters(h, rootAbs, scopeAbs, input))
                 val rankedFiltered = rankedHits.filter(h => passesFilters(h, rootAbs, scopeAbs, input))
-                buildOutput(input, fuse(exactFiltered, rankedFiltered), indexNote)
+                val fused          = fuse(exactFiltered, rankedFiltered)
+                buildOutput(input, attributeWorkspaceHits(fused, rootAbs, workspaceLines), indexNote)
                     .copy(mode = effectiveMode(input, ctx))
         }
     }
@@ -454,10 +459,7 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
         val mdPath = path.getParent.resolve(md)
         val usable = try
             Files.isRegularFile(mdPath) &&
-                !Files.isSymbolicLink(mdPath) &&
-                Files.size(mdPath) <= agentica.search.TextExtractor.MaxFileBytes &&
-                Files.getLastModifiedTime(mdPath).toMillis >= Files.getLastModifiedTime(path).toMillis &&
-                agentica.search.TextExtractor.extract(mdPath).exists(agentica.search.TextExtractor.hasSearchableText)
+                DocumentProvenance.isUsableConversionFor(mdPath, path)
         catch
         {
             case _: Throwable => false
@@ -731,7 +733,8 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
                                     snippet    = lines.slice(s, math.min(e + 1, s + SnippetMaxLines)).mkString("\n"),
                                     exact      = h.exact,
                                     ranked     = h.ranked,
-                                    phraseHit  = isPhrase
+                                    phraseHit  = isPhrase,
+                                    evidenceRange = Some(idx + 1 -> (idx + 1))
                                 )
                             case None => h
                         }
@@ -757,23 +760,28 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
         val matchIdx = lines.indices.filter(i => pattern.findFirstIn(lines(i)).isDefined)
         if (matchIdx.isEmpty) return Nil
 
-        val ranges = ListBuffer.empty[(Int, Int)]
+        val ranges = ListBuffer.empty[(Int, Int, Int, Int)]
         for (idx <- matchIdx)
         {
-            ranges += expandAround(lines, idx)
+            val (s, e) = expandAround(lines, idx)
+            ranges += ((s, e, idx, idx))
         }
 
-        val merged = ListBuffer.empty[(Int, Int)]
-        ranges.sorted.foreach { case (s, e) =>
+        val merged = ListBuffer.empty[(Int, Int, Int, Int)]
+        ranges.sortBy(_._1).foreach { case (s, e, matchStart, matchEnd) =>
             // Merge overlapping ranges only while the combined span stays a
             // credible read target; beyond the cap the matches are distinct
             // evidence and must remain separately navigable hits.
             if (merged.nonEmpty && s <= merged.last._2 + 1 && math.max(merged.last._2, e) - merged.last._1 < MaxMergedSpanLines)
-                merged.update(merged.length - 1, (merged.last._1, math.max(merged.last._2, e)))
-            else merged += ((s, e))
+            {
+                val last = merged.last
+                merged.update(merged.length - 1,
+                    (last._1, math.max(last._2, e), math.min(last._3, matchStart), math.max(last._4, matchEnd)))
+            }
+            else merged += ((s, e, matchStart, matchEnd))
         }
 
-        merged.toList.map { case (s, e) =>
+        merged.toList.map { case (s, e, matchStart, matchEnd) =>
             val snippet = lines.slice(s, math.min(e + 1, s + SnippetMaxLines)).mkString("\n")
             val phrase  = phrasePatterns.exists(pp =>
                 (s to e).exists(i => pp.findFirstIn(lines(i)).isDefined))
@@ -784,7 +792,8 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
                 snippet    = snippet,
                 exact      = true,
                 ranked     = false,
-                phraseHit  = phrase
+                phraseHit  = phrase,
+                evidenceRange = Some((matchStart + 1) -> (matchEnd + 1))
             )
         }
     }
@@ -842,10 +851,15 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
      *  @param snippet    Excerpt.
      *  @param exact      Whether the exact arm produced it.
      *  @param ranked     Whether the ranked arm produced it.
+     *  @param evidenceRange  Inclusive lines containing the matching evidence,
+     *                        when narrower than the context-expanded display range.
+     *  @param pageRange  Inclusive source-document page attribution.
      */
     private case class RawHit(sourcePath: String, startLine: Int, endLine: Int,
                               snippet: String, exact: Boolean, ranked: Boolean,
-                              phraseHit: Boolean = false)
+                              phraseHit: Boolean = false,
+                              evidenceRange: Option[(Int, Int)] = None,
+                              pageRange: Option[(Int, Int)] = None)
 
     /**
      *  Fuses the two arms with reciprocal rank fusion and merges overlapping
@@ -898,6 +912,10 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
             for (g <- groups)
             {
                 val snippet = g.find(_.exact).map(_.snippet).getOrElse(g.head.snippet)
+                val evidenceRanges = g.flatMap(_.evidenceRange).toList
+                val evidenceRange =
+                    if (evidenceRanges.isEmpty) None
+                    else Some(evidenceRanges.map(_._1).min -> evidenceRanges.map(_._2).max)
                 val merged = RawHit(
                     sourcePath = source,
                     startLine  = g.map(_.startLine).min,
@@ -905,7 +923,8 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
                     snippet    = snippet,
                     exact      = g.exists(_.exact),
                     ranked     = g.exists(_.ranked),
-                    phraseHit  = g.exists(_.phraseHit)
+                    phraseHit  = g.exists(_.phraseHit),
+                    evidenceRange = evidenceRange
                 )
                 fused += merged -> (bestContribution(g, arm = true) + bestContribution(g, arm = false))
             }
@@ -914,6 +933,71 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
         // scores render identically across runs and output hashes stay comparable.
         val ordered = fused.sortBy { case (h, score) => (-score, h.sourcePath, h.startLine, h.endLine) }.toList
         (ordered.take(MaxFusedHits), ordered.size > MaxFusedHits)
+    }
+
+    /**
+     *  Adds canonical source-document names and page spans to fused workspace hits
+     *  whose `.md` source has strict page provenance. Hits from raw office text
+     *  layers, hand-written Markdown without a unique source sibling, legacy
+     *  separator caches, malformed marker sequences, and scratch content are left
+     *  unchanged rather than given fabricated attribution.
+     *
+     *  @param fused    Fused `(hit, score)` pairs and the hit-cap flag.
+     *  @param rootAbs  Absolute workspace root.
+     *  @param linesOf  Source-line lookup already used for ranked-hit anchoring.
+     *  @return         Fused hits with canonical citation targets where provenance exists.
+     */
+    private def attributeWorkspaceHits(
+        fused:   (List[(RawHit, Double)], Boolean),
+        rootAbs: Path,
+        linesOf: String => Option[IndexedSeq[String]]
+    ): (List[(RawHit, Double)], Boolean) =
+    {
+        val (hits, capped) = fused
+        val provenanceCache = scala.collection.mutable.Map.empty[String, Option[(String, Option[List[PageBoundary]])]]
+
+        def provenance(sourcePath: String): Option[(String, Option[List[PageBoundary]])] =
+            provenanceCache.getOrElseUpdate(sourcePath, {
+                if (!sourcePath.toLowerCase.endsWith(".md")) None
+                else
+                {
+                    val markdownPath = rootAbs.resolve(sourcePath).normalize()
+                    if (!markdownPath.startsWith(rootAbs) || !Files.isRegularFile(markdownPath)) None
+                    else
+                    {
+                        DocumentProvenance.uniqueSourceForMarkdown(markdownPath)
+                            .filter(source => DocumentProvenance.isUsableConversionFor(markdownPath, source))
+                            .map { source =>
+                                val canonical = rootAbs.relativize(source.toAbsolutePath.normalize())
+                                    .toString.replace('\\', '/')
+                                val boundaries = linesOf(sourcePath).flatMap { lines =>
+                                    PageVisionTranscriber.pageBoundaries(lines.mkString("\n"))
+                                }
+                                canonical -> boundaries
+                            }
+                    }
+                }
+            })
+
+        def pagesFor(hit: RawHit, boundaries: List[PageBoundary]): Option[(Int, Int)] =
+        {
+            val (evidenceStart, evidenceEnd) = hit.evidenceRange.getOrElse(hit.startLine -> hit.endLine)
+            for
+            {
+                first <- boundaries.find(b => evidenceStart >= b.startLine && evidenceStart <= b.endLine)
+                last  <- boundaries.find(b => evidenceEnd >= b.startLine && evidenceEnd <= b.endLine)
+            }
+            yield (first.pageNumber, last.pageNumber)
+        }
+
+        val attributed = hits.map { case (hit, score) =>
+            val enriched = provenance(hit.sourcePath).map { case (canonical, boundaries) =>
+                val range = boundaries.flatMap(pagesFor(hit, _))
+                hit.copy(sourcePath = canonical, pageRange = range)
+            }
+            enriched.getOrElse(hit) -> score
+        }
+        (attributed, capped)
     }
 
     /**
@@ -975,9 +1059,15 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
      */
     private def renderHit(rank: Int, view: SearchHitView): String =
     {
-        val header  = f"[$rank] ${view.sourcePath}  lines ${view.startLine}-${view.endLine}  score ${view.score}%.3f  (${view.origin})"
+        val pages = view.pageRange.map { case (first, last) =>
+            if (first == last) s"page $first" else s"pages $first-$last"
+        }
+        val location = pages.map(p => s"$p  lines ${view.startLine}-${view.endLine}")
+            .getOrElse(s"lines ${view.startLine}-${view.endLine}")
+        val header  = f"[$rank] ${view.sourcePath}  $location  score ${view.score}%.3f  (${view.origin})"
+        val citeAs  = pages.map(p => s"\n    cite_as: (${view.sourcePath}, $p)").getOrElse("")
         val snippet = view.snippet.split("\n", -1).map(l => s"    $l").mkString("\n")
-        s"$header\n$snippet"
+        s"$header$citeAs\n$snippet"
     }
 
     /**
@@ -993,7 +1083,8 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
             if (h.exact && h.ranked) "exact+ranked"
             else if (h.exact) "exact"
             else "ranked"
-        SearchHitView(h.sourcePath, h.startLine, h.endLine, score, boundSnippetLines(input, h.snippet), origin)
+        SearchHitView(h.sourcePath, h.startLine, h.endLine, score, boundSnippetLines(input, h.snippet), origin,
+            h.pageRange)
     }
 
     /**

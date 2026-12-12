@@ -311,6 +311,7 @@ class Routes(
         withAuth(request) {
             messageStore.deleteForSession(id)
             searchIndex.deleteSession(id)
+            agentEngine.discardSessionState(id)
             sessionStore.delete(id)
             Response("", statusCode = 204)
         }
@@ -333,6 +334,10 @@ class Routes(
             agentTurnStore.deleteAfter(id, fromMsgId)
             runStore.deleteRunsAfter(id, fromMsgId)
             runStore.deleteTokenUsageAfter(id, fromMsgId)
+            // Evidence exposure is not point-in-time versioned in memory. Restarting
+            // therefore conservatively clears it; surviving persisted tool output is
+            // rehydrated into the ledger on later runs.
+            agentEngine.discardSessionState(id)
             Response("", statusCode = 204)
         }
     }

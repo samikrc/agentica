@@ -37,6 +37,7 @@ import scala.collection.mutable
  *  @param judgeBaseURL Optional judge LLM server URL; None means "use primary LLM as judge".
  *  @param judgeModel   Optional judge model identifier.
  *  @param judgeAPIKey            Optional judge API key.
+ *  @param judgeEnabled           Whether answer generation should be followed by LLM judging.
  *  @param pauseBetweenPhasesMs   Optional pause (ms) between answer generation and
  *                                judging so the caller can swap models on the same
  *                                server (e.g., LM Studio). Defaults to 30 000 ms
@@ -58,6 +59,7 @@ case class EvalProviderConfig(
     judgeBaseURL:         Option[String]          = None,
     judgeModel:           Option[String]          = None,
     judgeAPIKey:          Option[String]          = None,
+    judgeEnabled:         Boolean                 = true,
     pauseBetweenPhasesMs: Option[Long]            = None,
     sessionTypes:         List[EvalSessionType]   = List(EvalSessionType.AllQuestionsPerSession),
     reuseMarkdownCache:   Boolean                 = true,
@@ -76,6 +78,7 @@ case class EvalProviderConfig(
  *  @param vlmModel          Optional VLM model identifier.
  *  @param judgeBaseURL      Optional judge endpoint URL.
  *  @param judgeModel        Optional judge model identifier.
+ *  @param judgeEnabled      Whether LLM judging ran for this provider sweep.
  *  @param sessionTypes      Session modes executed for this provider.
  *  @param questionTimeoutMs Timeout applied to each QA agent turn.
  *  @param conversionTimeoutMs Timeout applied to document-to-Markdown conversion.
@@ -92,6 +95,7 @@ case class ProviderManifest(
     vlmModel:           Option[String],
     judgeBaseURL:       Option[String],
     judgeModel:         Option[String],
+    judgeEnabled:       Boolean                 = true,
     sessionTypes:       List[String],
     questionTimeoutMs:  Long,
     conversionTimeoutMs: Long,
@@ -412,6 +416,7 @@ object EvalConfig
                 judgeModel           = c.obj.get("judgeModel").map(v => interp(v.str)),
                 judgeAPIKey          = judgeKeyFor(judgeBaseURL,
                                        c.obj.get("judgeAPIKey").map(v => interp(v.str))),
+                judgeEnabled         = c.obj.get("judgeEnabled").forall(_.bool),
                 pauseBetweenPhasesMs = c.obj.get("pauseBetweenPhasesMs").map(_.num.toLong),
                 sessionTypes         = sessionTypes,
                 reuseMarkdownCache   = c.obj.get("reuseMarkdownCache").forall(_.bool),
@@ -470,6 +475,8 @@ enum JudgeStatus
     case JudgeError
     /** Judge was not invoked because the answer did not complete normally. */
     case Skipped
+    /** Judge was disabled for this provider sweep. */
+    case Disabled
 }
 
 object JudgeStatus
@@ -480,6 +487,7 @@ object JudgeStatus
         case JudgeStatus.JudgeTimeout => "judge-timeout"
         case JudgeStatus.JudgeError   => "judge-error"
         case JudgeStatus.Skipped      => "skipped"
+        case JudgeStatus.Disabled     => "disabled"
     }
 }
 
@@ -592,6 +600,7 @@ case class ToolCall(call: String, iteration: Int)
  *  @param judgeVerdict     Categorical verdict when [[judgeStatus]] is [[JudgeStatus.Judged]].
  *  @param attempts         Number of QA attempts made for this question (1 or 2 after a timeout retry).
  *  @param judgeAttempts    Number of judge attempts made for this answer (1 or 2 after a judge-error retry).
+ *  @param uncited          Whether citation verification exhausted retries and completed fail-open.
  */
 case class AnswerResult(
     question:         String,
@@ -609,7 +618,8 @@ case class AnswerResult(
     attempts:         Int,
     judgeAttempts:    Int,
     allAttemptToolCounts: Map[String, Int] = Map.empty,
-    llmUsage:             Option[ujson.Value] = None
+    llmUsage:             Option[ujson.Value] = None,
+    uncited:              Boolean = false
 )
 
 /**
@@ -622,6 +632,7 @@ case class AnswerResult(
  *  @param answers        List of judged question/answer results.
  *  @param status         Outcome of the sweep; [[SweepStatus.Ok]] when answers were produced.
  *  @param statusMessage  Diagnostic detail for failed sweeps.
+ *  @param judgeEnabled   Whether LLM judging was enabled for this sweep.
  */
 case class EvalResult(
     providerLabel: String,
@@ -630,7 +641,8 @@ case class EvalResult(
     markdownScore: MarkdownScore,
     answers:       List[AnswerResult],
     status:        SweepStatus = SweepStatus.Ok,
-    statusMessage: String      = ""
+    statusMessage: String      = "",
+    judgeEnabled:  Boolean     = true
 )
 
 /**
@@ -642,7 +654,7 @@ case class EvalResult(
  *    2. Generates Markdown via the appropriate document-to-Markdown tool.
  *    3. Scores the Markdown with [[MarkdownScorer]].
  *    4. Runs each question through the real AgentLoop.
- *    5. Judges predicted answers with an LLM-as-judge.
+ *    5. Judges predicted answers with an LLM-as-judge when judging is enabled.
  *
  *  All persistent stores are in-memory stubs, so the harness does not need a
  *  running SQLite database.  Tool permissions are auto-granted so the test
@@ -742,7 +754,7 @@ object EvalHarness
         }
     }
 
-    private case class EvalAgent(loop: AgentLoop, runStore: CapturingRunStore, accounting: CapturingTokenAccounting, searchIndex: SearchIndex)
+    private case class EvalAgent(loop: AgentLoop, runStore: CapturingRunStore, accounting: CapturingTokenAccounting, turnStore: CapturingAgentTurnStore, searchIndex: SearchIndex)
 
     /** Per-call metrics for one primary-LLM invocation (judge calls excluded). */
     private case class LLMCallMetrics(traceId: String, model: String, promptTokens: Int, completionTokens: Int, latencyMs: Long)
@@ -822,11 +834,21 @@ object EvalHarness
     }
 
     /**
-     *  In-memory AgentTurn store that discards records.
+     *  In-memory AgentTurn store that retains turn metadata for eval measurement.
      */
-    private class StubAgentTurnStore extends AgentTurnStore(null)
+    private class CapturingAgentTurnStore extends AgentTurnStore(null)
     {
-        override def insert(t: AgentTurn): Unit = ()
+        private val turns = mutable.ListBuffer.empty[AgentTurn]
+
+        override def insert(t: AgentTurn): Unit = turns.synchronized { turns += t }
+
+        /**
+         *  Returns the turn metadata recorded for one agent trace.
+         *  @param traceId  Agent-turn trace identifier.
+         *  @return         Matching turn record, if the run completed.
+         */
+        def forTrace(traceId: String): Option[AgentTurn] =
+            turns.synchronized { turns.find(_.traceId == traceId) }
     }
 
     /**
@@ -908,13 +930,14 @@ object EvalHarness
         ensureToolIndexApplied()
         val runStore   = new CapturingRunStore()
         val accounting = new CapturingTokenAccounting()
+        val turnStore  = new CapturingAgentTurnStore()
         val searchIndex = makeSearchIndex()
         val loop = new AgentLoop(
             initialLLMProvider = llm,
             initialVLMProvider = vlm,
             messageStore       = new CapturingMessageStore(),
             runStore           = runStore,
-            agentTurnStore     = new StubAgentTurnStore(),
+            agentTurnStore     = turnStore,
             tokenAccounting    = accounting,
             virtualShell       = new VirtualShell(buildCommandRegistry()),
             settings           = settings,
@@ -923,7 +946,7 @@ object EvalHarness
             sessionStore       = new StubSessionStore(),
             searchIndex        = searchIndex
         )
-        EvalAgent(loop, runStore, accounting, searchIndex)
+        EvalAgent(loop, runStore, accounting, turnStore, searchIndex)
     }
 
     /**
@@ -1188,7 +1211,8 @@ object EvalHarness
         status:        AnswerStatus,
         attempts:      Int           = 1,
         traceId:       String        = "",
-        priorAttempts: List[TurnResult] = Nil
+        priorAttempts: List[TurnResult] = Nil,
+        uncited:       Boolean       = false
     )
     {
         /** This turn and any earlier timed-out attempts, oldest first. */
@@ -1310,7 +1334,8 @@ object EvalHarness
             terminalEvent.get() match
             {
                 case Some(AgentEvent.Final(_, _)) =>
-                    TurnResult(actual, thoughts, toolCalls, toolCounts, AnswerStatus.Answered, traceId = traceId)
+                    val uncited = agent.turnStore.forTrace(traceId).exists(_.metadata.get("uncited").contains("true"))
+                    TurnResult(actual, thoughts, toolCalls, toolCounts, AnswerStatus.Answered, traceId = traceId, uncited = uncited)
                 case Some(AgentEvent.AgentError(message)) =>
                     log(s"Agent turn terminal error traceId=$traceId: $message")
                     TurnResult(s"[Agent error: $message]", thoughts, toolCalls, toolCounts, AnswerStatus.Error, traceId = traceId)
@@ -1651,6 +1676,28 @@ object EvalHarness
         "^\\[(\\d+)\\]\\s+(.*\\S)\\s+lines\\s+(\\d+)-(\\d+)\\s+score\\s+([0-9.]+)\\s+\\(([^)]+)\\)$".r
 
     /**
+     *  Splits the optional page attribution preceding `lines` from a hit header
+     *  path. The header format uses whitespace separators, so the main regex's
+     *  greedy path group intentionally captures `page N`/`pages N-M`; this
+     *  second pass removes only a numeric attribution suffix and leaves ordinary
+     *  spaces in document names intact.
+     *
+     *  @param rawPath  Path text captured from the hit header.
+     *  @return         Canonical path and optional inclusive page range.
+     */
+    private def splitHitPathAndPages(rawPath: String): (String, Option[(Int, Int)]) =
+    {
+        val pagesRE = "^(.*\\S)\\s+pages\\s+(\\d+)-(\\d+)$".r
+        val pageRE  = "^(.*\\S)\\s+page\\s+(\\d+)$".r
+        rawPath match
+        {
+            case pagesRE(path, first, last) => path -> Some(first.toInt -> last.toInt)
+            case pageRE(path, page)         => path -> Some(page.toInt -> page.toInt)
+            case _                          => rawPath -> None
+        }
+    }
+
+    /**
      *  In-process capture of execution-level observability events, keyed by trace.
      *
      *  `search_executed` and `search_ranked_passes` events carry what the
@@ -1751,8 +1798,9 @@ object EvalHarness
                     if (isSearch)
                     {
                         ujson.Arr(outLines.zipWithIndex.collect {
-                            case (SearchHitRe(rank, path, startL, endL, score, origin), li) =>
-                                ujson.Obj(
+                            case (SearchHitRe(rank, rawPath, startL, endL, score, origin), li) =>
+                                val (path, pageRange) = splitHitPathAndPages(rawPath)
+                                val hit = ujson.Obj(
                                     "rank"      -> ujson.Num(rank.toInt),
                                     "path"      -> ujson.Str(path),
                                     "startLine" -> ujson.Num(startL.toInt),
@@ -1761,6 +1809,11 @@ object EvalHarness
                                     "origin"    -> ujson.Str(origin),
                                     "snippet"   -> ujson.Str(hitSnippetAt(outLines, li))
                                 )
+                                pageRange.foreach { case (first, last) =>
+                                    hit("pageStart") = ujson.Num(first)
+                                    hit("pageEnd")   = ujson.Num(last)
+                                }
+                                hit
                         }*)
                     }
                     else ujson.Arr()
@@ -1838,7 +1891,8 @@ object EvalHarness
                 "status"          -> Str(a.status.label),
                 "judgeStatus"     -> Str(a.judgeStatus.label),
                 "attempts"        -> Num(a.attempts),
-                "judgeAttempts"   -> Num(a.judgeAttempts)
+                "judgeAttempts"   -> Num(a.judgeAttempts),
+                "uncited"         -> Bool(a.uncited)
             )
         }*)
         Files.writeString(artifactDir.resolve("questions.json"), json.render(indent = 2))
@@ -1862,6 +1916,7 @@ object EvalHarness
             "vlmModel"          -> manifest.vlmModel.map(Str(_)).getOrElse(ujson.Null),
             "judgeBaseURL"      -> manifest.judgeBaseURL.map(Str(_)).getOrElse(ujson.Null),
             "judgeModel"        -> manifest.judgeModel.map(Str(_)).getOrElse(ujson.Null),
+            "judgeEnabled"      -> Bool(manifest.judgeEnabled),
             "sessionTypes"      -> Arr(manifest.sessionTypes.map(Str(_))*),
             "questionTimeoutMs" -> Num(manifest.questionTimeoutMs.toDouble),
             "conversionTimeoutMs" -> Num(manifest.conversionTimeoutMs.toDouble),
@@ -1891,6 +1946,7 @@ object EvalHarness
      *  @param mdScore       Markdown quality score.
      *  @param answers       All judged question results for this sweep.
      *  @param llmUsage      Primary-LLM call/token/latency totals for answer generation.
+     *  @param judgeEnabled  Whether LLM judging was enabled for this sweep.
      */
     private def saveSummary(
         artifactDir:       Path,
@@ -1899,7 +1955,8 @@ object EvalHarness
         mdScore:       MarkdownScore,
         answers:       List[AnswerResult],
         llmUsage:      LLMUsage,
-        indexWarmup:   Option[ujson.Value]
+        indexWarmup:   Option[ujson.Value],
+        judgeEnabled:  Boolean
     ): Unit =
     {
         val judged   = answers.filter(_.judgeStatus == JudgeStatus.Judged)
@@ -1927,7 +1984,8 @@ object EvalHarness
                 "refWordCount"   -> Num(mdScore.refWordCount),
                 "vlmWordCount"   -> Num(mdScore.vlmWordCount)
             ),
-            "averageJudgeScore" -> Num(avgScore),
+            "judgeEnabled"      -> Bool(judgeEnabled),
+            "averageJudgeScore" -> (if (judgeEnabled) Num(avgScore) else ujson.Null),
             "judgedCount"       -> Num(judged.length),
             "verdicts"          -> Obj(
                 "correct" -> Num(judged.count(_.judgeVerdict.contains(JudgeVerdict.Correct))),
@@ -1940,6 +1998,7 @@ object EvalHarness
             "judgeTimeoutCount" -> Num(answers.count(_.judgeStatus == JudgeStatus.JudgeTimeout)),
             "judgeErrorCount"   -> Num(answers.count(_.judgeStatus == JudgeStatus.JudgeError)),
             "retryCount"        -> Num(answers.count(_.attempts > 1)),
+            "uncitedCount"      -> Num(answers.count(_.uncited)),
             "judgeRetryCount"   -> Num(answers.count(_.judgeAttempts > 1)),
             "totalToolCounts"   -> Obj.from(totalToolCounts.map { case (k, v) => k -> Num(v) }),
             "allAttemptToolCounts" -> Obj.from(allAttemptToolCounts.map { case (k, v) => k -> Num(v) }),
@@ -1958,7 +2017,7 @@ object EvalHarness
     private val DefaultLocalPauseMs: Long = 30000L
 
     /** Version marker invalidating entries when the conversion pipeline or prompt changes. */
-    private val MarkdownCacheVersion = "vision-v1"
+    private val MarkdownCacheVersion = "vision-v2-page-markers"
 
     /** Whether document conversion requests image enrichment; part of the cache key. */
     private val ConversionEnrichImages: Boolean = true
@@ -2033,6 +2092,7 @@ object EvalHarness
      *  @param llm                  Primary LLM provider.
      *  @param vlm                  Optional vision LLM provider.
      *  @param judge                Judge LLM provider.
+     *  @param judgeEnabled         Whether to judge generated answers.
      *  @param sessionTypes         Session allocation strategies to run.
      *  @param pauseBetweenPhasesMs Optional pause before judging.
      *  @param beforeJudge          Hook executed between answer generation and judging;
@@ -2045,6 +2105,7 @@ object EvalHarness
         llm:                  LLMProvider,
         vlm:                  Option[LLMProvider],
         judge:                LLMProvider,
+        judgeEnabled:         Boolean                 = true,
         sessionTypes:         List[EvalSessionType] = List(EvalSessionType.AllQuestionsPerSession),
         pauseBetweenPhasesMs: Option[Long]            = None,
         beforeJudge:          () => Unit               = () => (),
@@ -2179,34 +2240,48 @@ object EvalHarness
                 }
 
                 // Phase 2: provider-specific pre-judge hook (e.g. LM-Studio model swap).
-                bundle.beforeJudge()
-                bundle.pauseBetweenPhasesMs.foreach { ms =>
-                    log(s"Pausing ${ms}ms before judging...")
-                    Thread.sleep(ms)
+                // Judging-disabled runs must not pay the model-swap cost.
+                if (bundle.judgeEnabled)
+                {
+                    bundle.beforeJudge()
+                    bundle.pauseBetweenPhasesMs.foreach { ms =>
+                        log(s"Pausing ${ms}ms before judging...")
+                        Thread.sleep(ms)
+                    }
                 }
 
                 // Phase 3: judge all answers across all session types.
                 phaseOneResults.map { case (sessionType, sweepDir, artifactDir, mdSavePath, mdScore, qaPairs, llmUsage, indexWarmup) =>
                     try
                     {
-                        log(s"--- Judging: ${bundle.label} / ${sessionType.label} (${qaPairs.length} answers) ---")
-                        val md = Files.readString(mdSavePath)
                         val judgeEvidence: Option[String] =
-                            if (md.length <= GroundedJudgeMaxEvidenceChars)
+                            if (!bundle.judgeEnabled)
                             {
-                                log(s"Grounded judging: passing ${md.length} chars of document Markdown as evidence")
-                                Some(md)
+                                log(s"--- Skipping judging: ${bundle.label} / ${sessionType.label} (judgeEnabled=false) ---")
+                                None
                             }
                             else
                             {
-                                log(s"Grounded judging: Markdown is ${md.length} chars, exceeding the " +
-                                    s"${GroundedJudgeMaxEvidenceChars}-char evidence budget — falling back to reference-only")
-                                None
+                                log(s"--- Judging: ${bundle.label} / ${sessionType.label} (${qaPairs.length} answers) ---")
+                                val md = Files.readString(mdSavePath)
+                                if (md.length <= GroundedJudgeMaxEvidenceChars)
+                                {
+                                    log(s"Grounded judging: passing ${md.length} chars of document Markdown as evidence")
+                                    Some(md)
+                                }
+                                else
+                                {
+                                    log(s"Grounded judging: Markdown is ${md.length} chars, exceeding the " +
+                                        s"${GroundedJudgeMaxEvidenceChars}-char evidence budget — falling back to reference-only")
+                                    None
+                                }
                             }
                         val judgeTimeout = JudgeTimeoutMs
                         val answerResults = qaPairs.map { case (q, tr) =>
                             val (verdict, rationale, jStatus, judgeAttempts) =
-                                if (tr.status == AnswerStatus.Answered)
+                                if (!bundle.judgeEnabled)
+                                    (None, "Not judged — judging disabled by configuration", JudgeStatus.Disabled, 0)
+                                else if (tr.status == AnswerStatus.Answered)
                                     judgeAnswer(q.question, q.referenceAnswer, tr.actual, bundle.judge, judgeTimeout, judgeEvidence)
                                 else
                                     (None, s"Not judged — agent turn ${tr.status.label}", JudgeStatus.Skipped, 0)
@@ -2221,13 +2296,15 @@ object EvalHarness
                             )
                             AnswerResult(q.question, q.category, q.referenceAnswer, tr.actual, tr.thoughts, tr.toolCalls, score, rationale, tr.toolCounts, tr.status, jStatus, verdict, tr.attempts, judgeAttempts,
                                 allAttemptToolCounts = tr.allAttemptToolCounts,
-                                llmUsage             = Some(usageJson))
+                                llmUsage             = Some(usageJson),
+                                uncited              = tr.uncited)
                         }
 
                         saveQuestions(artifactDir, answerResults)
-                        saveSummary(artifactDir, fileStem, bundle.label, mdScore, answerResults, llmUsage, indexWarmup)
+                        saveSummary(artifactDir, fileStem, bundle.label, mdScore, answerResults, llmUsage, indexWarmup, bundle.judgeEnabled)
 
-                        EvalResult(bundle.label, sessionType.label, mdSavePath, mdScore, answerResults)
+                        EvalResult(bundle.label, sessionType.label, mdSavePath, mdScore, answerResults,
+                            judgeEnabled = bundle.judgeEnabled)
                     }
                     catch
                     {
@@ -2235,7 +2312,8 @@ object EvalHarness
                             val status = if (isTimeoutCause(t)) SweepStatus.FailedTimeout else SweepStatus.FailedError
                             val msg    = s"${t.getClass.getSimpleName}: ${t.getMessage}"
                             log(s"ERROR judging ${bundle.label}/${sessionType.label}: $msg")
-                            EvalResult(bundle.label, sessionType.label, mdSavePath, mdScore, Nil, status, msg)
+                            EvalResult(bundle.label, sessionType.label, mdSavePath, mdScore, Nil, status, msg,
+                                judgeEnabled = bundle.judgeEnabled)
                     }
                 }
             }
@@ -2246,7 +2324,8 @@ object EvalHarness
                     val msg    = s"${t.getClass.getSimpleName}: ${t.getMessage}"
                     log(s"ERROR for ${bundle.label}: $msg")
                     bundle.sessionTypes.map { st =>
-                        EvalResult(bundle.label, st.label, providerDir.resolve(docName), EmptyMarkdownScore, Nil, status, msg)
+                        EvalResult(bundle.label, st.label, providerDir.resolve(docName), EmptyMarkdownScore, Nil, status, msg,
+                            judgeEnabled = bundle.judgeEnabled)
                     }
             }
 
@@ -2294,6 +2373,7 @@ object EvalHarness
                 llm                  = config.llmProvider,
                 vlm                  = config.vlmProvider,
                 judge                = config.judgeProvider,
+                judgeEnabled         = config.judgeEnabled,
                 sessionTypes         = config.sessionTypes,
                 pauseBetweenPhasesMs = config.pauseBetweenPhasesMs,
                 metadata             = Some(ProviderManifest(
@@ -2304,6 +2384,7 @@ object EvalHarness
                     vlmModel          = config.vlmModel,
                     judgeBaseURL      = config.judgeBaseURL,
                     judgeModel        = config.judgeModel,
+                    judgeEnabled      = config.judgeEnabled,
                     sessionTypes      = config.sessionTypes.map(_.label),
                     questionTimeoutMs    = questionTimeoutMs,
                     conversionTimeoutMs  = conversionTimeoutMs,
@@ -2513,7 +2594,10 @@ object EvalHarness
         summaryBuf.append(s"File: $docName\n")
         summaryBuf.append(s"Work directory: $workDir\n")
         summaryBuf.append(s"Artifacts directory: $artifactsDir\n\n")
-        summaryBuf.append("Verdicts are mapped to numeric scores for the average: correct=1.0, partial=0.5, wrong=0.0\n\n")
+        if (results.exists(_.judgeEnabled))
+        {
+            summaryBuf.append("Verdicts are mapped to numeric scores for the average: correct=1.0, partial=0.5, wrong=0.0\n\n")
+        }
 
         results.foreach { r =>
             if (r.status != SweepStatus.Ok)
@@ -2531,12 +2615,14 @@ object EvalHarness
                 val timeouts   = answers.count(_.status == AnswerStatus.Timeout)
                 val errors     = answers.count(_.status == AnswerStatus.Error)
                 val retried    = answers.count(_.attempts > 1)
+                val uncited    = answers.count(_.uncited)
                 val jTimeouts  = answers.count(_.judgeStatus == JudgeStatus.JudgeTimeout)
                 val jErrors    = answers.count(_.judgeStatus == JudgeStatus.JudgeError)
                 val flags = List(
                     Option.when(retried > 0)(s"$retried retried"),
                     Option.when(timeouts > 0)(s"$timeouts timeout"),
                     Option.when(errors > 0)(s"$errors error"),
+                    Option.when(uncited > 0)(s"$uncited uncited"),
                     Option.when(jTimeouts > 0)(s"$jTimeouts judge-timeout"),
                     Option.when(jErrors > 0)(s"$jErrors judge-error")
                 ).flatten
@@ -2551,7 +2637,11 @@ object EvalHarness
                     f"    $cat%-12s  avg=$catAvg%.2f  (correct:$correct%d  partial:$partial%d  wrong:$wrong%d  n=${as.length}%d)"
                 }
 
-                val header = f"  ${r.providerLabel} / ${r.sessionType}  —  avg=${avgScore}%.2f  (${answers.length} questions$annot)"
+                val header =
+                    if (r.judgeEnabled)
+                        f"  ${r.providerLabel} / ${r.sessionType}  —  avg=${avgScore}%.2f  (${answers.length} questions$annot)"
+                    else
+                        s"  ${r.providerLabel} / ${r.sessionType}  —  judging disabled  (${answers.length} answers$annot)"
                 println(header)
                 categoryLines.foreach(println)
 

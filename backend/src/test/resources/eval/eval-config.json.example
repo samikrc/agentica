@@ -12,6 +12,7 @@
       "judgeBaseURL": "http://localhost:1234",
       "judgeModel": "claude-3-5-sonnet",
       "judgeAPIKey": "lm-studio",
+      "judgeEnabled": true,
       "pauseBetweenPhasesMs": 30000,
       "reuseMarkdownCache": true,
       "sessionTypes": ["all-questions-per-session", "all-questions-per-session-shuffled", "one-question-per-session"]

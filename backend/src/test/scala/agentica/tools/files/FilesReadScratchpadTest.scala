@@ -1,6 +1,7 @@
 package agentica.tools.files
 
 import agentica.agent.AgentEvent
+import agentica.doc.PageVisionTranscriber
 import agentica.permissions.{GrantDecision, ScopeStore}
 import agentica.session.{MemoryStore, Session}
 import agentica.shell.{Presentation, SessionScratchpad}
@@ -150,6 +151,139 @@ class FilesReadScratchpadTest extends AnyFunSuite
                 "range read must not store partial content in scratchpad")
             assert(!result.metadata.contains("stored"),
                 "range read must not include a stored: ref")
+        }
+        finally
+        {
+            deleteTmpDir(tmpDir)
+        }
+    }
+
+    test("FilesRead annotates paginated converted Markdown and canonicalizes the source document") {
+        val tmpDir = Files.createTempDirectory("agentica-read-page-attribution")
+        try
+        {
+            Files.writeString(tmpDir.resolve("report.pdf"), "raw document placeholder")
+            val markdown = PageVisionTranscriber.joinPages(List(
+                "alpha page one\nsecond one",
+                "beta page two\nsecond two"
+            ))
+            Files.writeString(tmpDir.resolve("report.md"), markdown)
+
+            val scratchpad = SessionScratchpad()
+            val ctx        = mkCtx(tmpDir.toString, scratchpad)
+
+            val direct = FilesRead.execute(FilesReadInput(Paths.get("report.md"), None), ctx)
+            assert(direct.error.isEmpty)
+            assert(direct.citationPath.contains("report.pdf"))
+            assert(direct.content.contains("<!-- page 1 -->"),
+                "raw content must remain the faithful file text for scratchpad storage")
+            val directText = FilesRead.render(direct, ctx).body.get.asInstanceOf[ToolBody.Inline].text
+            assert(directText.contains("[Page 1 · cite as: (report.pdf, page 1)]"))
+            assert(directText.contains("[Page 2 · cite as: (report.pdf, page 2)]"))
+            assert(!directText.contains("<!-- page"),
+                "machine markers must be replaced by visible page anchors in served content")
+            val directMeta = FilesRead.render(direct, ctx).metadata
+            assert(directMeta.get("citation_source").contains("report.pdf"))
+            assert(directMeta.get("cite_as").contains("(report.pdf, page N)"),
+                s"inline paginated reads must expose a copy-ready citation template, got $directMeta")
+            assert(directMeta.get("cite_note").exists(_.contains("not the .md conversion")))
+
+            // The second read comes through the raw-document redirect and the scratchpad cache,
+            // but must carry the same canonical citation target and visible anchors.
+            val redirected = FilesRead.execute(FilesReadInput(Paths.get("report.pdf"), None), ctx)
+            assert(redirected.sourcePath == "report.md")
+            assert(redirected.citationPath.contains("report.pdf"))
+            val redirectedText = FilesRead.render(redirected, ctx).body.get.asInstanceOf[ToolBody.Inline].text
+            assert(redirectedText.contains("[Page 1 · cite as: (report.pdf, page 1)]"))
+            assert(redirectedText.contains("[Page 2 · cite as: (report.pdf, page 2)]"))
+        }
+        finally
+        {
+            deleteTmpDir(tmpDir)
+        }
+    }
+
+    test("FilesRead range views mark page boundaries and mid-page continuations") {
+        val tmpDir = Files.createTempDirectory("agentica-read-page-range")
+        try
+        {
+            Files.writeString(tmpDir.resolve("report.pdf"), "raw document placeholder")
+            val markdown = PageVisionTranscriber.joinPages(List(
+                "alpha page one\nsecond one",
+                "beta page two\nsecond two"
+            ))
+            Files.writeString(tmpDir.resolve("report.md"), markdown)
+
+            val ctx = mkCtx(tmpDir.toString, SessionScratchpad())
+
+            val midPage = FilesRead.execute(FilesReadInput(Paths.get("report.md"), Some((3, 8))), ctx)
+            val midText = FilesRead.render(midPage, ctx).body.get.asInstanceOf[ToolBody.Inline].text
+            assert(midText == """(-- continued from page 1 · cite as: (report.pdf, page 1) --)
+                                |alpha page one
+                                |second one
+                                |
+                                |[Page 2 · cite as: (report.pdf, page 2)]
+                                |
+                                |beta page two""".stripMargin,
+                s"unexpected mid-page rendering:\n$midText")
+            val midMeta = FilesRead.render(midPage, ctx).metadata
+            assert(midMeta.get("citation_source").contains("report.pdf"))
+            assert(midMeta.get("cite_as").contains("(report.pdf, page N)"))
+
+            val atBoundary = FilesRead.execute(FilesReadInput(Paths.get("report.md"), Some((6, 9))), ctx)
+            val boundaryText = FilesRead.render(atBoundary, ctx).body.get.asInstanceOf[ToolBody.Inline].text
+            assert(boundaryText.startsWith("[Page 2 · cite as: (report.pdf, page 2)]\n\nbeta page two"),
+                s"a range starting at the marker must not be marked as continued:\n$boundaryText")
+            assert(!boundaryText.contains("continued from page"))
+        }
+        finally
+        {
+            deleteTmpDir(tmpDir)
+        }
+    }
+
+    test("FilesRead declines document citations when same-stem sources are ambiguous") {
+        val tmpDir = Files.createTempDirectory("agentica-read-ambiguous-source")
+        try
+        {
+            Files.writeString(tmpDir.resolve("report.pdf"), "pdf placeholder")
+            Files.writeString(tmpDir.resolve("report.docx"), "docx placeholder")
+            Files.writeString(tmpDir.resolve("report.md"), PageVisionTranscriber.joinPages(List("ambiguous content")))
+
+            val output = FilesRead.execute(FilesReadInput(Paths.get("report.pdf"), None),
+                mkCtx(tmpDir.toString, SessionScratchpad()))
+
+            assert(output.sourcePath == "report.md")
+            assert(output.citationPath.isEmpty,
+                "one Markdown sibling must not flip arbitrarily between multiple same-stem source documents")
+            assert(output.displayContent.isEmpty)
+        }
+        finally
+        {
+            deleteTmpDir(tmpDir)
+        }
+    }
+
+    test("FilesRead leaves legacy separator Markdown without page attribution") {
+        val tmpDir = Files.createTempDirectory("agentica-read-legacy-no-attribution")
+        try
+        {
+            Files.writeString(tmpDir.resolve("report.pdf"), "raw document placeholder")
+            Files.writeString(tmpDir.resolve("report.md"),
+                "first page content" + PageVisionTranscriber.PageSeparator + "second page content")
+
+            val ctx    = mkCtx(tmpDir.toString, SessionScratchpad())
+            val output = FilesRead.execute(FilesReadInput(Paths.get("report.md"), None), ctx)
+            val result = FilesRead.render(output, ctx)
+            val text   = result.body.get.asInstanceOf[ToolBody.Inline].text
+
+            assert(output.citationPath.contains("report.pdf"),
+                "the conversion source is canonical even when its pagination is unknown")
+            assert(output.displayContent.isEmpty)
+            assert(!text.contains("[Page "))
+            assert(result.metadata.get("citation_source").contains("report.pdf"))
+            assert(!result.metadata.contains("cite_as"),
+                "unpaginated conversions must not advertise a page citation template")
         }
         finally
         {

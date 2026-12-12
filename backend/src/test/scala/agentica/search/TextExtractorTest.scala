@@ -106,6 +106,11 @@ class TextExtractorTest extends AnyFunSuite
         assert(!agentica.search.TextExtractor.hasSearchableText(""))
         assert(!agentica.search.TextExtractor.hasSearchableText("---\n\n---\n"))
         assert(!agentica.search.TextExtractor.hasSearchableText("[Empty page]\n\n---\n\n[Page 2: transcription failed — timeout]"))
+        val markedFailures = agentica.doc.PageVisionTranscriber.joinPages(List(
+            "[Empty page]",
+            "[Page 2: transcription failed — timeout]"
+        ))
+        assert(!agentica.search.TextExtractor.hasSearchableText(markedFailures))
         assert(agentica.search.TextExtractor.hasSearchableText("# Short"))
         assert(agentica.search.TextExtractor.hasSearchableText("---\n\nReal content\n\n---"))
     }

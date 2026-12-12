@@ -1,5 +1,6 @@
 package agentica.search
 
+import agentica.doc.PageVisionTranscriber
 import org.apache.pdfbox.Loader
 import org.apache.pdfbox.text.PDFTextStripper
 import org.apache.poi.xslf.usermodel.{XMLSlideShow, XSLFTextShape}
@@ -151,9 +152,9 @@ object TextExtractor
 
     /**
      *  Whether extracted text contains useful searchable content rather than
-     *  only whitespace, Markdown horizontal rules, or whole-document failure
-     *  placeholders. This deliberately does not require a minimum length:
-     *  short legitimate documents remain searchable, while `---` artifacts
+     *  only whitespace, page markers, Markdown horizontal rules, or whole-document
+     *  failure placeholders. This deliberately does not require a minimum length:
+     *  short legitimate documents remain searchable, while marker/separator artifacts
      *  from failed conversions do not supersede their source documents.
      *
      *  @param text  Extracted text to inspect.
@@ -161,7 +162,8 @@ object TextExtractor
      */
     def hasSearchableText(text: String): Boolean =
     {
-        val withoutRules = text.replaceAll("(?m)^\\s*[-*_](?:\\s*[-*_]){2,}\\s*$", " ").trim
+        val withoutMarkers = PageVisionTranscriber.splitPages(text).map(_.mkString("\n")).getOrElse(text)
+        val withoutRules = withoutMarkers.replaceAll("(?m)^\\s*[-*_](?:\\s*[-*_]){2,}\\s*$", " ").trim
         if (!withoutRules.exists(_.isLetterOrDigit)) false
         else
         {

@@ -1,5 +1,6 @@
 package agentica.eval
 
+import agentica.doc.PageVisionTranscriber
 import agentica.llm.{LLMProvider, LLMResponse, ToolSpec}
 import agentica.session.Message
 import agentica.settings.AppSettings
@@ -125,6 +126,9 @@ class MarkdownCacheTest extends AnyFunSuite
 
             val (cachePath, _, _) = EvalHarness.markdownCacheEntry(pdfPath, "vlm-a")
             assert(Files.exists(cachePath), s"expected cache entry at $cachePath")
+            assert(Files.readString(cachePath).startsWith(PageVisionTranscriber.pageMarker(1)),
+                "new conversion cache entries must carry canonical page provenance")
+            assert(PageVisionTranscriber.splitPages(Files.readString(cachePath)).isDefined)
 
             val sweepMd = results.head.markdownPath
             assert(sweepMd.getParent.getFileName.toString == "one-question-per-session")

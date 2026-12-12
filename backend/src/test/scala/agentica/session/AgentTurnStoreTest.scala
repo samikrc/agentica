@@ -172,6 +172,13 @@ class AgentTurnStoreTest extends AnyFunSuite with BeforeAndAfterEach
         assert(ids == List("t-early", "t-mid", "t-late"))
     }
 
+    test("turn metadata survives round-trip") {
+        store.insert(turn("meta-1", "sess-1").copy(metadata = Map("uncited" -> "true")))
+        val loaded = store.listForSession("sess-1")
+        assert(loaded.size == 1)
+        assert(loaded.head.metadata == Map("uncited" -> "true"))
+    }
+
     test("assistantMsgId and userMsgId survive round-trip") {
         store.insert(turn("t3", "sess-1", asstMsgId = "asst-abc").copy(
             userMsgId = "user-xyz"

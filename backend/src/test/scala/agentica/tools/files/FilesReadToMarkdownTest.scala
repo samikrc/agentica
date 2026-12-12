@@ -1,7 +1,7 @@
 package agentica.tools.files
 
 import agentica.agent.AgentEvent
-import agentica.doc.{DocToolDetector, PDFPageRenderer}
+import agentica.doc.{DocToolDetector, PDFPageRenderer, PageVisionTranscriber}
 import agentica.llm.{LLMProvider, LLMResponse, ToolSpec}
 import agentica.permissions.{GrantDecision, GrantTTL, PermissionCoordinator, ScopeStore}
 import agentica.session.{MemoryStore, Session}
@@ -146,7 +146,10 @@ class FilesReadToMarkdownTest extends AnyFunSuite
             val md       = ws.resolve("doc.md")
             val pageCount = PDFPageRenderer.pageCount(pdf)
             assert(Files.exists(md))
-            assert(Files.readString(md).contains("## Stub page"))
+            val content = Files.readString(md)
+            assert(content.contains("## Stub page"))
+            assert(content.startsWith(PageVisionTranscriber.pageMarker(1)))
+            assert(PageVisionTranscriber.pageCount(content) == pageCount)
             assert(out.pageCount == pageCount)
             assert(provider.callCount.get() == pageCount)
         }
@@ -167,7 +170,33 @@ class FilesReadToMarkdownTest extends AnyFunSuite
             assert(second.error.isEmpty)
             assert(!second.wasRegenerated)
             assert(second.markdownPath == "doc.md")
+            assert(second.pageCount == first.pageCount)
             assert(provider.callCount.get() == calls, "cache hit must not invoke the VLM")
+        }
+    }
+
+    test("files_read_pdf_to_markdown: legacy cache remains usable but reports unknown pagination") {
+        withWorkspace { ws =>
+            copyFixture(pdfFixture, ws, "doc.pdf")
+            val provider = StubVisionProvider()
+            val context  = ctx(ws, allGrants, provider)
+            val input    = FilesReadPDFToMarkdownInput(Paths.get("doc.pdf"), enrichImages = true)
+            val legacy   = "first page content" + PageVisionTranscriber.PageSeparator +
+                "second page content " + "cached content ".repeat(10)
+            Files.writeString(ws.resolve("doc.md"), legacy)
+            Files.setLastModifiedTime(ws.resolve("doc.md"),
+                FileTime.fromMillis(System.currentTimeMillis() + 60000))
+
+            val out = FilesReadPDFToMarkdown.execute(input, context)
+            assert(out.error.isEmpty)
+            assert(!out.wasRegenerated)
+            assert(out.markdownPath == "doc.md")
+            assert(out.pageCount == 0,
+                "legacy separator-only caches must not fabricate page provenance")
+            assert(provider.callCount.get() == 0, "legacy cache hit must not invoke the VLM")
+
+            val rendered = FilesReadPDFToMarkdown.render(out, context)
+            assert(rendered.metadata("pages") == "unknown")
         }
     }
 
@@ -225,7 +254,7 @@ class FilesReadToMarkdownTest extends AnyFunSuite
             val content   = Files.readString(ws.resolve("doc.md"))
             val pageCount = PDFPageRenderer.pageCount(pdf)
             assert(content.contains("[page 1: vision enrichment skipped]"))
-            assert(content.split("---", -1).length - 1 == pageCount - 1)
+            assert(PageVisionTranscriber.pageCount(content) == pageCount)
         }
     }
 
@@ -412,6 +441,7 @@ class FilesReadToMarkdownTest extends AnyFunSuite
             assert(out.slideCount == 2)
             assert(provider.callCount.get() == 2)
             assert(Files.exists(ws.resolve("sample.md")))
+            assert(PageVisionTranscriber.pageCount(Files.readString(ws.resolve("sample.md"))) == 2)
         }
     }
 

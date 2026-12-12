@@ -33,9 +33,15 @@ class AgentTurnStore(conn: () => Connection)
                     steps             TEXT NOT NULL DEFAULT '[]',
                     trace_id          TEXT NOT NULL,
                     timestamp         TEXT NOT NULL,
+                    metadata          TEXT NOT NULL DEFAULT '{}',
                     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
                 )
             """)
+            val columns = scala.collection.mutable.Set.empty[String]
+            val rs = st.executeQuery("PRAGMA table_info(agent_turns)")
+            while rs.next() do columns += rs.getString("name")
+            rs.close()
+            if (!columns.contains("metadata")) st.execute("ALTER TABLE agent_turns ADD COLUMN metadata TEXT NOT NULL DEFAULT '{}'")
             st.close()
         }
         finally { c.close() }
@@ -48,10 +54,11 @@ class AgentTurnStore(conn: () => Connection)
      */
     def insert(turn: AgentTurn): Unit =
     {
-        val stepsJson = write(turn.steps)
+        val stepsJson    = write(turn.steps)
+        val metadataJson = write(turn.metadata)
         val c  = conn()
         val ps = c.prepareStatement(
-            "INSERT INTO agent_turns (id, session_id, user_msg_id, assistant_msg_id, steps, trace_id, timestamp) VALUES (?,?,?,?,?,?,?)"
+            "INSERT INTO agent_turns (id, session_id, user_msg_id, assistant_msg_id, steps, trace_id, timestamp, metadata) VALUES (?,?,?,?,?,?,?,?)"
         )
         try
         {
@@ -62,6 +69,7 @@ class AgentTurnStore(conn: () => Connection)
             ps.setString(5, stepsJson)
             ps.setString(6, turn.traceId)
             ps.setString(7, turn.timestamp)
+            ps.setString(8, metadataJson)
             ps.executeUpdate()
         }
         finally
@@ -98,7 +106,8 @@ class AgentTurnStore(conn: () => Connection)
                     assistantMsgId = rs.getString("assistant_msg_id"),
                     steps          = steps,
                     traceId        = rs.getString("trace_id"),
-                    timestamp      = rs.getString("timestamp")
+                    timestamp      = rs.getString("timestamp"),
+                    metadata       = read[Map[String, String]](rs.getString("metadata"))
                 )
             }
             rs.close()

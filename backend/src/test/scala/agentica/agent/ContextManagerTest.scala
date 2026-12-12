@@ -81,6 +81,21 @@ class ContextManagerTest extends AnyFunSuite
         assert(result.head.role == MessageRole.System)
     }
 
+    test("system prompt carries the document citation composition contract") {
+        val result = ContextManager.assemble(Nil, userMsg, session,
+            contextBudgetTokens = 1000, traceId = traceId)
+        assert(result.head.content.contains("Weave citations naturally into the prose"),
+            "the model-visible prompt must require natural inline citations")
+        assert(result.head.content.contains("Based on (Report.pdf, page 8)"),
+            "the model-visible prompt must show a concrete inline citation example")
+        assert(result.head.content.contains("Never create a separate \"Citations:\""),
+            "the model-visible prompt must forbid separate citation sections")
+        assert(result.head.content.contains("never the .md conversion path"),
+            "the model-visible prompt must forbid citing conversion artifacts")
+        assert(result.head.content.contains("Do not include conversational preamble or apologies"),
+            "the model-visible prompt must suppress retry preamble")
+    }
+
     test("history kept in chronological order after windowing") {
         val h1 = msg(MessageRole.User,      "first")
         val h2 = msg(MessageRole.Assistant, "second")

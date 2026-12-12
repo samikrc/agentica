@@ -20,7 +20,8 @@ case class FilesReadPDFToMarkdownInput(path: java.nio.file.Path, enrichImages: B
 /**
  *  Raw output of [[FilesReadPDFToMarkdown.execute]].
  *  @param markdownPath Path to the generated/cached Markdown file (e.g., `report.md` for `report.pdf`).
- *  @param pageCount    Number of pages in the PDF.
+ *  @param pageCount    Number of provenance-bearing pages in the converted Markdown;
+ *                        0 when a legacy cache has unknown pagination.
  *  @param sizeBytes    File size in bytes.
  *  @param sourcePath   Relative source path (for metadata).
  *  @param wasRegenerated Whether the Markdown was freshly generated (true) or cached (false).
@@ -44,7 +45,7 @@ case class FilesReadPDFToMarkdownOutput(
  *  3. If cached `.md` is fresh, return its path
  *  4. Render PDF pages to PNG images via [[PDFPageRenderer]]
  *  5. Transcribe each page via [[PageVisionTranscriber]] using VLM (or primary LLM fallback)
- *  6. Assemble with `---` separators and write to `<document>.md`
+ *  6. Assemble with numbered page markers and write to `<document>.md`
  *  7. Return path to the Markdown file
  *
  *  Supports `enrich_images=false` to skip vision and write stub Markdown.
@@ -172,9 +173,9 @@ object FilesReadPDFToMarkdown extends Tool[FilesReadPDFToMarkdownInput, FilesRea
                 // Cache hit - return existing Markdown file path
                 val pageCount = try
                 {
-                    // Try to get page count from cached content by counting separators
+                    // Try to get page count from canonical markers in the cached content
                     val content = Files.readString(mdPath)
-                    content.split("\n---\n").length
+                    PageVisionTranscriber.pageCount(content)
                 }
                 catch
                 {
@@ -317,17 +318,18 @@ object FilesReadPDFToMarkdown extends Tool[FilesReadPDFToMarkdownInput, FilesRea
                 ToolResult(status = ToolStatus.Err(code = error.toErrorCode, message = s"PDF conversion failed: ${error.toErrorCode.value}"))
             case None =>
                 val cacheStatus = if (output.wasRegenerated) "generated" else "cached"
+                val pageCountText = if (output.pageCount > 0) output.pageCount.toString else "unknown"
                 ToolResult(
                     status   = ToolStatus.Ok,
                     metadata = ListMap(
                         "markdown_path" -> output.markdownPath,
-                        "pages"         -> output.pageCount.toString,
+                        "pages"         -> pageCountText,
                         "size"          -> f"${output.sizeBytes / 1024.0}%.1f KB",
                         "cache_status"  -> cacheStatus
                     ),
                     body = Some(ToolBody.Inline(
                         s"PDF converted to Markdown: ${output.markdownPath}\n" +
-                        s"($cacheStatus, ${output.pageCount} pages, ${f"${output.sizeBytes / 1024.0}%.1f"} KB)\n" +
+                        s"($cacheStatus, $pageCountText pages, ${f"${output.sizeBytes / 1024.0}%.1f"} KB)\n" +
                         s"To read or search the content, use path=\"${output.markdownPath}\" — not the original .pdf path."
                     ))
                 )

@@ -14,6 +14,7 @@ import agentica.tools.ExecutionContext
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import scala.collection.concurrent.TrieMap
 
 /**
  *  Full Phase 2 plan→act→observe agent loop.
@@ -70,6 +71,11 @@ class AgentLoop(
     @volatile private var llmProvider: LLMProvider         = initialLLMProvider
     @volatile private var vlmProvider: Option[LLMProvider] = initialVLMProvider
 
+    // Session-scoped visible evidence ledger. Keys are pairs extracted from the exact
+    // rendered tool output shown to the model; the map survives across runs of a session
+    // so a follow-up turn may cite evidence served by an earlier turn.
+    private val citationLedgers = TrieMap.empty[String, TrieMap[CitationEvidence, Unit]]
+
     /**
      *  Replaces the LLM and VLM providers used for all future runs.
      *  Thread-safe via `@volatile`; runs already in progress are unaffected.
@@ -84,6 +90,15 @@ class AgentLoop(
         println(s"[AgentLoop] Providers updated — LLM: ${llm.modelName}, VLM: $vlmName")
         TraceLogger.info("-", "providers_updated",
             Map("model" -> llm.modelName, "vlm" -> vlmName))
+    }
+
+    /**
+     *  Discards in-memory state belonging to a deleted or restarted session.
+     *  @param sessionId  Session identifier whose ephemeral evidence ledger should be dropped.
+     */
+    override def discardSessionState(sessionId: String): Unit =
+    {
+        citationLedgers.remove(sessionId)
     }
 
     /**
@@ -186,6 +201,52 @@ class AgentLoop(
         var lastTurnDelta: List[Message] = Nil
         // Accumulates ordered trajectory steps for AgentTurn persistence.
         val turnSteps       = scala.collection.mutable.ListBuffer.empty[AgentTurnStep]
+        // Paginated document evidence newly exposed during this turn. Its presence is
+        // what obligates the final answer to carry a provenance-valid citation.
+        val currentTurnEvidence = scala.collection.mutable.Set.empty[CitationEvidence]
+
+        /**
+         *  Extracts visible document-page evidence from a completed file-tool result and
+         *  records it both as newly served evidence for this turn and in the session-scoped
+         *  ledger. Non-document tools are ignored even if their output happens to resemble
+         *  a paginated read or search result.
+         *  @param toolName        Canonical tool name that produced the result.
+         *  @param renderedOutput  Final model-visible tool output after middleware and rendering.
+         */
+        def recordCitationEvidence(toolName: String, renderedOutput: String): Unit =
+        {
+            val evidence =
+                if (toolName == "files_read" || toolName == "files_search")
+                {
+                    CitationVerification.evidenceInToolOutput(renderedOutput)
+                }
+                else Set.empty[CitationEvidence]
+            if (evidence.nonEmpty)
+            {
+                currentTurnEvidence ++= evidence
+                val ledger = citationLedgers.getOrElseUpdate(session.id, TrieMap.empty)
+                evidence.foreach(entry => ledger.put(entry, ()))
+            }
+        }
+
+        /**
+         *  Computes the session-scoped evidence ledger available for validating the current
+         *  final answer. In-memory evidence accumulated by this backend process is unioned
+         *  with evidence reconstructed from persisted file-tool messages, covering sessions
+         *  resumed after a backend restart.
+         *  @return  Every visible `(file, page)` evidence pair known for this session.
+         */
+        def visibleSessionLedger(): Set[CitationEvidence] =
+        {
+            val memoryEvidence = citationLedgers.get(session.id).map(_.keys.toSet).getOrElse(Set.empty)
+            val persistedEvidence = history
+                .filter(message => message.role == MessageRole.Tool &&
+                    (message.content.startsWith("$ files_read") || message.content.startsWith("$ files_search")))
+                .flatMap(message => CitationVerification.evidenceInToolOutput(message.content))
+                .toSet
+            memoryEvidence ++ persistedEvidence
+        }
+
         // Shared context for all tool calls within this run
         val sharedScratchpad = SessionScratchpad(Some(searchIndex), Some(session.id), Some(traceId))
         val sharedCtx = ExecutionContext(
@@ -230,9 +291,11 @@ class AgentLoop(
         // almost always reproduces the same empty response (observed with qwen3.5
         // in evals). The allowance is per-episode — a model that hits this flake
         // once tends to hit it again later in the run — and resets whenever any
-        // non-empty response arrives.
+        // non-empty response arrives. The same transient continuation slot carries
+        // citation-verification feedback; neither message is persisted to history.
         var emptyResponseRetried = false
-        var emptyResponseNudge: Option[Message] = None
+        var continuationNudge: Option[Message] = None
+        var citationRetries = 0
 
         var running = true
         while (running)
@@ -279,11 +342,11 @@ class AgentLoop(
                 val wrappedEmitToken = (tok: String) => { buf.append(tok); emitToken(tok) }
 
                 val context = buildContext()
-                // A pending empty-response nudge rides along on exactly one call:
-                // appended at the end of the context (where the invisible response
-                // would have been), then cleared. It is never persisted to history.
-                val nudge = emptyResponseNudge
-                emptyResponseNudge = None
+                // A pending synthetic continuation rides along on exactly one call:
+                // appended at the end of the context, then cleared. It is never
+                // persisted to history.
+                val nudge = continuationNudge
+                continuationNudge = None
                 val callContext = nudge.fold(context)(n => context ++ List(n))
                 emitEvent(AgentEvent.LLMCallStart(iteration, llmProvider.modelName, callContext.length))
                 TraceLogger.info(traceId, "llm_call_start", Map(
@@ -401,7 +464,7 @@ class AgentLoop(
                     if (toolCalls.isEmpty && responseText.trim.isEmpty && !emptyResponseRetried)
                     {
                         emptyResponseRetried = true
-                        emptyResponseNudge = Some(Message(
+                        continuationNudge = Some(Message(
                             id        = "",
                             sessionId = session.id,
                             role      = MessageRole.User,
@@ -442,26 +505,90 @@ class AgentLoop(
                     }
                     else if (toolCalls.isEmpty)
                     {
-                        // No tool calls and non-empty content → the model is done.
-                        val finalText    = responseText.trim
-                        val assistantMsg = messageStore.append(session.id, MessageRole.Assistant, finalText)
-                        agentTurnStore.insert(AgentTurn(
-                            id             = java.util.UUID.randomUUID().toString,
-                            sessionId      = session.id,
-                            userMsgId      = userMsg.id,
-                            assistantMsgId = assistantMsg.id,
-                            steps          = turnSteps.toList,
-                            traceId        = traceId,
-                            timestamp      = Instant.now().toString
-                        ))
-                        TraceLogger.info(traceId, "agent_loop_complete", Map(
-                            "sessionId"        -> session.id,
-                            "assistantMsgId"   -> assistantMsg.id,
-                            "iterations"       -> iteration.toString,
-                            "promptTokens"     -> llmResponse.promptTokens.toString,
-                            "completionTokens" -> llmResponse.completionTokens.toString
-                        ))
-                        val generatedTitle = if (history.isEmpty && isDefaultSessionTitle(session.title))
+                        // No tool calls and non-empty content → the model is done,
+                        // unless paginated evidence served this turn requires citation
+                        // verification first.
+                        val finalText = CitationVerification.stripRetryPreamble(responseText)
+                        val sessionLedger = visibleSessionLedger()
+                        val citationValid = CitationVerification.hasValidCitation(finalText, sessionLedger)
+                        val citationObligated = currentTurnEvidence.nonEmpty
+
+                        // Gate only turns that received new paginated evidence. Evidence from
+                        // earlier turns may satisfy the citation, but does not by itself obligate
+                        // this turn; the retry budget applies to the whole user turn rather than
+                        // resetting after every intermediate tool call.
+                        if (citationObligated && !citationValid && citationRetries < CitationVerification.MaxRetries)
+                        {
+                            citationRetries += 1
+                            // Keep the rejected draft in the transient in-flight context
+                            // (not persistent history), then send deterministic feedback.
+                            toolResultTurns.append(Message(
+                                id        = "",
+                                sessionId = session.id,
+                                role      = MessageRole.Assistant,
+                                content   = finalText,
+                                timestamp = ""
+                            ))
+                            // The feedback is deliberately user-shaped: providers do not have a
+                            // verifier role, and this is the least surprising way to continue the
+                            // same conversation. It lives only in `continuationNudge`, so it is
+                            // sent once and never persisted as user history.
+                            continuationNudge = Some(Message(
+                                id        = "",
+                                sessionId = session.id,
+                                role      = MessageRole.User,
+                                content   = CitationVerification.feedbackFor(finalText, sessionLedger),
+                                timestamp = ""
+                            ))
+                            TraceLogger.warn(traceId, "citation_verification_retry", Map(
+                                "iteration" -> iteration.toString,
+                                "retry"     -> citationRetries.toString,
+                                "ledgerSize" -> sessionLedger.size.toString
+                            ))
+                            iterSpan.setAttribute("citation_verification_retry", true)
+                            iterSpan.end()
+                            // Do not persist or emit Final for this draft. Leaving `running`
+                            // true makes the next loop iteration issue exactly one continuation
+                            // call carrying the transient assistant draft plus feedback.
+                        }
+                        else
+                        {
+                            // Reaching this branch means either the citation is valid, the turn
+                            // was never obligated, or the retry budget is exhausted. Only the last
+                            // case is `uncited`; fail-open is deliberate so verification cannot
+                            // deadlock completion of an otherwise usable answer.
+                            val uncited = citationObligated && !citationValid
+                            if (uncited)
+                            {
+                                TraceLogger.warn(traceId, "citation_verification_uncited", Map(
+                                    "iteration" -> iteration.toString,
+                                    "retries"   -> citationRetries.toString,
+                                    "ledgerSize" -> sessionLedger.size.toString
+                                ))
+                                iterSpan.setAttribute("citation_uncited", true)
+                            }
+                            // Persistence is the commit point of the gate: the exact text stored
+                            // here is the text exposed as the turn's final answer, and the
+                            // metadata travels with the turn for later eval measurement.
+                            val assistantMsg = messageStore.append(session.id, MessageRole.Assistant, finalText)
+                            agentTurnStore.insert(AgentTurn(
+                                id             = java.util.UUID.randomUUID().toString,
+                                sessionId      = session.id,
+                                userMsgId      = userMsg.id,
+                                assistantMsgId = assistantMsg.id,
+                                steps          = turnSteps.toList,
+                                traceId        = traceId,
+                                timestamp      = Instant.now().toString,
+                                metadata       = if (uncited) Map("uncited" -> "true") else Map.empty
+                            ))
+                            TraceLogger.info(traceId, "agent_loop_complete", Map(
+                                "sessionId"        -> session.id,
+                                "assistantMsgId"   -> assistantMsg.id,
+                                "iterations"       -> iteration.toString,
+                                "promptTokens"     -> llmResponse.promptTokens.toString,
+                                "completionTokens" -> llmResponse.completionTokens.toString
+                            ))
+                            val generatedTitle = if (history.isEmpty && isDefaultSessionTitle(session.title))
                             {
                                 Some(generateSessionTitle(userMsg.content, finalText))
                             }
@@ -469,14 +596,15 @@ class AgentLoop(
                             {
                                 None
                             }
-                        emitEvent(AgentEvent.Final(assistantMsg.id, generatedTitle))
-                        // Terminal path (successful final answer): drop this run's computed rows.
-                        purgeRunIndex(traceId)
-                        iterSpan.end()
-                        runSpan.setAttribute("status", "ok")
-                        runSpan.setAttribute("assistant_message_id", assistantMsg.id)
-                        runSpan.setAttribute("iterations", iteration.toLong)
-                        running = false
+                            emitEvent(AgentEvent.Final(assistantMsg.id, generatedTitle))
+                            // Terminal path (successful final answer): drop this run's computed rows.
+                            purgeRunIndex(traceId)
+                            iterSpan.end()
+                            runSpan.setAttribute("status", "ok")
+                            runSpan.setAttribute("assistant_message_id", assistantMsg.id)
+                            runSpan.setAttribute("iterations", iteration.toLong)
+                            running = false
+                        }
                     }
                     else
                     {
@@ -538,6 +666,7 @@ class AgentLoop(
                                 val (displayCmd, response) = virtualShell.executeNative(
                                     tc.name, tc.argumentsJson, sharedCtx)
                                 val durMs = System.currentTimeMillis() - t0
+                                recordCitationEvidence(tc.name, response.text)
                                 val isErr = response.text.contains("\nerror:")
                                 toolSpan.setAttribute("tool.duration_ms", durMs)
                                 toolSpan.setAttribute("tool.status", if (isErr) "error" else "success")

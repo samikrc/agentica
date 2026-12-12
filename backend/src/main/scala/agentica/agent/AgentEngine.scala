@@ -46,6 +46,13 @@ trait AgentEngine
      *  @param vlm  New optional VLM provider (`None` if VLM is not configured).
      */
     def updateProviders(llm: LLMProvider, vlm: Option[LLMProvider]): Unit
+
+    /**
+     *  Discards ephemeral in-memory state associated with a deleted or restarted session.
+     *  Implementations with no session-keyed state may use the default no-op.
+     *  @param sessionId  Deleted or restarted session identifier.
+     */
+    def discardSessionState(sessionId: String): Unit = ()
 }
 
 /**

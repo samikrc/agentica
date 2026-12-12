@@ -396,7 +396,7 @@ object VLMCompareTest
                                     // Collect statistics and persist Markdown for inspection
                                     val totalMs = (System.nanoTime() - started) / 1000000L
                                     val avgMs   = if (totalPages > 0) totalMs / totalPages else 0L
-                                    val markdown = pages.mkString(PageVisionTranscriber.PageSeparator)
+                                    val markdown = PageVisionTranscriber.joinPages(pages)
                                     val baseName = s"${stem}_${label}_dpi${dpi}_max${maxDim}"
                                     val outPath = workDir.resolve(s"$baseName.md")
                                     Files.writeString(outPath, markdown)

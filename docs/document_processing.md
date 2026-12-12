@@ -81,7 +81,11 @@ ROUND-TRIP EDITING PATTERN
 
 ## 3. Ingestion Pipeline (Vision-First)
 
-**Approach:** Each supported format is rendered to per-page or per-slide images by a format-specific renderer, then each image is passed to the Vision LLM to produce Markdown. Results are assembled in order with `---` separators and returned as a single Markdown document.
+**Approach:** Each supported format is rendered to per-page or per-slide images by a format-specific renderer, then each image is passed to the Vision LLM to produce Markdown. Results are assembled in order with numbered HTML-comment page markers (`<!-- page N -->`) and returned as a single Markdown document. The markers are invisible in rendered Markdown but provide deterministic machine-parseable page provenance; legacy conversion caches using bare `---` separators remain readable but are not treated as paginated.
+
+**Citation attribution:** A fresh `<stem>.md` conversion sibling has one canonical citation target: the original `<stem>.pdf/.docx/.pptx`, whether the agent opened the document path or the Markdown sibling directly. When the conversion is canonically paginated, `files_read` replaces machine markers with `[Page N · cite as: (<document>, page N)]` anchors in the model-visible rendering and ranges that begin mid-page start with `(-- continued from page N · cite as: (<document>, page N) --)`. Inline paginated reads also expose `cite_as: (<document>, page N)` plus a note to cite the original rather than the `.md` conversion; scratch-reference-only reads do not, because their pages are not visible. `files_search` maps hit line ranges through the same boundary map and renders the original document plus `page N` or `pages N-M` in the hit header, followed by a copy-ready `cite_as` line. Raw text-layer hits, stale or legacy caches, ambiguous source names, and scratch content receive no page attribution or `cite_as` template rather than a fabricated one; legacy caches may still use the canonical document name without page numbers. The system prompt requires natural inline composition — for example `Based on (Report.pdf, page 8), ...` or `As per (Report.pdf, page 7): ...` — and forbids separate citation sections, standalone citation lines, retry preamble, and `.md` citation targets. Provenance itself remains tool-supplied rather than prompt-inferred; verification feedback names the canonical source when the model cites a `.md` conversion.
+
+**Citation verification:** `AgentLoop` maintains a session-scoped ledger of `(file, page)` pairs extracted from final model-visible `files_read`/`files_search` output. Inline page anchors and attributed search hits enter the ledger; scratch-reference-only output does not because the model cannot see that content. When the current turn receives paginated document evidence, the first final-answer draft is checked before persistence: at least one `(filename, page N)` or inclusive `(filename, pages N-M)` citation must resolve to ledger entries. Failure injects deterministic feedback and continues the turn, with at most two retries. Exhaustion deliberately fails open and records the `uncited` flag in persisted `AgentTurn` metadata; eval `questions.json` exposes the per-answer `uncited` flag and `summary.json` aggregates `uncitedCount` for measurement. Verification checks provenance membership only, never whether the cited page semantically supports the claim.
 
 **Font bundling:** At startup, Agentica registers a set of bundled fonts (common web-safe families) with PDFBox and POI XSLF via their programmatic font registration APIs. This ensures consistent rendering quality across machines regardless of locally installed fonts.
 
@@ -94,7 +98,7 @@ ROUND-TRIP EDITING PATTERN
 2. `PDFRenderer.renderImageWithDPI(pageIndex, dpi=150)` → `BufferedImage` per page
 3. Encode each image as PNG bytes (base64 for VLM call)
 4. VLM prompt: "Convert this document page to Markdown, preserving headings, lists, tables, and captions."
-5. Concatenate per-page Markdown with `---` separators
+5. Concatenate per-page Markdown with numbered `<!-- page N -->` markers
 6. Write assembled Markdown to `<document>.md` (e.g., `report.pdf` → `report.md`) in the same directory as the source PDF
 
 **Tools exposed:** `files.read_pdf_to_markdown`
@@ -107,7 +111,7 @@ ROUND-TRIP EDITING PATTERN
 1. `XMLSlideShow.open(path)` — load PPTX
 2. For each slide: create `BufferedImage` at target DPI, call `slide.draw(Graphics2D)` → PNG bytes
 3. VLM prompt: "Convert this presentation slide to Markdown. Capture title, bullet points, and any visible text."
-4. Concatenate per-slide Markdown with `---` separators
+4. Concatenate per-slide Markdown with numbered `<!-- page N -->` markers
 5. Write assembled Markdown to `<document>.md` (e.g., `slides.pptx` → `slides.md`) in the same directory as the source PPTX
 
 **Note:** POI XSLF is the same library used for in-place PPTX editing (§5d) — no extra dependency for either path.
@@ -122,7 +126,7 @@ ROUND-TRIP EDITING PATTERN
 1. `soffice --headless --convert-to png --outdir <tmp_dir> <input.docx>` → per-page PNG files
 2. Read PNG files from temp directory in page order
 3. VLM prompt: same page-to-Markdown prompt as PDF
-4. Concatenate per-page Markdown with `---` separators
+4. Concatenate per-page Markdown with numbered `<!-- page N -->` markers
 5. Write assembled Markdown to `<document>.md` (e.g., `report.docx` → `report.md`) in the same directory as the source DOCX
 
 **Note:** LibreOffice is also used for DOCX→PDF output (§5a), making it dual-role: rendering input documents and converting output documents.
