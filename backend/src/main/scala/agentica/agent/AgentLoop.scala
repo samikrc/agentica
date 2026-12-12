@@ -76,6 +76,10 @@ class AgentLoop(
     // so a follow-up turn may cite evidence served by an earlier turn.
     private val citationLedgers = TrieMap.empty[String, TrieMap[CitationEvidence, Unit]]
 
+    /** First-turn title generation service. */
+    private val sessionTitleGenerator =
+        new SessionTitleGenerator(() => llmProvider, tokenAccounting)
+
     /**
      *  Replaces the LLM and VLM providers used for all future runs.
      *  Thread-safe via `@volatile`; runs already in progress are unaffected.
@@ -588,9 +592,9 @@ class AgentLoop(
                                 "promptTokens"     -> llmResponse.promptTokens.toString,
                                 "completionTokens" -> llmResponse.completionTokens.toString
                             ))
-                            val generatedTitle = if (history.isEmpty && isDefaultSessionTitle(session.title))
+                            val generatedTitle = if (history.isEmpty && sessionTitleGenerator.canReplace(session.title))
                             {
-                                Some(generateSessionTitle(userMsg.content, finalText))
+                                Some(sessionTitleGenerator.generate(userMsg.content, finalText, session.id, traceId))
                             }
                             else
                             {
@@ -766,108 +770,5 @@ class AgentLoop(
             )
         })
         ujson.write(arr)
-    }
-
-    /**
-     *  Checks whether a title is still the default generated session label.
-     *  @param title  Current session title.
-     *  @return       True when the title can be replaced by an auto-generated first-turn title.
-     */
-    private def isDefaultSessionTitle(title: String): Boolean =
-    {
-        val normalized = Option(title).getOrElse("").trim
-        normalized == "New Session" || normalized.startsWith("Session ")
-    }
-
-    /**
-     *  Builds a concise display title from the first completed user/assistant turn.
-     *  @param userText       First user message.
-     *  @param assistantText  First assistant answer.
-     *  @return               A concise title suitable for the sidebar and chat header.
-     */
-    private def generateSessionTitle(userText: String, assistantText: String): String =
-    {
-        firstUsefulAssistantHeading(assistantText)
-            .getOrElse(clampTitle(cleanTitleText(userText)))
-    }
-
-    /**
-     *  Extracts the first useful heading-like label from an assistant answer.
-     *  @param text  Assistant response text.
-     *  @return      A useful heading if one is present.
-     */
-    private def firstUsefulAssistantHeading(text: String): Option[String] =
-    {
-        val generic = Set(
-            "summary",
-            "summary of findings",
-            "final answer",
-            "conclusion",
-            "potential drivers",
-            "potential risks to monitor"
-        )
-        text
-            .split("\\R")
-            .iterator
-            .flatMap(extractHeadingLabel)
-            .map(clampTitle)
-            .filterNot(line => generic.contains(line.toLowerCase))
-            .find(line => line.nonEmpty)
-    }
-
-    /**
-     *  Extracts a heading-like label from a raw response line.
-     *  @param rawLine  Raw assistant response line.
-     *  @return         Heading text if the line contains a useful label.
-     */
-    private def extractHeadingLabel(rawLine: String): Option[String] =
-    {
-        val line = Option(rawLine).getOrElse("").trim
-        val markdownHeading = "^#{1,3}\\s+(.+)$".r
-        val boldLabel       = "^-?\\s*\\*\\*([^*]{4,80})\\*\\*:?.*$".r
-        val plainLabel      = "^([A-Z][A-Za-z0-9 &'’/()\\-]{4,80}):.*$".r
-
-        line match
-        {
-            case markdownHeading(label) => Some(cleanTitleText(label))
-            case boldLabel(label)       => Some(cleanTitleText(label))
-            case plainLabel(label)      => Some(cleanTitleText(label))
-            case _                      => None
-        }
-    }
-
-    /**
-     *  Normalises model text into plain single-line title text.
-     *  @param text  Raw text.
-     *  @return      Plain single-line text.
-     */
-    private def cleanTitleText(text: String): String =
-    {
-        Option(text).getOrElse("")
-            .replaceAll("`[^`]*`", "")
-            .replaceAll("^[\\s#>*\\-]+", "")
-            .replaceAll("\\*\\*", "")
-            .replaceAll("\\s+", " ")
-            .trim
-            .stripSuffix(".")
-            .stripSuffix("?")
-    }
-
-    /**
-     *  Truncates title text to a compact display length.
-     *  @param text  Plain title text.
-     *  @return      Title text no longer than 64 characters.
-     */
-    private def clampTitle(text: String): String =
-    {
-        val cleaned = text.trim
-        if (cleaned.length <= 64)
-        {
-            cleaned
-        }
-        else
-        {
-            cleaned.take(61).trim + "..."
-        }
     }
 }

@@ -186,8 +186,8 @@ class OpenAIProvider(
      *  vLLM) that only honour the template kwarg.
      *  @param body  Mutable request body to update.
      */
-    private def applyReasoning(body: ujson.Obj): Unit =
-        reasoningEffort.foreach { e =>
+    private def applyReasoning(body: ujson.Obj, requestReasoning: Option[String] = None): Unit =
+        requestReasoning.orElse(reasoningEffort).foreach { e =>
             body("reasoning_effort") = e
             if (e == "none") body("chat_template_kwargs") = ujson.Obj("enable_thinking" -> false)
         }
@@ -200,6 +200,34 @@ class OpenAIProvider(
      *  @return          [[LLMResponse]] capturing provider usage and latency.
      */
     def streamChatCompletions(messages: List[Message], onToken: String => Unit, tools: List[ToolSpec] = Nil): LLMResponse =
+        streamChatCompletionsInternal(messages, onToken, tools, None)
+
+    /**
+     *  Calls Chat Completions with per-request reasoning overrides.
+     *
+     *  @param messages  Full conversation history.
+     *  @param onToken   Callback invoked with the returned assistant content.
+     *  @param tools     Tool definitions to advertise.
+     *  @param options   Per-request overrides.
+     *  @return          [[LLMResponse]] capturing provider usage and latency.
+     */
+    override def streamChatCompletionsWithOptions(
+        messages: List[Message],
+        onToken:  String => Unit,
+        tools:    List[ToolSpec],
+        options:  LLMRequestOptions
+    ): LLMResponse =
+        streamChatCompletionsInternal(messages, onToken, tools, options.reasoningEffort)
+
+    /**
+     *  Shared Chat Completions implementation with an optional request-scoped reasoning override.
+     */
+    private def streamChatCompletionsInternal(
+        messages:         List[Message],
+        onToken:          String => Unit,
+        tools:            List[ToolSpec],
+        requestReasoning: Option[String]
+    ): LLMResponse =
     {
         val t0   = System.currentTimeMillis()
         val body = ujson.Obj(
@@ -208,7 +236,7 @@ class OpenAIProvider(
             "stream"   -> false
         )
         temperature.foreach(t => body("temperature") = t)
-        applyReasoning(body)
+        applyReasoning(body, requestReasoning)
         if (tools.nonEmpty)
         {
             body("tools")       = toCCFunctionSpecs(tools)

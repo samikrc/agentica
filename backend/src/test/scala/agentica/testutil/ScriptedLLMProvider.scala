@@ -1,6 +1,6 @@
 package agentica.testutil
 
-import agentica.llm.{LLMProvider, LLMResponse, NativeToolCall, ToolSpec}
+import agentica.llm.{LLMProvider, LLMRequestOptions, LLMResponse, NativeToolCall, ToolSpec}
 import agentica.session.Message
 
 /** One deterministic provider response used by [[ScriptedLLMProvider]]. */
@@ -28,6 +28,14 @@ class ScriptedLLMProvider(responses: Seq[ScriptedResponse]) extends LLMProvider
     val recordedInputs: scala.collection.mutable.ListBuffer[List[Message]] =
         scala.collection.mutable.ListBuffer.empty
 
+    /** Tool lists advertised on each call in order, for assertions on tool-free calls. */
+    val recordedTools: scala.collection.mutable.ListBuffer[List[ToolSpec]] =
+        scala.collection.mutable.ListBuffer.empty
+
+    /** Per-request options received by each call in order. */
+    val recordedOptions: scala.collection.mutable.ListBuffer[LLMRequestOptions] =
+        scala.collection.mutable.ListBuffer.empty
+
     val modelName: String = "scripted-test-model"
 
     /** Emits the next scripted Chat Completions response. */
@@ -42,6 +50,7 @@ class ScriptedLLMProvider(responses: Seq[ScriptedResponse]) extends LLMProvider
             throw IllegalStateException("ScriptedLLMProvider: no more scripted responses")
         }
         recordedInputs.append(messages)
+        recordedTools.append(tools)
         val response = queue.dequeue()
         response.content.split("(?<=\\n)|(?=\\n)").filter(_.nonEmpty).foreach(onToken)
         LLMResponse(
@@ -51,6 +60,17 @@ class ScriptedLLMProvider(responses: Seq[ScriptedResponse]) extends LLMProvider
             latencyMs = 0,
             toolCalls = response.toolCalls
         )
+    }
+
+    override def streamChatCompletionsWithOptions(
+        messages: List[Message],
+        onToken:  String => Unit,
+        tools:    List[ToolSpec],
+        options:  LLMRequestOptions
+    ): LLMResponse =
+    {
+        recordedOptions.append(options)
+        streamChatCompletions(messages, onToken, tools)
     }
 
     override def streamResponses(
