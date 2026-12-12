@@ -150,7 +150,7 @@ class GoldenScenarioRunner(scenarioPath: Path, workspaceFiles: Map[String, Strin
             agentTurnStore     = new AgentTurnStore(null) { override def insert(t: agentica.session.AgentTurn): Unit = () },
             tokenAccounting    = accounting,
             virtualShell       = virtualShell,
-            settings           = settings,
+            initialSettings    = settings,
             scopeStore         = null.asInstanceOf[ScopeStore],
             memoryStore        = null.asInstanceOf[agentica.session.MemoryStore],
             sessionStore       = null.asInstanceOf[agentica.session.SessionStore]

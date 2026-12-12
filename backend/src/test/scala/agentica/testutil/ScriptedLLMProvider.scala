@@ -36,6 +36,13 @@ class ScriptedLLMProvider(responses: Seq[ScriptedResponse]) extends LLMProvider
     val recordedOptions: scala.collection.mutable.ListBuffer[LLMRequestOptions] =
         scala.collection.mutable.ListBuffer.empty
 
+    /** `previousResponseId` values received by [[streamResponses]], in call order. */
+    val recordedPrevIds: scala.collection.mutable.ListBuffer[Option[String]] =
+        scala.collection.mutable.ListBuffer.empty
+
+    /** Response ID returned on every call; set to simulate a stateful Responses server. */
+    var responseIdToReturn: Option[String] = None
+
     val modelName: String = "scripted-test-model"
 
     /** Emits the next scripted Chat Completions response. */
@@ -58,6 +65,7 @@ class ScriptedLLMProvider(responses: Seq[ScriptedResponse]) extends LLMProvider
             promptTokens = 0,
             completionTokens = response.content.length / 4,
             latencyMs = 0,
+            responseId = responseIdToReturn,
             toolCalls = response.toolCalls
         )
     }
@@ -81,6 +89,7 @@ class ScriptedLLMProvider(responses: Seq[ScriptedResponse]) extends LLMProvider
     ): LLMResponse =
     {
         // Delegates to the chat path with the real input, which records it.
+        recordedPrevIds.append(previousResponseId)
         streamChatCompletions(input, onToken, tools)
     }
 

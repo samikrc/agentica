@@ -75,9 +75,14 @@ class AgentLoopTest extends AnyFunSuite
     private class StubSessionStore extends agentica.session.SessionStore(() => null)
     {
         val lastResponseIds: mutable.ListBuffer[(String, String)] = mutable.ListBuffer.empty
+        val cleared: mutable.ListBuffer[String] = mutable.ListBuffer.empty
         override def updateLastResponseID(id: String, responseId: String): Unit =
         {
             lastResponseIds += ((id, responseId))
+        }
+        override def clearLastResponseID(id: String): Unit =
+        {
+            cleared += id
         }
     }
 
@@ -1898,5 +1903,102 @@ class AgentLoopTest extends AnyFunSuite
             "the second answer must pass because page 2 remains in the session ledger")
         assert(turnStore.inserted.size == 2)
         assert(turnStore.inserted.forall(_.metadata.isEmpty))
+    }
+
+    // ── Settings hot-reload ───────────────────────────────────────────────────
+
+    /** Builds a loop wired to a real stub session store so persistence can be asserted. */
+    private def makeLoopWithStore(
+        provider: agentica.llm.LLMProvider,
+        store:    StubSessionStore,
+        settings: AppSettings
+    ): AgentLoop =
+        new AgentLoop(
+            provider,
+            None,
+            new StubMessageStore(),
+            new StubRunStore(),
+            new AgentTurnStore(null) { override def insert(t: AgentTurn): Unit = () },
+            new StubTokenAccounting(),
+            new EchoVirtualShell(),
+            settings,
+            null.asInstanceOf[ScopeStore],
+            null.asInstanceOf[MemoryStore],
+            store,
+            searchIndex = agentica.search.SearchIndexDisabled
+        )
+
+    test("updateSettings switches apiMode for subsequent runs") {
+        var chatCalls = 0
+        var rspCalls  = 0
+        val provider = new agentica.llm.LLMProvider
+        {
+            val modelName = "switch-model"
+            def streamChatCompletions(messages: List[Message], onToken: String => Unit,
+                                      tools: List[ToolSpec] = Nil): LLMResponse =
+            {
+                chatCalls += 1
+                onToken("chat answer")
+                LLMResponse(modelName, 0, 0, 0L)
+            }
+            override def streamResponses(input: List[Message], onToken: String => Unit,
+                                         previousResponseId: Option[String],
+                                         tools: List[ToolSpec]): LLMResponse =
+            {
+                rspCalls += 1
+                onToken("responses answer")
+                LLMResponse(modelName, 0, 0, 0L)
+            }
+        }
+        val loop = makeLoopWithStore(provider, new StubSessionStore(),
+            AppSettings(apiMode = APIMode.ChatCompletions))
+
+        def runOnce(trace: String): Unit =
+            loop.run(session, Nil, userMsg, trace, new AtomicBoolean(false),
+                new PermissionCoordinator(trace), emitToken = _ => (), emitEvent = _ => ())
+
+        runOnce("switch-1")
+        assert(chatCalls == 1 && rspCalls == 0, "first run must use Chat Completions")
+
+        loop.updateSettings(AppSettings(apiMode = APIMode.Responses))
+        runOnce("switch-2")
+        assert(chatCalls == 1 && rspCalls == 1,
+            "a saved settings change must switch the endpoint without a restart")
+    }
+
+    // ── Stale Responses chain ─────────────────────────────────────────────────
+
+    test("stale response id is cleared and the run retries cold") {
+        var calls = 0
+        val provider = new agentica.llm.LLMProvider
+        {
+            val modelName = "stale-model"
+            def streamChatCompletions(messages: List[Message], onToken: String => Unit,
+                                      tools: List[ToolSpec] = Nil): LLMResponse =
+            {
+                onToken("title")
+                LLMResponse(modelName, 0, 0, 0L)
+            }
+            override def streamResponses(input: List[Message], onToken: String => Unit,
+                                         previousResponseId: Option[String],
+                                         tools: List[ToolSpec]): LLMResponse =
+            {
+                calls += 1
+                if (calls == 1) throw new agentica.llm.PreviousResponseNotFound("chain gone")
+                assert(previousResponseId.isEmpty, "the retry must start a cold chain")
+                onToken("recovered answer")
+                LLMResponse(modelName, 0, 0, 0L, responseId = Some("resp-new"))
+            }
+        }
+        val store = new StubSessionStore()
+        val loop  = makeLoopWithStore(provider, store, AppSettings(apiMode = APIMode.Responses))
+        val stale = session.copy(lastResponseId = Some("resp-stale"))
+
+        loop.run(stale, Nil, userMsg, "stale-1", new AtomicBoolean(false),
+            new PermissionCoordinator("stale-1"), emitToken = _ => (), emitEvent = _ => ())
+
+        assert(calls == 2, "the provider must be retried exactly once after a stale chain")
+        assert(store.cleared.contains(session.id),
+            "the stale response id must be cleared from the session row")
     }
 }

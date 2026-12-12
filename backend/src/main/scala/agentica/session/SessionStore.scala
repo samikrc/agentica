@@ -159,6 +159,25 @@ class SessionStore(conn: () => Connection)
         c.close()
     }
 
+    /** Clears the stored Responses API response ID for a session.
+     *  Called when the server reports that the conversation chain no longer exists
+     *  (restart, model unload, eviction), so the next call starts cold instead of
+     *  repeating the failure on every turn.
+     *  @param id  Session identifier.
+     */
+    def clearLastResponseID(id: String): Unit =
+    {
+        val c  = conn()
+        val ps = c.prepareStatement(
+            "UPDATE sessions SET last_response_id = NULL, updated_at = ? WHERE id = ?"
+        )
+        ps.setString(1, Instant.now().toString)
+        ps.setString(2, id)
+        ps.executeUpdate()
+        ps.close()
+        c.close()
+    }
+
     /** Deletes a session row by its UUID.
      *  @param id  Session identifier.
      */
