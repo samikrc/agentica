@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Generate a minimal custom JRE for the shaded Agentica backend jar.
+#
+# Usage:
+#   backend/bin/genCustomJRE [path/to/fat.jar]
+#
+# Environment:
+#   CUSTOM_JRE_OUTPUT       Output runtime directory (default: backend/target/customjre)
+#   CUSTOM_JRE_APP_DIR      Fat-jar extraction directory (default: backend/target/app)
+#   CUSTOM_JRE_EXTRA_MODULES Additional modules, comma-separated (default: jdk.crypto.ec)
+#   CUSTOM_JRE_MULTI_RELEASE jdeps multi-release value (default: JDK major version)
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BACKEND_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+JAR="${1:-${BACKEND_DIR}/target/agentica-backend-1.0-SNAPSHOT.jar}"
+OUTPUT_DIR="${CUSTOM_JRE_OUTPUT:-${BACKEND_DIR}/target/customjre}"
+APP_DIR="${CUSTOM_JRE_APP_DIR:-${BACKEND_DIR}/target/app}"
+EXTRA_MODULES="${CUSTOM_JRE_EXTRA_MODULES:-jdk.crypto.ec}"
+
+if [[ ! -f "${JAR}" ]]; then
+    echo "ERROR: fat jar not found: ${JAR}" >&2
+    echo "Build it first with: cd backend && mvn package -DskipTests" >&2
+    exit 1
+fi
+
+JAVA_BIN="${JAVA_HOME:+${JAVA_HOME}/bin/java}"
+JAVA_BIN="${JAVA_BIN:-$(command -v java)}"
+if [[ ! -x "${JAVA_BIN}" ]]; then
+    echo "ERROR: java executable not found" >&2
+    exit 1
+fi
+
+JAVA_HOME_RESOLVED="${JAVA_HOME:-$("${JAVA_BIN}" -XshowSettings:properties -version 2>&1 |
+    awk -F'= ' '/java.home =/ {print $2; exit}')}"
+JDEPS="${JAVA_HOME_RESOLVED}/bin/jdeps"
+JLINK="${JAVA_HOME_RESOLVED}/bin/jlink"
+JAR_TOOL="${JAVA_HOME_RESOLVED}/bin/jar"
+
+for tool in "${JDEPS}" "${JLINK}" "${JAR_TOOL}"; do
+    if [[ ! -x "${tool}" ]]; then
+        echo "ERROR: required JDK tool not found: ${tool}" >&2
+        exit 1
+    fi
+done
+
+JDK_MAJOR="$("${JDEPS}" --version 2>/dev/null | awk -F. '{print $1}')"
+MULTI_RELEASE="${CUSTOM_JRE_MULTI_RELEASE:-${JDK_MAJOR}}"
+
+echo "Fat jar:      ${JAR}"
+echo "JDK:          ${JAVA_HOME_RESOLVED} (major ${JDK_MAJOR})"
+echo "Output JRE:   ${OUTPUT_DIR}"
+echo "Extract dir:  ${APP_DIR}"
+echo "Extra modules:${EXTRA_MODULES:+, ${EXTRA_MODULES}}"
+
+rm -rf "${APP_DIR}" "${OUTPUT_DIR}"
+mkdir -p "${APP_DIR}"
+(
+    cd "${APP_DIR}"
+    "${JAR_TOOL}" xf "${JAR}"
+)
+
+echo "Running jdeps..."
+JDEPS_OUTPUT="$("${JDEPS}" --print-module-deps --ignore-missing-deps --recursive \
+    --multi-release "${MULTI_RELEASE}" "${JAR}" 2>&1)"
+MODULES="$(printf '%s\n' "${JDEPS_OUTPUT}" |
+    grep -E '^[A-Za-z0-9_.]+(,[A-Za-z0-9_.]+)*$' |
+    tail -n 1)"
+
+if [[ -z "${MODULES}" ]]; then
+    echo "ERROR: jdeps did not produce a module list" >&2
+    printf '%s\n' "${JDEPS_OUTPUT}" >&2
+    exit 1
+fi
+
+if [[ -n "${EXTRA_MODULES}" ]]; then
+    MODULES="${MODULES},${EXTRA_MODULES}"
+fi
+
+# Deduplicate while preserving order.
+MODULES="$(printf '%s' "${MODULES}" | tr ',' '\n' | awk 'NF && !seen[$0]++' | paste -sd, -)"
+
+echo "Modules: ${MODULES}"
+"${JLINK}" \
+    --add-modules "${MODULES}" \
+    --strip-debug \
+    --no-header-files \
+    --no-man-pages \
+    --compress=zip-6 \
+    --output "${OUTPUT_DIR}"
+
+echo "Custom JRE ready: ${OUTPUT_DIR}"
+du -sh "${OUTPUT_DIR}"

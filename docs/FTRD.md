@@ -806,7 +806,7 @@ Rationale: the references (§20) repeatedly note that long-horizon completion �
 | Office Handling | Apache POI (Word, PowerPoint); **Excel deferred** |
 | Security | Multi-layer sandboxing + scoped permission grants (`Once`/`ForSession`/`Always`) + OS keychain (cloud phase) |
 | Build | Maven |
-| Packaging | Shaded fat-jar now; JavaFX WebView launcher next; `jlink`/`jpackage` deferred |
+| Packaging | Shaded fat-jar + optional `-Pdist` minimal custom JRE; JavaFX WebView launcher next; `jpackage` deferred |
 | Updates | Deferred until packaged mode stabilizes |
 | Observability | Structured logs, trace IDs, token/cost accounting; **debug log viewer** (`GET /log/stream` WebSocket + `log-viewer.html`); **agent turn trajectory** (steps persisted to SQLite, rendered as collapsible steps block); **per-turn token stats panel** (chart icon, Tokens In/Out, Total Time, Turns) |
 | Clipboard | Assistant messages write both `text/html` and `text/plain` to the clipboard simultaneously — rich-text apps (Word) use HTML; plain-text apps (Notepad) use plain text |

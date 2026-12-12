@@ -12,6 +12,11 @@ AGENTICA_PORT="${AGENTICA_PORT:-8080}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 JAR="$SCRIPT_DIR/backend/target/agentica-backend-1.0-SNAPSHOT.jar"
+CUSTOM_JRE_JAVA="$SCRIPT_DIR/backend/target/customjre/bin/java"
+JAVA_BIN="java"
+if [[ -x "$CUSTOM_JRE_JAVA" ]]; then
+    JAVA_BIN="$CUSTOM_JRE_JAVA"
+fi
 export AGENTICA_UI_ROOT="$SCRIPT_DIR/ui"
 # ────────────────────────────────────────────────────────────────
 
@@ -23,9 +28,9 @@ fi
 
 export LLM_BASE_URL LLM_MODEL AGENTICA_TOKEN AGENTICA_PORT
 
-echo "Starting Agentica backend..."
+echo "Starting Agentica backend with: $JAVA_BIN"
 echo "Open your browser at: http://localhost:${AGENTICA_PORT}/#token=${AGENTICA_TOKEN}"
 echo "Press Ctrl+C to stop."
 echo
 
-exec java -Djava.awt.headless=true -jar "$JAR"
+exec "$JAVA_BIN" -Djava.awt.headless=true -jar "$JAR"

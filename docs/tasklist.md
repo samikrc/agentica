@@ -506,13 +506,14 @@ Goal: bring the JavaFX WebView thin launcher to full standalone operation and pa
 
 ### Stage 5C — Packaging Exploration
 
+- [x] Generate a minimal custom JRE with `jdeps` + `jlink` under `-Pdist` (AG-56); `launch.sh`/`launch.bat` prefer it and fall back to system `java`.
 - [ ] Decide whether JavaFX builds are per-OS artifacts or bundled runtime images.
 - [ ] Add Maven profile for desktop launcher main class.
 - [ ] Add JavaFX platform classifier handling for Linux, Windows, macOS Intel, and macOS ARM.
 - [ ] Test desktop launcher on Linux.
 - [ ] Test desktop launcher on Windows.
 - [ ] Test desktop launcher on macOS if available.
-- [ ] Revisit `jlink` / `jpackage` after launcher compatibility is proven.
+- [ ] Revisit `jpackage` after launcher compatibility is proven.
 
 ---
 

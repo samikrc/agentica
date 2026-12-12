@@ -19,6 +19,10 @@ set AGENTICA_PORT=8080
 :: Path to the fat-jar (adjust version if needed)
 set JAR=%~dp0backend\target\agentica-backend-1.0-SNAPSHOT.jar
 
+:: Prefer the bundled custom JRE when present, else use system Java.
+set JAVA_BIN=java
+if exist "%~dp0backend\target\customjre\bin\java.exe" set JAVA_BIN=%~dp0backend\target\customjre\bin\java.exe
+
 :: Path to the UI folder
 set AGENTICA_UI_ROOT=%~dp0ui
 :: ────────────────────────────────────────────────────────────────
@@ -30,9 +34,9 @@ if not exist "%JAR%" (
     exit /b 1
 )
 
-echo Starting Agentica backend...
+echo Starting Agentica backend with: %JAVA_BIN%
 echo Open your browser at: http://localhost:%AGENTICA_PORT%/#token=%AGENTICA_TOKEN%
 echo Press Ctrl+C to stop.
 echo.
 
-java -jar "%JAR%"
+"%JAVA_BIN%" -jar "%JAR%"

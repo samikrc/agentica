@@ -502,7 +502,8 @@ class EvalHarnessSmokeTest extends AnyFunSuite
             settings          = smokeSettings,
             conversionTimeoutMs      = 30000L,
             questionTimeoutMs = 1000L,
-            retryDelayMs      = Some(50L)
+            retryDelayMs      = Some(50L),
+            judgeTimeoutMs    = 500L
         )
 
         assert(results.length == 1)

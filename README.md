@@ -5,8 +5,8 @@
 The UI is served directly by the backend — just a JVM fat-jar + any browser.
 
 ### Quick start (Linux / macOS)
-For dev:
-```
+For development, run directly from the compiled classes:
+```bash
 AGENTICA_PORT=8080 LLM_BASE_URL=http://172.23.64.1:1234 LLM_MODEL=mistralai/ministral-3-14b-reasoning mvn compile exec:exec
 ```
 
@@ -14,13 +14,28 @@ When `AGENTICA_TOKEN` is unset, the backend generates a random per-launch bearer
 
 The backend's own default port is `11211`; the examples below explicitly set `AGENTICA_PORT=8080` for convenience.
 
+For a local packaged run using the system JDK:
 ```bash
-cd backend && mvn package -DskipTests   # build the fat-jar (once)
+cd backend && mvn package -DskipTests
 cd ..
 chmod +x launch.sh
 ./launch.sh
 # Open the http://localhost:8080/#token=... URL printed by the script
 ```
+
+### Release build: bundled custom JRE
+
+Use `-Pdist` only when producing a self-contained distribution for machines
+without a JDK. It runs `backend/bin/genCustomJRE`, which uses `jdeps` + `jlink`
+to create `backend/target/customjre`; the launcher then prefers that runtime
+over system `java`.
+
+```bash
+cd backend && mvn package -DskipTests -Pdist
+```
+
+To add modules that `jdeps` cannot see, set `CUSTOM_JRE_EXTRA_MODULES`, e.g.
+`CUSTOM_JRE_EXTRA_MODULES=jdk.crypto.ec`.
 
 ### Quick start (Windows)
 
@@ -31,6 +46,9 @@ cd ..
 launch.bat
 REM Open the http://localhost:8080/#token=... URL printed by the script
 ```
+
+Use `mvn package -DskipTests -Pdist` on Windows only when preparing a bundled
+release runtime.
 
 ### Choosing a local model
 
