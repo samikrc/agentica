@@ -27,7 +27,7 @@ class GoldenScenarioRunner(scenarioPath: Path, workspaceFiles: Map[String, Strin
 
     private val tempDir       = Files.createTempDirectory("golden-scenario-")
     private val events        = mutable.ListBuffer.empty[AgentEvent]
-    private val toolCalls     = mutable.ListBuffer.empty[String] // rawCommand strings
+    private val toolCalls     = mutable.ListBuffer.empty[String] // canonical display strings
     private val toolRuns      = mutable.ListBuffer.empty[ToolRun]
     private var finalAnswer   = Option.empty[String]
     private var finalMsgId    = Option.empty[String]
@@ -209,7 +209,9 @@ class GoldenScenarioRunner(scenarioPath: Path, workspaceFiles: Map[String, Strin
 
     /**
      *  Asserts that the tool call sequence matches expected commands.
-     *  Commands are matched by their string representation.
+     *  Commands are matched order-insensitively on their arguments: the
+     *  `family_verb` head must be equal and the `key=value` tokens must match
+     *  as a set, so argument order in hand-written expectations does not matter.
      *
      *  @param expected  Expected command strings in order.
      *  @throws AssertionError  if the sequence does not match.
@@ -217,13 +219,62 @@ class GoldenScenarioRunner(scenarioPath: Path, workspaceFiles: Map[String, Strin
     def assertToolSequence(expected: String*): GoldenScenarioRunner =
     {
         val actual             = capturedToolCalls
-        val normalizedActual   = actual.map(agentica.shell.Tokenizer.parse)
-        val normalizedExpected = expected.toList.map(agentica.shell.Tokenizer.parse)
+        val normalizedActual   = actual.map(normalizedDisplay)
+        val normalizedExpected = expected.toList.map(normalizedDisplay)
         assert(
             normalizedActual == normalizedExpected,
             s"Tool sequence mismatch.\nExpected: ${expected.mkString("[", ", ", "]")}\nActual:   ${actual.mkString("[", ", ", "]")}"
         )
         this
+    }
+
+    /**
+     *  Comparison-only normal form of a canonical display string: the
+     *  `family_verb` head plus its argument tokens sorted. Tokens are split on
+     *  whitespace outside double quotes; a `\"` escape inside quotes does not
+     *  end the quoted span. This is not a command parser — both sides of the
+     *  comparison go through the same transformation, so quoting only needs to
+     *  be consistent, not interpreted.
+     */
+    private def normalizedDisplay(cmd: String): (String, List[String]) =
+    {
+        val tokens  = mutable.ListBuffer.empty[String]
+        val current = new StringBuilder
+        var inQuote = false
+        var i       = 0
+        while (i < cmd.length)
+        {
+            val c = cmd.charAt(i)
+            if (c == '\\' && inQuote && i + 1 < cmd.length && cmd.charAt(i + 1) == '"')
+            {
+                current.append(c)
+                current.append(cmd.charAt(i + 1))
+                i += 2
+            }
+            else if (c == '"')
+            {
+                inQuote = !inQuote
+                current.append(c)
+                i += 1
+            }
+            else if ((c == ' ' || c == '\t') && !inQuote)
+            {
+                if (current.nonEmpty)
+                {
+                    tokens += current.toString
+                    current.clear()
+                }
+                i += 1
+            }
+            else
+            {
+                current.append(c)
+                i += 1
+            }
+        }
+        if (current.nonEmpty) tokens += current.toString
+        val parts = tokens.toList
+        (parts.headOption.getOrElse(""), parts.drop(1).sorted)
     }
 
     /**

@@ -39,31 +39,8 @@ class VirtualShell(
     private val chain: List[ToolMiddleware] =
         new PermissionMiddleware(registry) +: CompressionMiddleware() +: middleware
     /**
-     *  Executes a raw command string and returns the formatted [[AgentResponse]].
-     *
-     *  @param rawCommand  Internal command string, e.g. `"files_read path=foo.txt"`.
-     *  @param ctx         Runtime execution context for this agent run.
-     *  @return            [[AgentResponse]] ready for a native tool-result message.
-     */
-    def execute(rawCommand: String, ctx: ExecutionContext): AgentResponse =
-    {
-        Tokenizer.parse(rawCommand) match
-        {
-            case Left(err) =>
-                TraceLogger.warn(ctx.traceId, "tool_parse_error",
-                    Map("raw" -> rawCommand, "error" -> err.message))
-                AgentResponse(
-                    text = s"$$ $rawCommand\nerror: invalid_args\n─ message: ${err.message}",
-                    durationMs = 0L
-                )
-
-            case Right(cmd) => executeCommand(cmd, ctx)
-        }
-    }
-
-    /**
-     *  Executes an already-parsed [[Command]] — the entry point for native
-     *  function-calling dispatches (and internally for the text DSL).
+     *  Executes an already-parsed [[Command]] — the dispatch core behind
+     *  [[executeNative]].
      *
      *  The middleware chain wraps dispatch: `before` hooks in order may
      *  short-circuit with a [[ToolResult]]; `after` hooks in reverse order may

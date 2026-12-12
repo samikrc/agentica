@@ -77,7 +77,7 @@ class ToolChainingTest extends AnyFunSuite
             val (shell, _) = mkShell()
 
             // Step 1: read the file — populates the scratchpad
-            val readResp = shell.execute("files_read path=config.txt", ctx)
+            val readResp = shell.executeNative("files_read", """{"path":"config.txt"}""", ctx)._2
             assert(readResp.text.contains("ok"), s"files_read must succeed, got:\n${readResp.text}")
             assert(readResp.text.contains("stored: $scratch/config.txt"),
                 "response must include stored: ref in metadata")
@@ -101,7 +101,7 @@ class ToolChainingTest extends AnyFunSuite
             // expands the ref *before* the tool sees it, so the resolved value ("key=value\n...")
             // is what arrives at validate(), which will fail with invalid_args (not a path), NOT
             // with not_found on the literal "$scratch/config.txt" string.
-            val chainResp = shell.execute("files_stat path=$scratch/config.txt", ctx)
+            val chainResp = shell.executeNative("files_stat", """{"path":"$scratch/config.txt"}""", ctx)._2
             // After resolution the arg value is the file's text content — not a path — so
             // files_stat will fail with path_escaped or invalid_args, NOT not_found on the
             // literal ref string.  The key assertion is that the raw ref string is NOT in the
@@ -131,11 +131,11 @@ class ToolChainingTest extends AnyFunSuite
             val (shell, _) = mkShell()
 
             // Read file → path-keyed ref
-            val readResp = shell.execute("files_read path=notes.txt", ctx)
+            val readResp = shell.executeNative("files_read", """{"path":"notes.txt"}""", ctx)._2
             assert(readResp.text.contains("ok"))
 
             // Search → inline page, no persisted entry (only oversized pages overflow)
-            val searchResp = shell.execute("files_search query=alpha", ctx)
+            val searchResp = shell.executeNative("files_search", """{"query":"alpha"}""", ctx)._2
             assert(searchResp.text.contains("ok"))
             assert(searchResp.text.contains("For more entries") || searchResp.text.contains("lines"),
                 "search result must render unified hits")
@@ -324,7 +324,7 @@ class ToolChainingTest extends AnyFunSuite
 
             // No files_read has run — scratchpad is empty.
             // Using a ref that was never stored.
-            val resp = shell.execute("files_stat path=$scratch/ghost.txt", ctx)
+            val resp = shell.executeNative("files_stat", """{"path":"$scratch/ghost.txt"}""", ctx)._2
 
             // Must not throw; must produce a structured error response.
             assert(resp.text.nonEmpty, "response must not be empty")

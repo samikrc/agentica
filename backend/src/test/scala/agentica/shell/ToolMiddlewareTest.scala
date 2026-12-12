@@ -12,9 +12,8 @@ import scala.collection.mutable.ListBuffer
  *  Chain-semantics tests for [[ToolMiddleware]] dispatch in [[VirtualShell]].
  *
  *  Covers `before` ordering, short-circuit behaviour (later hooks and dispatch
- *  skipped, no `after`), `after` reverse ordering, per-call `extra` components
- *  appended after the base chain, and that the text `execute` path uses the
- *  same chain as `executeNative`.
+ *  skipped, no `after`), `after` reverse ordering, and per-call `extra`
+ *  components appended after the base chain.
  */
 class ToolMiddlewareTest extends AnyFunSuite
 {
@@ -143,17 +142,5 @@ class ToolMiddlewareTest extends AnyFunSuite
         assert(log.toList == List("before:base", "before:extra", "after:extra", "after:base"),
             s"unexpected hook order: ${log.toList}")
         assert(tool.executeCalls == 1)
-    }
-
-    test("text execute path uses the same chain as executeNative") {
-        val log = ListBuffer.empty[String]
-        val denied = ToolResult(ToolStatus.Err(code = ErrorCode.PermissionDenied, message = "blocked"))
-        val (shell, tool) = shellWith(List(new Recorder("a", log, Some(denied))))
-
-        val resp = shell.execute("test_echo x=1", ctx())
-
-        assert(log.toList == List("before:a"), s"unexpected hooks: ${log.toList}")
-        assert(tool.executeCalls == 0)
-        assert(resp.text.contains("error: permission_denied"), s"expected blocked result, got: ${resp.text}")
     }
 }
