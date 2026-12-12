@@ -607,7 +607,7 @@ class FilesSearchTest extends AnyFunSuite with BeforeAndAfterEach
         registry.register(FilesSearch)
         val shell = VirtualShell(registry)
 
-        val resp = shell.execute("files_search query=alpha ref=$scratch/__result_1__", ctx)
+        val resp = shell.executeNative("files_search", """{"query":"alpha","ref":"$scratch/__result_1__"}""", ctx)._2
 
         assert(!resp.text.contains("error:"), s"ref must not be substituted: ${resp.text}")
         assert(resp.text.contains("$scratch/__result_1__"))
@@ -625,7 +625,7 @@ class FilesSearchTest extends AnyFunSuite with BeforeAndAfterEach
 
         // files_stat receives the hydrated content as its path argument and fails,
         // but the hydration side effect repopulates the pad.
-        shell.execute("files_stat path=$scratch/doc.md", ctx)
+        shell.executeNative("files_stat", """{"path":"$scratch/doc.md"}""", ctx)
 
         val entry = pad.get("$scratch/doc.md")
         assert(entry.isDefined, "expired file-backed ref must be re-hydrated from disk")

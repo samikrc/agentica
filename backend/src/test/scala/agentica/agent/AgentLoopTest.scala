@@ -105,12 +105,17 @@ class AgentLoopTest extends AnyFunSuite
     private class EchoVirtualShell extends VirtualShell(CommandRegistry())
     {
         var dispatchCount = 0
-        override def execute(rawCommand: String, ctx: agentica.tools.ExecutionContext)
+
+        /**
+         *  Test hook producing the response for a successfully-parsed native call.
+         *  Subclasses override to customise output; not part of [[VirtualShell]].
+         */
+        def respond(command: String, ctx: agentica.tools.ExecutionContext)
             : agentica.tools.AgentResponse =
         {
             dispatchCount += 1
             agentica.tools.AgentResponse(
-                text       = s"$$ $rawCommand\nok\n─────\necho result",
+                text       = s"$$ $command\nok\n─────\necho result",
                 durationMs = 0L
             )
         }
@@ -123,7 +128,7 @@ class AgentLoopTest extends AnyFunSuite
             {
                 val args = ujson.read(argumentsJson).obj.map { case (k, v) => s"$k=${v.str}" }.mkString(" ")
                 val command = s"${name} $args".trim
-                (command, execute(command, ctx))
+                (command, respond(command, ctx))
             }
             catch
             {
@@ -507,10 +512,10 @@ class AgentLoopTest extends AnyFunSuite
         // the loop.
         val doneInOutputShell = new EchoVirtualShell()
         {
-            override def execute(rawCommand: String, ctx: agentica.tools.ExecutionContext)
+            override def respond(command: String, ctx: agentica.tools.ExecutionContext)
                 : agentica.tools.AgentResponse =
                 agentica.tools.AgentResponse(
-                    text       = s"$$ $rawCommand\nok\n─────\nresult contains <done> marker",
+                    text       = s"$$ $command\nok\n─────\nresult contains <done> marker",
                     durationMs = 0L
                 )
         }
@@ -902,10 +907,10 @@ class AgentLoopTest extends AnyFunSuite
 
         val capturingShell = new EchoVirtualShell()
         {
-            override def execute(rawCommand: String, ctx: ExecutionContext): agentica.tools.AgentResponse =
+            override def respond(command: String, ctx: ExecutionContext): agentica.tools.AgentResponse =
             {
                 capturedScratchpads.append(ctx.scratchpad)
-                super.execute(rawCommand, ctx)
+                super.respond(command, ctx)
             }
         }
 
@@ -1079,7 +1084,7 @@ class AgentLoopTest extends AnyFunSuite
         val fixedResult = "$ files_stat path=a.txt\nok\n─────\nsize: 42"
         val fixedShell = new EchoVirtualShell()
         {
-            override def execute(rawCommand: String, ctx: agentica.tools.ExecutionContext)
+            override def respond(command: String, ctx: agentica.tools.ExecutionContext)
                 : agentica.tools.AgentResponse =
             {
                 agentica.tools.AgentResponse(text = fixedResult, durationMs = 55L)
@@ -1125,10 +1130,10 @@ class AgentLoopTest extends AnyFunSuite
         val cancelFlag = new AtomicBoolean(false)
         val countingShell = new EchoVirtualShell()
         {
-            override def execute(rawCommand: String, ctx: agentica.tools.ExecutionContext)
+            override def respond(command: String, ctx: agentica.tools.ExecutionContext)
                 : agentica.tools.AgentResponse =
             {
-                val result = super.execute(rawCommand, ctx)
+                val result = super.respond(command, ctx)
                 // Cancel after the first tool runs so the second is never dispatched.
                 if (dispatchCount == 1) cancelFlag.set(true)
                 result
@@ -1687,7 +1692,7 @@ class AgentLoopTest extends AnyFunSuite
     {
         private var index = 0
 
-        override def execute(rawCommand: String, ctx: agentica.tools.ExecutionContext)
+        override def respond(command: String, ctx: agentica.tools.ExecutionContext)
             : agentica.tools.AgentResponse =
         {
             val text = outputs(math.min(index, outputs.size - 1))

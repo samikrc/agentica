@@ -40,7 +40,7 @@ class CommandRegistry
     /**
      *  Dispatches a parsed command to its registered tool and returns a typed result.
      *  Returns a [[ToolResult]] with `ToolStatus.Err("not_found")` if no tool matches.
-     *  @param cmd  Parsed command from [[Tokenizer]].
+     *  @param cmd  Parsed command, typically from [[commandFromNative]].
      *  @param ctx  Runtime execution context.
      */
     def dispatch(cmd: Command, ctx: ExecutionContext): ToolResult =
@@ -135,9 +135,9 @@ class CommandRegistry
      *  All registered tools as native function-calling [[ToolSpec]]s, plus a
      *  synthetic `help` spec for progressive schema discovery.
      *
-     *  All DSL argument values are strings; the JSON schemas therefore declare
+     *  All argument values are strings; the JSON schemas therefore declare
      *  every parameter `"type": "string"`. Numeric/boolean coercion happens in
-     *  `Tool.validate` exactly as it does for the text DSL.
+     *  `Tool.validate`.
      */
     def nativeToolSchemas: List[ToolSpec] =
     {

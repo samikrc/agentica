@@ -1,10 +1,11 @@
 package agentica.shell
 
 /**
- *  Single parsed command in the Agentica DSL.
+ *  Single parsed command in the Agentica tool-call protocol.
  *
- *  A canonical command string of the form `family_verb key=value key2="quoted value"`
- *  is parsed by [[Tokenizer]] into this structure.
+ *  Native function calls (`family_verb` name plus JSON arguments) are converted
+ *  into this structure by [[CommandRegistry.commandFromNative]]; its canonical
+ *  display form is `family_verb key=value key2="quoted value"`.
  *
  *  @param family  Tool family name, e.g. `"files"`, `"memory"`, `"llm"`.
  *  @param verb    Action within the family, e.g. `"read"`, `"set"`, `"summarize"`.
