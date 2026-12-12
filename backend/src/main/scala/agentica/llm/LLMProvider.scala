@@ -26,6 +26,18 @@ case class ToolSpec(name: String, description: String, parameters: ujson.Obj)
 case class NativeToolCall(id: String, name: String, argumentsJson: String)
 
 /**
+ *  Raised when the server no longer holds the conversation chain referenced by a
+ *  `previous_response_id` — typically after a server restart, a model unload, or
+ *  history eviction.
+ *
+ *  Callers should clear the stored response id and retry once as a cold start with
+ *  the full context instead of failing the run.
+ *
+ *  @param message  Provider error text, retained for diagnostics.
+ */
+class PreviousResponseNotFound(message: String) extends RuntimeException(message)
+
+/**
  *  Optional per-request overrides for one provider call.
  *  @param reasoningEffort  Reasoning effort override; `None` keeps the provider default.
  */

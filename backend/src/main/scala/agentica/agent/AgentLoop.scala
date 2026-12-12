@@ -1,7 +1,7 @@
 package agentica.agent
 
 import agentica.agent.AgentEvent
-import agentica.llm.{LLMProvider, LLMResponse, NativeToolCall}
+import agentica.llm.{LLMProvider, LLMResponse, NativeToolCall, PreviousResponseNotFound}
 import agentica.observability.{OTelService, TokenAccounting, TraceLogger}
 import io.opentelemetry.api.trace.{Span, SpanKind, StatusCode, Tracer}
 import io.opentelemetry.context.Context
@@ -29,7 +29,8 @@ import scala.collection.concurrent.TrieMap
  *  @param agentTurnStore           Persistence layer for turn step trajectories.
  *  @param tokenAccounting          Records LLM token usage per call.
  *  @param virtualShell             Dispatches tool calls through the command registry.
- *  @param settings                 Application settings (maxIterations, etc.).
+ *  @param initialSettings          Application settings applied at construction (maxIterations, etc.);
+ *                                  replaced for later runs by [[updateSettings]].
  *  @param scopeStore               Permission grant store for sensitive tools.
  *  @param memoryStore              Session-scoped key-value memory store.
  *  @param sessionStore             Persistence layer for session records; used to persist response IDs.
@@ -59,7 +60,7 @@ class AgentLoop(
     agentTurnStore:     AgentTurnStore,
     tokenAccounting:    TokenAccounting,
     virtualShell:       VirtualShell,
-    settings:           AppSettings,
+    initialSettings:    AppSettings,
     scopeStore:         ScopeStore,
     memoryStore:        MemoryStore,
     sessionStore:       SessionStore,
@@ -70,6 +71,7 @@ class AgentLoop(
 
     @volatile private var llmProvider: LLMProvider         = initialLLMProvider
     @volatile private var vlmProvider: Option[LLMProvider] = initialVLMProvider
+    @volatile private var currentSettings: AppSettings     = initialSettings
 
     // Session-scoped visible evidence ledger. Keys are pairs extracted from the exact
     // rendered tool output shown to the model; the map survives across runs of a session
@@ -94,6 +96,21 @@ class AgentLoop(
         println(s"[AgentLoop] Providers updated — LLM: ${llm.modelName}, VLM: $vlmName")
         TraceLogger.info("-", "providers_updated",
             Map("model" -> llm.modelName, "vlm" -> vlmName))
+    }
+
+    /**
+     *  Replaces the settings used by future runs.
+     *  Thread-safe via `@volatile`; runs already in progress keep the settings snapshot
+     *  they started with, so a save cannot switch API mode between iterations of one run.
+     *  @param settings  Settings to apply to subsequent runs.
+     */
+    def updateSettings(settings: AppSettings): Unit =
+    {
+        currentSettings = settings
+        TraceLogger.info("-", "settings_updated",
+            Map("apiMode"             -> settings.apiMode.toString,
+                "contextBudgetTokens" -> settings.contextBudgetTokens.toString,
+                "maxIterations"       -> settings.maxIterations.toString))
     }
 
     /**
@@ -196,6 +213,10 @@ class AgentLoop(
         runSpan:         Span
     ): Unit =
     {
+        // Snapshot so a settings save mid-run cannot change the API mode, budget, or
+        // iteration cap between iterations of the same run.
+        val settings = currentSettings
+
         // Accumulates assistant tool-call turns + tool-result messages added during the
         // current run. These are appended after the budget-windowed history on every
         // buildContext() call so the model always sees the full in-flight tool exchange.
@@ -369,13 +390,23 @@ class AgentLoop(
                 //    state — send only the new user message.
                 //  - Warm continuation, subsequent iterations: the server retains the prior
                 //    assistant function-call items — send only the correlated tool outputs.
-                val llmInput: List[Message] = lastResponseId match
+                def llmInput: List[Message] = lastResponseId match
                 {
                     case None    => callContext
                     case Some(_) =>
                         if (nudge.isDefined) nudge.toList
                         else if (iteration == 1) List(userMsg)
                         else lastTurnDelta.filter(_.role == MessageRole.Tool)
+                }
+
+                def callProvider(): LLMResponse = settings.apiMode match
+                {
+                    case APIMode.Responses =>
+                        llmProvider.streamResponses(llmInput, wrappedEmitToken, lastResponseId,
+                            virtualShell.toolSchemas)
+                    case APIMode.ChatCompletions =>
+                        llmProvider.streamChatCompletions(callContext, wrappedEmitToken,
+                            virtualShell.toolSchemas)
                 }
 
                 val llmSpan = otelTracer.spanBuilder(s"chat ${llmProvider.modelName}")
@@ -393,13 +424,19 @@ class AgentLoop(
 
                 val llmResponseOpt: Option[LLMResponse] = try
                 {
-                    val response = settings.apiMode match
-                        case APIMode.Responses =>
-                            llmProvider.streamResponses(llmInput, wrappedEmitToken, lastResponseId,
-                                virtualShell.toolSchemas)
-                        case APIMode.ChatCompletions =>
-                            llmProvider.streamChatCompletions(callContext, wrappedEmitToken,
-                                virtualShell.toolSchemas)
+                    val response = try callProvider()
+                    catch
+                    {
+                        case ex: PreviousResponseNotFound if lastResponseId.isDefined =>
+                            // The server no longer holds the chain (restart, model unload,
+                            // eviction). Drop the stale id in memory and in the session row,
+                            // then retry once as a cold start so the session is not bricked.
+                            TraceLogger.warn(traceId, "previous_response_not_found",
+                                Map("iteration" -> iteration.toString, "error" -> ex.getMessage))
+                            lastResponseId = None
+                            sessionStore.clearLastResponseID(session.id)
+                            callProvider()
+                    }
                     Some(response)
                 }
                 catch

@@ -735,7 +735,8 @@ object EvalHarness
             persisted
         }
 
-        override def listForSession(sessionId: String): List[Message] = appended.toList
+        override def listForSession(sessionId: String): List[Message] =
+            appended.toList.filter(_.sessionId == sessionId)
     }
 
     /**
@@ -754,7 +755,15 @@ object EvalHarness
         }
     }
 
-    private case class EvalAgent(loop: AgentLoop, runStore: CapturingRunStore, accounting: CapturingTokenAccounting, turnStore: CapturingAgentTurnStore, searchIndex: SearchIndex)
+    private case class EvalAgent(
+        loop:         AgentLoop,
+        runStore:     CapturingRunStore,
+        accounting:   CapturingTokenAccounting,
+        turnStore:    CapturingAgentTurnStore,
+        searchIndex:  SearchIndex,
+        messageStore: CapturingMessageStore,
+        sessionStore: StubSessionStore
+    )
 
     /** Per-call metrics for one primary-LLM invocation (judge calls excluded). */
     private case class LLMCallMetrics(traceId: String, model: String, promptTokens: Int, completionTokens: Int, latencyMs: Long)
@@ -826,11 +835,25 @@ object EvalHarness
     }
 
     /**
-     *  In-memory session store that accepts response-ID updates without a database.
+     *  In-memory session store that records response IDs so a sweep can thread
+     *  Responses API state across questions the way the production server does.
      */
     private class StubSessionStore extends SessionStore(() => null)
     {
-        override def updateLastResponseID(id: String, responseId: String): Unit = ()
+        private val ids = mutable.Map.empty[String, String]
+
+        override def updateLastResponseID(id: String, responseId: String): Unit =
+            ids.synchronized { ids(id) = responseId }
+
+        override def clearLastResponseID(id: String): Unit =
+            ids.synchronized { ids.remove(id); () }
+
+        /**
+         *  Returns the response ID recorded for a session, if any.
+         *  @param id  Session identifier.
+         *  @return    Latest response ID for the session.
+         */
+        def lastResponseId(id: String): Option[String] = ids.synchronized { ids.get(id) }
     }
 
     /**
@@ -932,21 +955,23 @@ object EvalHarness
         val accounting = new CapturingTokenAccounting()
         val turnStore  = new CapturingAgentTurnStore()
         val searchIndex = makeSearchIndex()
+        val messageStore = new CapturingMessageStore()
+        val sessionStore = new StubSessionStore()
         val loop = new AgentLoop(
             initialLLMProvider = llm,
             initialVLMProvider = vlm,
-            messageStore       = new CapturingMessageStore(),
+            messageStore       = messageStore,
             runStore           = runStore,
             agentTurnStore     = turnStore,
             tokenAccounting    = accounting,
             virtualShell       = new VirtualShell(buildCommandRegistry()),
-            settings           = settings,
+            initialSettings    = settings,
             scopeStore         = new AutoGrantScopeStore(),
             memoryStore        = new StubMemoryStore(),
-            sessionStore       = new StubSessionStore(),
+            sessionStore       = sessionStore,
             searchIndex        = searchIndex
         )
-        EvalAgent(loop, runStore, accounting, turnStore, searchIndex)
+        EvalAgent(loop, runStore, accounting, turnStore, searchIndex, messageStore, sessionStore)
     }
 
     /**
@@ -1141,17 +1166,28 @@ object EvalHarness
             id        = s"q-${UUID.randomUUID()}",
             sessionId = session.id,
             role      = MessageRole.User,
-            content   = s"""Answer the following question using the converted Markdown document at path="$markdownRelPath".
-                           |
-                           |Question: $question
-                           |
-                           |Base your answer only on the document.
-                           |""".stripMargin,
+            content   = questionPrompt(question, markdownRelPath),
             timestamp = Instant.now().toString
         )
 
         runAgentTurn(agent, session, history, userMsg, timeoutMs)
     }
+
+    /**
+     *  Builds the user message text for one evaluation question.
+     *  Shared with the shared-session history so the persisted user turn matches
+     *  exactly what the model was shown.
+     *  @param question        The question to ask.
+     *  @param markdownRelPath Relative path to the converted Markdown document.
+     *  @return                Prompt text sent as the user message.
+     */
+    private def questionPrompt(question: String, markdownRelPath: String): String =
+        s"""Answer the following question using the converted Markdown document at path="$markdownRelPath".
+           |
+           |Question: $question
+           |
+           |Base your answer only on the document.
+           |""".stripMargin
 
     /** Minimum pause before a timeout retry. */
     private val RetryDelayMinMs: Long = 5000L
@@ -1413,7 +1449,11 @@ object EvalHarness
                    |""".stripMargin
             case None => ""
         }
-        val prompt =
+        // The rubric, evidence rules, document evidence, and output contract are identical
+        // for every question about one document, so they belong in the system message: the
+        // shared prefix then stays stable for server-side prompt caching, and only the
+        // question-specific part travels in the user message.
+        val rubric =
             s"""You are an expert evaluator. Compare the predicted answer to the reference answer for the given question.
                |Judge factual correctness and completeness by meaning, not exact wording.
                |Require the essential facts needed to answer the question, not incidental reference context.
@@ -1440,10 +1480,6 @@ object EvalHarness
                |
                |$evidenceRules
                |$evidenceBlock
-               |Question: $question
-               |Reference Answer: $referenceAnswer
-               |Predicted Answer: $predictedAnswer
-               |
                |Return ONLY a JSON object in this exact format:
                |{"verdict": "partial", "rationale": "Brief explanation", "correct_items": 0, "reference_items": 0, "hallucinated_items": 0}
                |
@@ -1456,11 +1492,17 @@ object EvalHarness
                |For non-list answers, set correct_items, reference_items, and hallucinated_items to 0.
                |""".stripMargin
 
+        val prompt =
+            s"""Question: $question
+               |Reference Answer: $referenceAnswer
+               |Predicted Answer: $predictedAnswer
+               |""".stripMargin
+
         val systemMsg = Message(
             id        = "judge-system",
             sessionId = "",
             role      = MessageRole.System,
-            content   = "You are a strict factual evaluator. Return only JSON.",
+            content   = s"You are a strict factual evaluator. Return only JSON.\n\n$rubric",
             timestamp = ""
         )
         val userMsg = Message(
@@ -2494,23 +2536,19 @@ object EvalHarness
     ): List[(EvalQuestion, TurnResult)] =
     {
         val session = makeSession(sweepDir)
-        val historyBuf = mutable.ListBuffer.empty[Message]
         questions.zipWithIndex.map { case (q, qIdx) =>
             val t0 = System.currentTimeMillis()
             log(s"  Q (shared): ${q.question}")
-            val tr = answerQuestionWithRetry(q.question, mdRelPath, agent, session, historyBuf.toList,
+            // Mirror production: the user turn is persisted first, the history handed to
+            // the loop is everything already stored (tool turns included), and the
+            // Responses API id recorded by the previous turn is carried forward.
+            agent.messageStore.append(session.id, MessageRole.User, questionPrompt(q.question, mdRelPath))
+            val history   = agent.messageStore.listForSession(session.id).dropRight(1)
+            val refreshed = session.copy(lastResponseId = agent.sessionStore.lastResponseId(session.id))
+            val tr = answerQuestionWithRetry(q.question, mdRelPath, agent, refreshed, history,
                 questionTimeoutMs, retryDelayMs)
             log(s"  A (shared, elapsed=${System.currentTimeMillis() - t0}ms): ${tr.actual.take(200).replaceAll("\\s+", " ")}")
             appendToolTrace(traceFile, q, tr, qIdx, agent)
-            // Append user message and assistant reply to the conversation history.
-            historyBuf += Message(
-                id = s"hist-user-${historyBuf.size}", sessionId = session.id,
-                role = MessageRole.User, content = q.question, timestamp = Instant.now().toString
-            )
-            historyBuf += Message(
-                id = s"hist-asst-${historyBuf.size}", sessionId = session.id,
-                role = MessageRole.Assistant, content = tr.actual, timestamp = Instant.now().toString
-            )
             (q, tr)
         }
     }

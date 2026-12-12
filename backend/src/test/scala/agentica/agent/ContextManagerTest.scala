@@ -112,6 +112,25 @@ class ContextManagerTest extends AnyFunSuite
         assert(h3Idx < contentOrder.indexOf(userMsg.content), "history before userMsg")
     }
 
+    // ── KV-cache prefix stability ─────────────────────────────────────────────
+
+    test("volatile environment values are confined to the prompt tail") {
+        val otherSession = session.copy(id = "s2", rootPath = Some("/a/different/workspace"))
+        val a = ContextManager.assemble(Nil, userMsg, session, contextBudgetTokens = 10000, traceId = traceId)
+        val b = ContextManager.assemble(Nil, userMsg, otherSession, contextBudgetTokens = 10000, traceId = traceId)
+
+        val pa     = a.head.content
+        val pb     = b.head.content
+        val common = pa.zip(pb).takeWhile { case (x, y) => x == y }.length
+
+        assert(common > pa.length * 0.9,
+            s"workspace-dependent text must sit at the tail; only $common of ${pa.length} chars shared")
+        assert(pa.indexOf("Workspace:") > pa.length / 2,
+            "workspace path must be in the trailing environment block")
+        assert(pa.indexOf("Today:") > pa.length / 2,
+            "current date must be in the trailing environment block")
+    }
+
     // ── Legacy overload ───────────────────────────────────────────────────────
 
     test("legacy single-arg assemble prepends system prompt") {

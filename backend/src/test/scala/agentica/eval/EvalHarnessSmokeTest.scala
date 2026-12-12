@@ -1,8 +1,8 @@
 package agentica.eval
 
 import agentica.llm.{LLMProvider, LLMResponse, ToolSpec}
-import agentica.session.Message
-import agentica.settings.AppSettings
+import agentica.session.{Message, MessageRole}
+import agentica.settings.{APIMode, AppSettings}
 import agentica.testutil.{ScriptedLLMProvider, ScriptedResponse}
 import org.apache.pdfbox.pdmodel.{PDDocument, PDPage, PDPageContentStream}
 import org.apache.pdfbox.pdmodel.font.{PDType1Font, Standard14Fonts}
@@ -74,6 +74,48 @@ class EvalHarnessSmokeTest extends AnyFunSuite
         doc.save(path.toFile)
         doc.close()
         path
+    }
+
+    test("Shared-session sweeps thread Responses ids and persist tool history") {
+        val questions = List(
+            EvalQuestion("What is the answer?", "42", "direct"),
+            EvalQuestion("And again?", "42", "direct")
+        )
+        val markdown = "# Smoke Test Document\n\nThe answer is 42.\n"
+        val workDir  = Files.createTempDirectory("eval-thread-")
+        val docPath  = createSmokePDF(workDir)
+
+        def bundle(label: String, llm: ScriptedLLMProvider) =
+            EvalHarness.EvalProviderBundle(
+                label                 = label,
+                llm                   = llm,
+                vlm                   = Some(new StubVisionProvider(markdown)),
+                judge                 = new ScriptedLLMProvider(List("""{"verdict":"correct","rationale":"ok"}""")),
+                judgeEnabled          = false,
+                sessionTypes          = List(EvalSessionType.AllQuestionsPerSession),
+                markdownCacheIdentity = "stub-vision"
+            )
+
+        // Chat Completions: the second question's context must carry the first turn's tool output.
+        val chatLlm = new ScriptedLLMProvider(qaResponses("smoke.md", questions))
+        EvalHarness.runEvalBundles(docPath, questions, List(bundle("chat", chatLlm)),
+            AppSettings(apiMode = APIMode.ChatCompletions, maxIterations = 8, vlmParallelism = 1),
+            30000L, 30000L)
+        assert(chatLlm.recordedInputs.size > 5,
+            s"expected both questions to reach the provider, got ${chatLlm.recordedInputs.size} calls")
+        assert(chatLlm.recordedInputs.drop(5).exists(_.exists(_.role == MessageRole.Tool)),
+            "shared-session history must include the previous turn's tool messages")
+
+        // Responses: the second question must continue the stored chain.
+        val rspLlm = new ScriptedLLMProvider(qaResponses("smoke.md", questions))
+        rspLlm.responseIdToReturn = Some("resp-smoke-1")
+        EvalHarness.runEvalBundles(docPath, questions, List(bundle("rsp", rspLlm)),
+            AppSettings(apiMode = APIMode.Responses, maxIterations = 8, vlmParallelism = 1),
+            30000L, 30000L)
+        assert(rspLlm.recordedPrevIds.headOption.flatten.isEmpty,
+            "first question must start with a cold chain")
+        assert(rspLlm.recordedPrevIds.exists(_.contains("resp-smoke-1")),
+            s"second question must continue the chain, got ${rspLlm.recordedPrevIds}")
     }
 
     test("Run config loads documents and preserves legacy provider-only loading") {

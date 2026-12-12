@@ -96,6 +96,12 @@ class OpenAIProvider(
         System.err.println(s"[${now()}] OpenAIProvider <- status=${resp.statusCode()} len=${bodyStr.length} elapsed=${elapsed}ms")
         if (resp.statusCode() < 200 || resp.statusCode() >= 300)
         {
+            // A stale response id is recoverable: the caller clears it and retries cold.
+            if (resp.statusCode() == 400 && bodyStr.contains("previous_response_not_found"))
+            {
+                throw PreviousResponseNotFound(
+                    s"Conversation chain not found: ${bodyStr.take(500)}")
+            }
             throw IllegalStateException(
                 s"OpenAI-compatible endpoint returned HTTP ${resp.statusCode()}: ${bodyStr.take(2000)}")
         }

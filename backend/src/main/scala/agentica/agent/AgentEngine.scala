@@ -3,6 +3,7 @@ package agentica.agent
 import agentica.llm.LLMProvider
 import agentica.permissions.PermissionCoordinator
 import agentica.session.{Session, Message}
+import agentica.settings.AppSettings
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -46,6 +47,16 @@ trait AgentEngine
      *  @param vlm  New optional VLM provider (`None` if VLM is not configured).
      */
     def updateProviders(llm: LLMProvider, vlm: Option[LLMProvider]): Unit
+
+    /**
+     *  Replaces the settings used by future runs.
+     *  Called when the user saves settings so non-provider changes (`apiMode`,
+     *  `contextBudgetTokens`, `maxIterations`, `debugMode`, `vlmParallelism`) take
+     *  effect without a server restart. Runs already in progress keep the settings
+     *  snapshot they started with.
+     *  @param settings  Settings to apply to subsequent runs.
+     */
+    def updateSettings(settings: AppSettings): Unit
 
     /**
      *  Discards ephemeral in-memory state associated with a deleted or restarted session.
