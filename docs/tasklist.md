@@ -165,6 +165,14 @@ Goal: replace the Phase 1 single-call loop with a safe plan→act→observe agen
 - [x] Persist each tool call to `RunStore` immediately after execution (per-call, not end-of-run).
 - [x] Native OpenAI function/tool calling with JSON arguments as the production path (textual `run(command=...)` protocol is retained only for non-production/scripted scenarios).
 
+**Stop-hook citation verification increment (AG-58):**
+
+- [x] Deterministic citation gate before final-answer persistence: explicit page provenance in converted Markdown; canonical source attribution for `files_read`/`files_search`; natural inline citation contract; session-scoped evidence ledger with bounded synthetic correction and fail-open `uncited` metadata.
+- [x] Dynamic verification feedback for `.md` citation targets and page-only citations, plus retry-preamble sanitization so persisted/emitted answers contain only the revised answer.
+- [x] Eval-harness citation measurement: per-answer `uncited`, aggregate `uncitedCount`, and `judgeEnabled=false` citation-only runs.
+- [x] Model validation: Ornith and MiniCPM5 both reached 20/20 valid citations on the Even OPD citation sweep, with 0 uncited and no preamble/`.md` leakage.
+- [ ] Remaining AG-58 deterministic checks beyond citation provenance: output schema compliance, unresolved-task checks, and broader minimum-evidence thresholds (future increment).
+
 ### Step 7 — System Prompt
 
 *Depends on `CommandRegistry.helpIndex()` being finalized*
@@ -245,20 +253,12 @@ never sole arbiter.
 
 **Closed (AG-64).** No online shadow wiring, gate flag, or promotion criteria: the consumer itself is not viable. Follow-ups: eval-judge grounding (document-aware rubric/evidence) and VLM transcription fidelity (chart labels/footnotes).
 
-### Step 3 — Add an advisory completion check behind the Stop hook (AG-58)
+### Step 3 — Add an advisory completion check behind the Stop hook (AG-58 follow-up)
 
-*The deterministic Stop-hook checks stay primary; the decider is advisory evidence, never a blocker. Judge-backtest evidence for this shape: hosted `elephant-1` `binaryLenient` 97/100, 9/9 wrong caught, 3/91 false alarms; local models collapse on that framing.*
-
-**Citation verification increment (landed, branch `sr-AG-58-citation-verification`):**
-
-- [x] Deterministic citation gate before final-answer persistence: explicit page provenance in converted Markdown; canonical source attribution for `files_read`/`files_search`; natural inline citation contract; session-scoped evidence ledger with bounded synthetic correction and fail-open `uncited` metadata.
-- [x] Dynamic verification feedback for `.md` citation targets and page-only citations, plus retry-preamble sanitization so persisted/emitted answers contain only the revised answer.
-- [x] Eval-harness citation measurement: per-answer `uncited`, aggregate `uncitedCount`, and `judgeEnabled=false` citation-only runs.
-- [x] Model validation: Ornith and MiniCPM5 both reached 20/20 valid citations on the Even OPD citation sweep, with 0 uncited and no preamble/`.md` leakage.
+*The deterministic Stop-hook checks stay primary; the decider is advisory evidence, never a blocker. Judge-backtest evidence for this shape: hosted `elephant-1` `binaryLenient` 97/100, 9/9 wrong caught, 3/91 false alarms; local models collapse on that framing. This is a decision-model consumer layered on the deterministic Stop-hook work tracked under Phase 2 Step 6.*
 
 - [ ] Add an optional advisory decider tier to the Stop-hook verification: `noul` completion judgment logged alongside the deterministic verdicts, never overriding them.
 - [ ] Analysis on real runs: agreement between decider, deterministic verdicts and human adjudication; whether the advisory tier adds signal worth keeping.
-- [ ] Remaining AG-58 deterministic checks beyond citation provenance: output schema compliance, unresolved-task checks, and broader minimum-evidence thresholds (future increment).
 
 ### Step 4 — Provision local models generically: detection, availability UX, lazy download (AG-66)
 
