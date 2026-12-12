@@ -215,7 +215,7 @@ class AgentLoop(
     {
         // Snapshot so a settings save mid-run cannot change the API mode, budget, or
         // iteration cap between iterations of the same run.
-        val s = currentSettings
+        val settings = currentSettings
 
         // Accumulates assistant tool-call turns + tool-result messages added during the
         // current run. These are appended after the budget-windowed history on every
@@ -284,8 +284,8 @@ class AgentLoop(
             vlmProvider     = vlmProvider,
             onEvent         = emitEvent,
             permissionCoordinator = permissionCoordinator,
-            debugMode       = s.debugMode,
-            vlmParallelism  = s.vlmParallelism,
+            debugMode       = settings.debugMode,
+            vlmParallelism  = settings.vlmParallelism,
             searchIndex     = searchIndex
         )
         var iteration = 1
@@ -302,7 +302,7 @@ class AgentLoop(
                 history             = history,
                 userMsg             = userMsg,
                 session             = session,
-                contextBudgetTokens = s.contextBudgetTokens,
+                contextBudgetTokens = settings.contextBudgetTokens,
                 traceId             = traceId
             )
             assembled ++ toolResultTurns.toList
@@ -327,11 +327,11 @@ class AgentLoop(
         {
             // --- Safety guards (checked before every LLM call) ---
 
-            if (iteration > s.maxIterations)
+            if (iteration > settings.maxIterations)
             {
                 // Hard cap: prevents runaway loops on models that keep requesting tools.
                 TraceLogger.warn(traceId, "max_iterations_exceeded",
-                    Map("maxIterations" -> s.maxIterations.toString))
+                    Map("maxIterations" -> settings.maxIterations.toString))
                 // Terminal path (runaway loop): drop this run's computed rows.
                 purgeRunIndex(traceId)
                 emitEvent(AgentEvent.AgentError("max_iterations_exceeded"))
@@ -399,7 +399,7 @@ class AgentLoop(
                         else lastTurnDelta.filter(_.role == MessageRole.Tool)
                 }
 
-                def callProvider(): LLMResponse = s.apiMode match
+                def callProvider(): LLMResponse = settings.apiMode match
                 {
                     case APIMode.Responses =>
                         llmProvider.streamResponses(llmInput, wrappedEmitToken, lastResponseId,
