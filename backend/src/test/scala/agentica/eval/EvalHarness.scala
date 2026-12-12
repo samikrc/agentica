@@ -2128,6 +2128,7 @@ object EvalHarness
      *  @param questionTimeoutMs    Timeout for each QA agent turn.
      *  @param retryDelayMs         Fixed delay before a question timeout retry;
      *                              `None` picks a random 5–10s delay.
+     *  @param judgeTimeoutMs       Timeout for one judge call; defaults to [[JudgeTimeoutMs]].
      *  @return                     Tuple of (root work directory, list of EvalResult).
      */
     def runEvalBundles(
@@ -2137,7 +2138,8 @@ object EvalHarness
         settings:             AppSettings,
         conversionTimeoutMs:  Long = 600000L,
         questionTimeoutMs:    Long = 120000L,
-        retryDelayMs:         Option[Long] = None
+        retryDelayMs:         Option[Long] = None,
+        judgeTimeoutMs:       Long = JudgeTimeoutMs
     ): (Path, List[EvalResult]) =
     {
         ensureToolIndexApplied()
@@ -2276,7 +2278,7 @@ object EvalHarness
                                     None
                                 }
                             }
-                        val judgeTimeout = JudgeTimeoutMs
+                        val judgeTimeout = judgeTimeoutMs
                         val answerResults = qaPairs.map { case (q, tr) =>
                             val (verdict, rationale, jStatus, judgeAttempts) =
                                 if (!bundle.judgeEnabled)
@@ -2354,6 +2356,7 @@ object EvalHarness
      *  @param settings             AppSettings used for AgentLoop and VLM options.
      *  @param conversionTimeoutMs  Timeout for document-to-Markdown conversion.
      *  @param questionTimeoutMs    Timeout for each QA agent turn.
+     *  @param judgeTimeoutMs       Timeout for one judge call; defaults to [[JudgeTimeoutMs]].
      *  @return                     Tuple of (root work directory, list of EvalResult).
      */
     def runEval(
@@ -2362,7 +2365,8 @@ object EvalHarness
         providerConfigs:      List[EvalProviderConfig],
         settings:             AppSettings,
         conversionTimeoutMs:  Long = 600000L,
-        questionTimeoutMs:    Long = 120000L
+        questionTimeoutMs:    Long = 120000L,
+        judgeTimeoutMs:       Long = JudgeTimeoutMs
     ): (Path, List[EvalResult]) =
     {
         val bundles = providerConfigs.map { config =>
@@ -2405,7 +2409,8 @@ object EvalHarness
                 }
             )
         }
-        runEvalBundles(docPath, questions, bundles, settings, conversionTimeoutMs, questionTimeoutMs)
+        runEvalBundles(docPath, questions, bundles, settings, conversionTimeoutMs, questionTimeoutMs,
+            judgeTimeoutMs = judgeTimeoutMs)
     }
 
     /** Fixed seed used by [[EvalSessionType.AllQuestionsPerSessionShuffled]] for deterministic question reordering. */
