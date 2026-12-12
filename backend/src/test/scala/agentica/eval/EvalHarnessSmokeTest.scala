@@ -52,7 +52,7 @@ class EvalHarnessSmokeTest extends AnyFunSuite
                 ScriptedResponse.toolCall("files_search", ujson.write(ujson.Obj(
                     "query" -> "answer", "mode" -> "exact"))),
                 ScriptedResponse.toolCall("files_read", ujson.write(args)),
-                ScriptedResponse("The answer is 42.")
+                ScriptedResponse("The answer is 42 (smoke.pdf, page 1).")
             )
         }
     }
@@ -272,6 +272,8 @@ class EvalHarnessSmokeTest extends AnyFunSuite
                     s"${r.providerLabel}/${r.sessionType}: expected judged, got ${a.judgeStatus}")
                 assert(a.toolCounts.getOrElse("files_read", 0) >= 1,
                     s"${r.providerLabel}/${r.sessionType}: expected at least one files_read call")
+                assert(!a.uncited,
+                    s"${r.providerLabel}/${r.sessionType}: cited smoke answers must not be flagged uncited")
             }
 
             // Instrumentation regression guard: tool-trace.jsonl must record every
@@ -279,8 +281,14 @@ class EvalHarnessSmokeTest extends AnyFunSuite
             val tracePath = artifactDir.resolve("tool-trace.jsonl")
             assert(Files.exists(tracePath),
                 s"${r.providerLabel}/${r.sessionType}: tool-trace.jsonl must exist in the non-searchable artifact directory")
-            assert(Files.exists(artifactDir.resolve("questions.json")),
+            val questionsPath = artifactDir.resolve("questions.json")
+            assert(Files.exists(questionsPath),
                 s"${r.providerLabel}/${r.sessionType}: questions.json must exist in the artifact directory")
+            val questionRecords = ujson.read(Files.readString(questionsPath)).arr
+            assert(questionRecords.nonEmpty && questionRecords.forall(_("uncited").bool == false),
+                s"${r.providerLabel}/${r.sessionType}: questions.json must expose uncited=false for cited answers")
+            assert(summaryJson("uncitedCount").num.toInt == 0,
+                s"${r.providerLabel}/${r.sessionType}: summary must report zero uncited answers")
             assert(!Files.exists(r.markdownPath.getParent.resolve("tool-trace.jsonl")),
                 "tool-trace.jsonl must not be searchable workspace content")
             assert(!Files.exists(r.markdownPath.getParent.resolve("questions.json")),
@@ -352,6 +360,48 @@ class EvalHarnessSmokeTest extends AnyFunSuite
             "result_summary.txt must not be written into the state workspace root")
         assert(Files.readString(reportPath).contains("Artifacts directory:"),
             "result summary must identify the artifact tree")
+    }
+
+    test("EvalHarness propagates exhausted citation verification as uncited metadata") {
+        val questions = List(EvalQuestion("What is the answer?", "42", "direct"))
+        val markdown  = "# Smoke Test Document\n\nThe answer is 42.\n"
+        val workDir   = Files.createTempDirectory("eval-harness-uncited-")
+        val docPath   = createSmokePDF(workDir)
+        val qaProvider = new ScriptedLLMProvider(List(
+            ScriptedResponse.toolCall("files_search", ujson.write(ujson.Obj(
+                "query" -> "answer", "path" -> "smoke.pdf"))),
+            ScriptedResponse("The answer is 42."),
+            ScriptedResponse("The answer remains 42."),
+            ScriptedResponse("Final uncited answer: 42.")
+        ))
+        val bundle = EvalHarness.EvalProviderBundle(
+            label        = "uncited",
+            llm          = qaProvider,
+            vlm          = Some(new StubVisionProvider(markdown)),
+            judge        = new ScriptedLLMProvider(List("""{"verdict":"correct","rationale":"ok"}""")),
+            sessionTypes = List(EvalSessionType.OneQuestionPerSession),
+            metadata     = None
+        )
+
+        val (rootDir, results) = EvalHarness.runEvalBundles(
+            docPath           = docPath,
+            questions         = questions,
+            bundles           = List(bundle),
+            settings          = AppSettings(apiMode = agentica.settings.APIMode.ChatCompletions, maxIterations = 5, vlmParallelism = 1),
+            conversionTimeoutMs = 30000L,
+            questionTimeoutMs   = 30000L
+        )
+
+        assert(results.size == 1)
+        val result = results.head
+        assert(result.answers.size == 1)
+        assert(result.answers.head.uncited, "fail-open answer must propagate uncited=true")
+        val artifactDir = EvalHarness.evalLogsRoot(rootDir)
+            .resolve("smoke").resolve("uncited").resolve(EvalSessionType.OneQuestionPerSession.label)
+        val summaryJson   = ujson.read(Files.readString(artifactDir.resolve("summary.json")))
+        val questionsJson = ujson.read(Files.readString(artifactDir.resolve("questions.json")))
+        assert(summaryJson("uncitedCount").num.toInt == 1)
+        assert(questionsJson.arr.head("uncited").bool)
     }
 
     /** Provider that blocks until the calling thread is interrupted — simulates a hung endpoint. */
@@ -599,6 +649,87 @@ class EvalHarnessSmokeTest extends AnyFunSuite
         assert(results.head.answers.head.judgeStatus == JudgeStatus.Skipped)
         assert(results.head.answers.head.actualAnswer.contains("empty_llm_response"))
         assert(judge.remainingResponses == 1)
+    }
+
+    test("Run config defaults judgeEnabled to true and honors false") {
+        val file = Files.createTempFile("eval-config-judge-enabled-", ".json")
+        val providers = ujson.Arr(
+            ujson.Obj("label" -> "enabled", "llmBaseURL" -> "http://x", "llmModel" -> "m"),
+            ujson.Obj("label" -> "disabled", "llmBaseURL" -> "http://x", "llmModel" -> "m",
+                "judgeEnabled" -> false)
+        )
+        Files.writeString(file, providers.render())
+        val config = EvalConfig.load(file)
+        assert(config.head.judgeEnabled, "judgeEnabled must default to true")
+        assert(!config(1).judgeEnabled, "judgeEnabled=false must disable judging")
+    }
+
+    test("Judging can be disabled without invoking the judge or pre-judge hook") {
+        val questions = List(EvalQuestion("What is the answer?", "42", "direct"))
+        val workDir   = Files.createTempDirectory("eval-harness-judge-disabled-")
+        val docPath   = createSmokePDF(workDir)
+        val judge     = new AlwaysThrowingLLMProvider()
+        val hookRan   = new java.util.concurrent.atomic.AtomicBoolean(false)
+
+        val bundle = EvalHarness.EvalProviderBundle(
+            label        = "judge-disabled",
+            llm          = new ScriptedLLMProvider(qaResponses("smoke.md", questions)),
+            vlm          = Some(new StubVisionProvider("# Smoke\n\nThe answer is 42.\n")),
+            judge        = judge,
+            judgeEnabled = false,
+            sessionTypes = List(EvalSessionType.OneQuestionPerSession),
+            beforeJudge  = () => hookRan.set(true),
+            metadata     = Some(ProviderManifest(
+                providerLabel        = "judge-disabled",
+                llmBaseURL           = "http://stub.invalid",
+                llmModel             = "scripted-test-model",
+                vlmBaseURL           = Some("http://stub.invalid"),
+                vlmModel             = Some("stub-vision"),
+                judgeBaseURL         = Some("http://stub.invalid"),
+                judgeModel           = Some("unused-judge"),
+                judgeEnabled         = false,
+                sessionTypes         = List(EvalSessionType.OneQuestionPerSession.label),
+                questionTimeoutMs    = 30000L,
+                conversionTimeoutMs  = 30000L,
+                reuseMarkdownCache   = true
+            ))
+        )
+
+        val (rootDir, results) = EvalHarness.runEvalBundles(
+            docPath           = docPath,
+            questions         = questions,
+            bundles           = List(bundle),
+            settings          = smokeSettings,
+            conversionTimeoutMs      = 30000L,
+            questionTimeoutMs = 30000L
+        )
+
+        assert(results.length == 1)
+        val result = results.head
+        assert(!result.judgeEnabled, "EvalResult must expose disabled judging")
+        assert(result.answers.head.status == AnswerStatus.Answered)
+        assert(result.answers.head.judgeStatus == JudgeStatus.Disabled,
+            s"expected disabled, got ${result.answers.head.judgeStatus}")
+        assert(result.answers.head.judgeAttempts == 0)
+        assert(judge.calls.get() == 0, "judge must not be invoked when judging is disabled")
+        assert(!hookRan.get(), "pre-judge hook must not run when judging is disabled")
+
+        val artifactDir = EvalHarness.evalLogsRoot(rootDir)
+            .resolve("smoke").resolve("judge-disabled").resolve(EvalSessionType.OneQuestionPerSession.label)
+        val summary = ujson.read(Files.readString(artifactDir.resolve("summary.json")))
+        assert(!summary("judgeEnabled").bool)
+        assert(summary("averageJudgeScore") == ujson.Null)
+        assert(summary("judgedCount").num == 0.0)
+        val questionsJson = ujson.read(Files.readString(artifactDir.resolve("questions.json")))
+        assert(questionsJson.arr.head("judgeStatus").str == "disabled")
+
+        val manifest = ujson.read(Files.readString(
+            rootDir.resolve("smoke").resolve("judge-disabled").resolve("manifest.json")))
+        assert(!manifest("judgeEnabled").bool)
+
+        EvalHarness.writeResultSummary("smoke.pdf", results, rootDir)
+        val report = Files.readString(EvalHarness.evalLogsRoot(rootDir).resolve("result_summary.txt"))
+        assert(report.contains("judging disabled"), s"result summary must disclose disabled judging:\n$report")
     }
 
     test("EvalConfig.load resolves ${VAR} placeholders from the environment") {

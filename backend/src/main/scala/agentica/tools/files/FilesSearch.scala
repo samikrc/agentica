@@ -1065,8 +1065,9 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
         val location = pages.map(p => s"$p  lines ${view.startLine}-${view.endLine}")
             .getOrElse(s"lines ${view.startLine}-${view.endLine}")
         val header  = f"[$rank] ${view.sourcePath}  $location  score ${view.score}%.3f  (${view.origin})"
+        val citeAs  = pages.map(p => s"\n    cite_as: (${view.sourcePath}, $p)").getOrElse("")
         val snippet = view.snippet.split("\n", -1).map(l => s"    $l").mkString("\n")
-        s"$header\n$snippet"
+        s"$header$citeAs\n$snippet"
     }
 
     /**

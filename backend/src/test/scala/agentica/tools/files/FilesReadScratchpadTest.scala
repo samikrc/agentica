@@ -178,11 +178,15 @@ class FilesReadScratchpadTest extends AnyFunSuite
             assert(direct.content.contains("<!-- page 1 -->"),
                 "raw content must remain the faithful file text for scratchpad storage")
             val directText = FilesRead.render(direct, ctx).body.get.asInstanceOf[ToolBody.Inline].text
-            assert(directText.contains("[Page 1]"))
-            assert(directText.contains("[Page 2]"))
+            assert(directText.contains("[Page 1 · cite as: (report.pdf, page 1)]"))
+            assert(directText.contains("[Page 2 · cite as: (report.pdf, page 2)]"))
             assert(!directText.contains("<!-- page"),
                 "machine markers must be replaced by visible page anchors in served content")
-            assert(FilesRead.render(direct, ctx).metadata.get("citation_source").contains("report.pdf"))
+            val directMeta = FilesRead.render(direct, ctx).metadata
+            assert(directMeta.get("citation_source").contains("report.pdf"))
+            assert(directMeta.get("cite_as").contains("(report.pdf, page N)"),
+                s"inline paginated reads must expose a copy-ready citation template, got $directMeta")
+            assert(directMeta.get("cite_note").exists(_.contains("not the .md conversion")))
 
             // The second read comes through the raw-document redirect and the scratchpad cache,
             // but must carry the same canonical citation target and visible anchors.
@@ -190,8 +194,8 @@ class FilesReadScratchpadTest extends AnyFunSuite
             assert(redirected.sourcePath == "report.md")
             assert(redirected.citationPath.contains("report.pdf"))
             val redirectedText = FilesRead.render(redirected, ctx).body.get.asInstanceOf[ToolBody.Inline].text
-            assert(redirectedText.contains("[Page 1]"))
-            assert(redirectedText.contains("[Page 2]"))
+            assert(redirectedText.contains("[Page 1 · cite as: (report.pdf, page 1)]"))
+            assert(redirectedText.contains("[Page 2 · cite as: (report.pdf, page 2)]"))
         }
         finally
         {
@@ -214,19 +218,21 @@ class FilesReadScratchpadTest extends AnyFunSuite
 
             val midPage = FilesRead.execute(FilesReadInput(Paths.get("report.md"), Some((3, 8))), ctx)
             val midText = FilesRead.render(midPage, ctx).body.get.asInstanceOf[ToolBody.Inline].text
-            assert(midText == """(-- continued from page 1 --)
+            assert(midText == """(-- continued from page 1 · cite as: (report.pdf, page 1) --)
                                 |alpha page one
                                 |second one
                                 |
-                                |[Page 2]
+                                |[Page 2 · cite as: (report.pdf, page 2)]
                                 |
                                 |beta page two""".stripMargin,
                 s"unexpected mid-page rendering:\n$midText")
-            assert(FilesRead.render(midPage, ctx).metadata.get("citation_source").contains("report.pdf"))
+            val midMeta = FilesRead.render(midPage, ctx).metadata
+            assert(midMeta.get("citation_source").contains("report.pdf"))
+            assert(midMeta.get("cite_as").contains("(report.pdf, page N)"))
 
             val atBoundary = FilesRead.execute(FilesReadInput(Paths.get("report.md"), Some((6, 9))), ctx)
             val boundaryText = FilesRead.render(atBoundary, ctx).body.get.asInstanceOf[ToolBody.Inline].text
-            assert(boundaryText.startsWith("[Page 2]\n\nbeta page two"),
+            assert(boundaryText.startsWith("[Page 2 · cite as: (report.pdf, page 2)]\n\nbeta page two"),
                 s"a range starting at the marker must not be marked as continued:\n$boundaryText")
             assert(!boundaryText.contains("continued from page"))
         }
@@ -276,6 +282,8 @@ class FilesReadScratchpadTest extends AnyFunSuite
             assert(output.displayContent.isEmpty)
             assert(!text.contains("[Page "))
             assert(result.metadata.get("citation_source").contains("report.pdf"))
+            assert(!result.metadata.contains("cite_as"),
+                "unpaginated conversions must not advertise a page citation template")
         }
         finally
         {

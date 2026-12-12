@@ -954,10 +954,11 @@ class AgentLoopTest extends AnyFunSuite
         store:        StubMessageStore    = new StubMessageStore(),
         runStore:     StubRunStore        = new StubRunStore(),
         accounting:   StubTokenAccounting = new StubTokenAccounting(),
-        settings:     AppSettings         = defaultSettings
+        settings:     AppSettings         = defaultSettings,
+        provider:     Option[ScriptedLLMProvider] = None
     ): (AgentLoop, StubMessageStore, StubAgentTurnStore, EchoVirtualShell) =
     {
-        val llm       = new ScriptedLLMProvider(llmResponses)
+        val llm       = provider.getOrElse(new ScriptedLLMProvider(llmResponses))
         val turnStore = new StubAgentTurnStore()
         val loop = new AgentLoop(
             llm,
@@ -1390,7 +1391,8 @@ class AgentLoopTest extends AnyFunSuite
     private def makeLoopWithCapturing(
         provider:     CapturingResponsesProvider,
         store:        StubMessageStore  = new StubMessageStore(),
-        sessionStore: StubSessionStore  = new StubSessionStore()
+        sessionStore: StubSessionStore  = new StubSessionStore(),
+        shell:        EchoVirtualShell  = new EchoVirtualShell()
     ): AgentLoop =
     {
         new AgentLoop(
@@ -1400,7 +1402,7 @@ class AgentLoopTest extends AnyFunSuite
             new StubRunStore(),
             new AgentTurnStore(null) { override def insert(t: AgentTurn): Unit = () },
             new StubTokenAccounting(),
-            new EchoVirtualShell(),
+            shell,
             responsesSettings,
             null.asInstanceOf[ScopeStore],
             null.asInstanceOf[agentica.session.MemoryStore],
@@ -1525,6 +1527,31 @@ class AgentLoopTest extends AnyFunSuite
         assert(msgs.size == 1,                       "warm continuation must send exactly one message")
         assert(msgs.head.role == MessageRole.User,   "warm continuation message must be user role")
         assert(msgs.head.content == userMsg.content, "warm continuation message must be the user message content")
+    }
+
+    test("streamResponses: citation retry sends only synthetic feedback on warm continuation") {
+        val provider = CapturingResponsesProvider(
+            responses = List(
+                toolCallResp("files_search", """{"query":"term"}"""),
+                ScriptedResponse("Uncited draft."),
+                ScriptedResponse("Corrected answer (report.pdf, page 2).")
+            ),
+            responseIdToReturn = Some("resp-cite")
+        )
+        val shell = new CitationShell(List(searchOutput("report.pdf", 2)))
+        val loop  = makeLoopWithCapturing(provider, shell = shell)
+
+        loop.run(session, Nil, userMsg, "cite-responses", new AtomicBoolean(false), new PermissionCoordinator("test-run"),
+            emitToken = _ => (), emitEvent = _ => ())
+
+        assert(provider.capturedInputs.size == 3)
+        assert(provider.capturedInputs(1).forall(_.role == MessageRole.Tool),
+            "the first continuation remains the correlated tool output")
+        val retryInput = provider.capturedInputs(2)
+        assert(retryInput.size == 1, "Responses warm retry must send only the synthetic feedback")
+        assert(retryInput.head.role == MessageRole.User)
+        assert(retryInput.head.content == CitationVerification.FeedbackText)
+        assert(provider.capturedPrevIds(2) == Some("resp-cite"))
     }
 
     // ── apiMode routing ───────────────────────────────────────────────────────
@@ -1660,5 +1687,231 @@ class AgentLoopTest extends AnyFunSuite
         assert(toolSpan.getParentSpanId == iter1.getSpanId)
 
         tracerProvider.close()
+    }
+
+
+    // ── Citation verification gate ────────────────────────────────────────────
+
+    /** Shell stub that serves deterministic paginated search output. */
+    private class CitationShell(outputs: List[String]) extends EchoVirtualShell
+    {
+        private var index = 0
+
+        override def execute(rawCommand: String, ctx: agentica.tools.ExecutionContext)
+            : agentica.tools.AgentResponse =
+        {
+            val text = outputs(math.min(index, outputs.size - 1))
+            index += 1
+            agentica.tools.AgentResponse(text = text, durationMs = 0L)
+        }
+    }
+
+    /** Rendered one-hit search output for a canonical document page. */
+    private def searchOutput(file: String, page: Int): String =
+        s"""$$ files_search query="term"
+           |ok
+           |─────
+           |[1] $file  page $page  lines 4-6  score 0.123  (exact)
+           |matching document text""".stripMargin
+
+    test("citation verification passes without retry when final cites served page") {
+        val provider = new ScriptedLLMProvider(List(
+            toolCallResp("files_search", """{"query":"term"}"""),
+            ScriptedResponse("The answer is shown in the document (report.pdf, page 2).")
+        ))
+        val shell = new CitationShell(List(searchOutput("report.pdf", 2)))
+        val (loop, _, turnStore, _) = makeLoopWithTurns(Nil, shell = shell, provider = Some(provider))
+
+        loop.run(session, Nil, userMsg, "cite-pass", new AtomicBoolean(false), new PermissionCoordinator("test-run"),
+            emitToken = _ => (), emitEvent = _ => ())
+
+        assert(provider.remainingResponses == 0)
+        assert(provider.recordedInputs.size == 2, "a valid first final answer must not trigger verification feedback")
+        assert(turnStore.inserted.size == 1)
+        assert(turnStore.inserted.head.metadata.isEmpty)
+    }
+
+    test("citation verification injects bounded feedback and accepts the corrected answer") {
+        val provider = new ScriptedLLMProvider(List(
+            toolCallResp("files_search", """{"query":"term"}"""),
+            ScriptedResponse("The answer is shown in the document."),
+            ScriptedResponse("The answer is shown in the document (report.pdf, page 2).")
+        ))
+        val shell = new CitationShell(List(searchOutput("report.pdf", 2)))
+        val (loop, store, turnStore, _) = makeLoopWithTurns(Nil, shell = shell, provider = Some(provider))
+
+        loop.run(session, Nil, userMsg, "cite-retry", new AtomicBoolean(false), new PermissionCoordinator("test-run"),
+            emitToken = _ => (), emitEvent = _ => ())
+
+        assert(provider.recordedInputs.size == 3)
+        assert(provider.recordedInputs(2).exists(_.content == CitationVerification.FeedbackText),
+            "the retry input must include the deterministic verification feedback")
+        val finalAssistants = store.appended.filter(m => m.role == MessageRole.Assistant && m.toolCallsJson.isEmpty)
+        assert(finalAssistants.size == 1, "only the corrected final answer may be persisted")
+        assert(finalAssistants.head.content.contains("(report.pdf, page 2)"))
+        assert(turnStore.inserted.head.metadata.isEmpty)
+    }
+
+    test("citation verification names the canonical source when the draft cites Markdown") {
+        val provider = new ScriptedLLMProvider(List(
+            toolCallResp("files_search", """{"query":"term"}"""),
+            ScriptedResponse(
+                "You're right — I need to cite the source. Here's the corrected answer with proper citations:\n\n" +
+                    "The answer is shown in the document (report.md, page 2)."),
+            ScriptedResponse("Based on (report.pdf, page 2), the answer is shown in the document.")
+        ))
+        val shell = new CitationShell(List(searchOutput("report.pdf", 2)))
+        val (loop, store, turnStore, _) = makeLoopWithTurns(Nil, shell = shell, provider = Some(provider))
+
+        loop.run(session, Nil, userMsg, "cite-md-feedback", new AtomicBoolean(false), new PermissionCoordinator("test-run"),
+            emitToken = _ => (), emitEvent = _ => ())
+
+        assert(provider.recordedInputs.size == 3)
+        val feedback = provider.recordedInputs(2).map(_.content).find(_.contains("Verification failed")).getOrElse("")
+        assert(feedback.contains("report.md"), s"feedback must name the bad citation: $feedback")
+        assert(feedback.contains("report.pdf"), s"feedback must name the canonical source: $feedback")
+        assert(feedback.contains("(report.pdf, page 2)"), s"feedback must give a copy-ready citation: $feedback")
+        assert(feedback.contains("no apology or preamble"))
+
+        val finalAssistants = store.appended.filter(m => m.role == MessageRole.Assistant && m.toolCallsJson.isEmpty)
+        assert(finalAssistants.size == 1)
+        assert(finalAssistants.head.content.startsWith("Based on (report.pdf, page 2)"),
+            s"retry preamble must not leak into the persisted answer: ${finalAssistants.head.content}")
+        assert(turnStore.inserted.head.metadata.isEmpty)
+    }
+
+    test("citation verification fails open after two retries and flags the turn uncited") {
+        val provider = new ScriptedLLMProvider(List(
+            toolCallResp("files_search", """{"query":"term"}"""),
+            ScriptedResponse("First uncited answer."),
+            ScriptedResponse("Second uncited answer."),
+            ScriptedResponse("Third uncited answer.")
+        ))
+        val shell = new CitationShell(List(searchOutput("report.pdf", 2)))
+        val (loop, store, turnStore, _) = makeLoopWithTurns(Nil, shell = shell, provider = Some(provider))
+
+        loop.run(session, Nil, userMsg, "cite-fail-open", new AtomicBoolean(false), new PermissionCoordinator("test-run"),
+            emitToken = _ => (), emitEvent = _ => ())
+
+        assert(provider.recordedInputs.size == 4, "initial final plus exactly two verification retries")
+        assert(provider.recordedInputs(2).exists(_.content == CitationVerification.FeedbackText))
+        assert(provider.recordedInputs(3).exists(_.content == CitationVerification.FeedbackText))
+        val finalAssistants = store.appended.filter(m => m.role == MessageRole.Assistant && m.toolCallsJson.isEmpty)
+        assert(finalAssistants.size == 1)
+        assert(finalAssistants.head.content == "Third uncited answer.")
+        assert(turnStore.inserted.head.metadata.get("uncited").contains("true"))
+    }
+
+    test("scratch-ref-only output does not obligate citation verification") {
+        val scratchOnly =
+            """$ files_read path="report.pdf"
+              |ok
+              |─ citation_source: report.pdf
+              |─ stored: $scratch/report.md
+              |─ hint: content too large for context (20.0 KB, 400 lines); use targeted tools""".stripMargin
+        val provider = new ScriptedLLMProvider(List(
+            toolCallResp("files_read", """{"path":"report.pdf"}"""),
+            ScriptedResponse("Uncited but not document-grounded in visible evidence.")
+        ))
+        val shell = new CitationShell(List(scratchOnly))
+        val (loop, _, turnStore, _) = makeLoopWithTurns(Nil, shell = shell, provider = Some(provider))
+
+        loop.run(session, Nil, userMsg, "cite-scratch", new AtomicBoolean(false), new PermissionCoordinator("test-run"),
+            emitToken = _ => (), emitEvent = _ => ())
+
+        assert(provider.recordedInputs.size == 2, "no retry when the model never saw inline page evidence")
+        assert(turnStore.inserted.head.metadata.isEmpty)
+    }
+
+    test("follow-up turn without new paginated evidence is not gated") {
+        val firstProviderResponses = List(
+            toolCallResp("files_search", """{"query":"term"}"""),
+            ScriptedResponse("Cited first answer (report.pdf, page 2).")
+        )
+        val shell = new CitationShell(List(searchOutput("report.pdf", 2)))
+        val firstProvider = new ScriptedLLMProvider(firstProviderResponses)
+        val (loop, _, firstTurns, _) = makeLoopWithTurns(Nil, shell = shell, provider = Some(firstProvider))
+
+        loop.run(session, Nil, userMsg, "cite-first", new AtomicBoolean(false), new PermissionCoordinator("test-run"),
+            emitToken = _ => (), emitEvent = _ => ())
+        assert(firstTurns.inserted.head.metadata.isEmpty)
+
+        // The same AgentLoop owns the session-scoped ledger. A later direct answer is
+        // not gated at all when the turn received no new paginated document evidence.
+        val secondProvider = new ScriptedLLMProvider(List(ScriptedResponse("Follow-up with no citation.")))
+        loop.updateProviders(secondProvider, None)
+        loop.run(session, Nil,
+            Message(id = "u2", sessionId = session.id, role = MessageRole.User, content = "Follow up", timestamp = ""),
+            "cite-follow-up", new AtomicBoolean(false), new PermissionCoordinator("test-run"),
+            emitToken = _ => (), emitEvent = _ => ())
+
+        assert(secondProvider.recordedInputs.size == 1)
+        assert(firstTurns.inserted.size == 2)
+        assert(firstTurns.inserted(1).metadata.isEmpty)
+    }
+
+    test("persisted tool history hydrates the session ledger in a fresh loop") {
+        val priorToolOutput = searchOutput("report.pdf", 2)
+        val history = List(Message(
+            id         = "tool-historical",
+            sessionId  = session.id,
+            role       = MessageRole.Tool,
+            content    = priorToolOutput,
+            timestamp  = "",
+            toolCallId = Some("historical-call")
+        ))
+        val provider = new ScriptedLLMProvider(List(
+            toolCallResp("files_search", """{"query":"term"}"""),
+            ScriptedResponse("Answer grounded in earlier evidence (report.pdf, page 2).")
+        ))
+        val shell = new CitationShell(List(searchOutput("report.pdf", 3)))
+        val (loop, _, turnStore, _) = makeLoopWithTurns(Nil, shell = shell, provider = Some(provider))
+
+        loop.run(session, history, userMsg, "cite-hydrated", new AtomicBoolean(false), new PermissionCoordinator("test-run"),
+            emitToken = _ => (), emitEvent = _ => ())
+
+        assert(provider.recordedInputs.size == 2,
+            "citation of persisted prior evidence must pass even though current evidence is another page")
+        assert(turnStore.inserted.head.metadata.isEmpty)
+    }
+
+    test("session ledger allows a newly obligated answer to cite evidence from an earlier turn") {
+        val shell = new CitationShell(List(
+            searchOutput("report.pdf", 2),
+            searchOutput("report.pdf", 3)
+        ))
+        val provider = new ScriptedLLMProvider(List(
+            toolCallResp("files_search", """{"query":"first"}"""),
+            ScriptedResponse("First answer (report.pdf, page 2)."),
+            toolCallResp("files_search", """{"query":"second"}"""),
+            ScriptedResponse("Second answer relies on earlier evidence (report.pdf, page 2).")
+        ))
+        val turnStore = new StubAgentTurnStore()
+        val store = new StubMessageStore()
+        val loop = new AgentLoop(
+            provider,
+            None,
+            store,
+            new StubRunStore(),
+            turnStore,
+            new StubTokenAccounting(),
+            shell,
+            defaultSettings,
+            null.asInstanceOf[ScopeStore],
+            null.asInstanceOf[MemoryStore],
+            new StubSessionStore()
+        )
+
+        loop.run(session, Nil, userMsg, "ledger-first", new AtomicBoolean(false), new PermissionCoordinator("test-run"),
+            emitToken = _ => (), emitEvent = _ => ())
+        loop.run(session, Nil,
+            Message(id = "u2", sessionId = session.id, role = MessageRole.User, content = "Second question", timestamp = ""),
+            "ledger-second", new AtomicBoolean(false), new PermissionCoordinator("test-run"),
+            emitToken = _ => (), emitEvent = _ => ())
+
+        assert(provider.recordedInputs.size == 4,
+            "the second answer must pass because page 2 remains in the session ledger")
+        assert(turnStore.inserted.size == 2)
+        assert(turnStore.inserted.forall(_.metadata.isEmpty))
     }
 }

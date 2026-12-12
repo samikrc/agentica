@@ -266,6 +266,8 @@ case class AgentTurnStep(
  *  @param steps          Ordered list of intermediate steps (thinking + tool_call).
  *  @param traceId        Trace identifier linking this turn to its log entries.
  *  @param timestamp      ISO-8601 timestamp of when the turn completed.
+ *  @param metadata       Deterministic turn-verification metadata used by evaluation
+ *                        measurement; empty for unflagged turns.
  */
 case class AgentTurn(
     id:             String,
@@ -274,7 +276,8 @@ case class AgentTurn(
     assistantMsgId: String,
     steps:          List[AgentTurnStep],
     traceId:        String,
-    timestamp:      String
+    timestamp:      String,
+    metadata:       Map[String, String] = Map.empty
 ) derives ReadWriter
 
 /** Token and latency accounting for a single LLM call.

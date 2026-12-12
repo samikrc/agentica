@@ -249,8 +249,16 @@ never sole arbiter.
 
 *The deterministic Stop-hook checks stay primary; the decider is advisory evidence, never a blocker. Judge-backtest evidence for this shape: hosted `elephant-1` `binaryLenient` 97/100, 9/9 wrong caught, 3/91 false alarms; local models collapse on that framing.*
 
+**Citation verification increment (landed, branch `sr-AG-58-citation-verification`):**
+
+- [x] Deterministic citation gate before final-answer persistence: explicit page provenance in converted Markdown; canonical source attribution for `files_read`/`files_search`; natural inline citation contract; session-scoped evidence ledger with bounded synthetic correction and fail-open `uncited` metadata.
+- [x] Dynamic verification feedback for `.md` citation targets and page-only citations, plus retry-preamble sanitization so persisted/emitted answers contain only the revised answer.
+- [x] Eval-harness citation measurement: per-answer `uncited`, aggregate `uncitedCount`, and `judgeEnabled=false` citation-only runs.
+- [x] Model validation: Ornith and MiniCPM5 both reached 20/20 valid citations on the Even OPD citation sweep, with 0 uncited and no preamble/`.md` leakage.
+
 - [ ] Add an optional advisory decider tier to the Stop-hook verification: `noul` completion judgment logged alongside the deterministic verdicts, never overriding them.
 - [ ] Analysis on real runs: agreement between decider, deterministic verdicts and human adjudication; whether the advisory tier adds signal worth keeping.
+- [ ] Remaining AG-58 deterministic checks beyond citation provenance: output schema compliance, unresolved-task checks, and broader minimum-evidence thresholds (future increment).
 
 ### Step 4 — Provision local models generically: detection, availability UX, lazy download (AG-66)
 

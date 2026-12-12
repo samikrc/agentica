@@ -250,7 +250,7 @@ object FilesRead extends Tool[FilesReadInput, FilesReadOutput]
                 {
                     case Some(boundaries) if boundaries.nonEmpty =>
                         canonicalOutput.copy(
-                            displayContent = Some(annotatePages(lines, lineRange, boundaries))
+                            displayContent = Some(annotatePages(lines, lineRange, boundaries, canonical))
                         )
                     case _ => canonicalOutput
                 }
@@ -264,7 +264,7 @@ object FilesRead extends Tool[FilesReadInput, FilesReadOutput]
      *  that starts after a page boundary is prefixed with a continuation indicator.
      */
     private def annotatePages(lines: IndexedSeq[String], lineRange: Option[(Int, Int)],
-                              boundaries: List[PageBoundary]): String =
+                              boundaries: List[PageBoundary], citationPath: String): String =
     {
         if (lines.isEmpty) return ""
         val total = lines.length
@@ -278,17 +278,34 @@ object FilesRead extends Tool[FilesReadInput, FilesReadOutput]
         if (startsMidPage)
         {
             val page = boundaries.find(b => start > b.startLine && start <= b.endLine).get.pageNumber
-            rendered += s"(-- continued from page $page --)"
+            rendered += s"(-- continued from page $page · cite as: ($citationPath, page $page) --)"
         }
         for (lineNo <- start to end)
         {
             boundaryStarts.get(lineNo) match
             {
-                case Some(page) => rendered += s"[Page $page]"
+                case Some(page) => rendered += s"[Page $page · cite as: ($citationPath, page $page)]"
                 case None       => rendered += lines(lineNo - 1)
             }
         }
         rendered.mkString("\n")
+    }
+
+    /**
+     *  Builds copy-ready citation guidance for an inline paginated read.
+     *
+     *  Scratch-reference bodies and unpaginated conversions expose no visible page
+     *  anchors, so they deliberately receive no `cite_as` template.
+     */
+    private def citationGuidance(output: FilesReadOutput, inlineBody: Boolean): List[(String, String)] =
+    {
+        if (!inlineBody || output.displayContent.isEmpty) Nil
+        else output.citationPath.toList.flatMap { canonical =>
+            List(
+                "cite_as"   -> s"($canonical, page N)",
+                "cite_note" -> "cite the original document, not the .md conversion"
+            )
+        }
     }
 
     /**
@@ -343,11 +360,12 @@ object FilesRead extends Tool[FilesReadInput, FilesReadOutput]
                             sizeBytes  = output.sizeBytes,
                             lineCount  = output.totalLines
                         )
+                    val inlineBody = body.isInstanceOf[ToolBody.Inline]
                     val meta = ListMap(
                         "size"   -> f"${output.sizeBytes / 1024.0}%.1f KB",
                         "lines"  -> s"${output.totalLines}",
                         "stored" -> ref
-                    ) ++ citationMeta
+                    ) ++ citationMeta ++ citationGuidance(output, inlineBody)
                     val fullMeta = body match
                         case ToolBody.Inline(_) =>
                             meta + ("hint" -> "complete file returned — answer from content above before searching")
@@ -367,7 +385,7 @@ object FilesRead extends Tool[FilesReadInput, FilesReadOutput]
                         metadata = ListMap(
                             "size"  -> f"${output.sizeBytes / 1024.0}%.1f KB",
                             "lines" -> s"${output.totalLines}$rangeNote"
-                        ) ++ citationMeta,
+                        ) ++ citationMeta ++ citationGuidance(output, inlineBody = true),
                         body = Some(ToolBody.Inline(visibleContent))
                     )
                 }

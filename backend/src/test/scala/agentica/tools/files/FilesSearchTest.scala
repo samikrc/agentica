@@ -416,6 +416,8 @@ class FilesSearchTest extends AnyFunSuite with BeforeAndAfterEach
         val spanningBody = FilesSearch.render(spanning, ctx).body.get.asInstanceOf[ToolBody.Inline].text
         assert(spanningBody.contains("report.pdf  page 1  lines 2-6"),
             s"hit header must cite the matching evidence rather than presentation context, got:\n$spanningBody")
+        assert(spanningBody.contains("cite_as: (report.pdf, page 1)"),
+            s"page-attributed hits must expose a copy-ready citation, got:\n$spanningBody")
         assert(!spanningBody.contains("report.md  pages"),
             "the Markdown sibling must not become the citation target")
 
@@ -427,6 +429,8 @@ class FilesSearchTest extends AnyFunSuite with BeforeAndAfterEach
         val pageTwoBody = FilesSearch.render(pageTwo, ctx).body.get.asInstanceOf[ToolBody.Inline].text
         assert(pageTwoBody.contains("report.pdf  page 2  lines 6-9"),
             s"single-page hit header must use singular page attribution, got:\n$pageTwoBody")
+        assert(pageTwoBody.contains("cite_as: (report.pdf, page 2)"),
+            s"single-page hits must expose a copy-ready citation, got:\n$pageTwoBody")
 
         val crossing = FilesSearch.execute(input("query" -> "crossterm",
             "path" -> "report.pdf", "mode" -> "exact"), ctx)
@@ -454,6 +458,12 @@ class FilesSearchTest extends AnyFunSuite with BeforeAndAfterEach
             "even a legacy conversion cache uses the canonical source document name")
         assert(legacy.hits.forall(_.pageRange.isEmpty),
             "legacy separator-only Markdown must not fabricate page attribution")
+        val orphanBody = FilesSearch.render(orphan, ctx).body.get.asInstanceOf[ToolBody.Inline].text
+        val legacyBody = FilesSearch.render(legacy, ctx).body.get.asInstanceOf[ToolBody.Inline].text
+        assert(!orphanBody.contains("cite_as:"),
+            "unprovenanced Markdown must not advertise a page citation template")
+        assert(!legacyBody.contains("cite_as:"),
+            "legacy conversions must not advertise a page citation template")
 
         Files.writeString(ws.resolve("Report.PDF"), "raw document placeholder")
         write("report.md", PageVisionTranscriber.joinPages(List("case sensitive content")))
@@ -484,6 +494,9 @@ class FilesSearchTest extends AnyFunSuite with BeforeAndAfterEach
         assert(out.hits.exists(_.sourcePath == "raw.pdf"))
         assert(out.hits.forall(_.pageRange.isEmpty),
             "raw text layers have no trustworthy vision-page boundary map")
+        val body = FilesSearch.render(out, ctx).body.get.asInstanceOf[ToolBody.Inline].text
+        assert(!body.contains("cite_as:"),
+            "raw text-layer hits must not advertise a page citation template")
     }
 
     test("real PDF transcript exact hits cite the source document page") {
@@ -499,6 +512,8 @@ class FilesSearchTest extends AnyFunSuite with BeforeAndAfterEach
             val body = FilesSearch.render(out, ctx).body.get.asInstanceOf[ToolBody.Inline].text
             assert(body.contains(s"$pdfName  page $page"),
                 s"hit header for '$term' must name the PDF and page, got:\n$body")
+            assert(body.contains(s"cite_as: ($pdfName, page $page)"),
+                s"hit for '$term' must expose a copy-ready citation, got:\n$body")
             assert(!body.contains("IT Support Analyst - India.md  page"),
                 "the Markdown sibling must not become the citation target")
         }
@@ -522,6 +537,8 @@ class FilesSearchTest extends AnyFunSuite with BeforeAndAfterEach
         val body = FilesSearch.render(out, ctx).body.get.asInstanceOf[ToolBody.Inline].text
         assert(body.contains(s"$pdfName  pages 1-2"),
             s"hit header must use the plural page-range form, got:\n$body")
+        assert(body.contains(s"cite_as: ($pdfName, pages 1-2)"),
+            s"range hits must expose a copy-ready range citation, got:\n$body")
     }
 
     test("real PDF transcript hybrid hits keep source-page attribution") {
