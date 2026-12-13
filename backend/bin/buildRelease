@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Build a distributable Agentica release zip: fat jar + bundled custom JRE +
+# launchers + UI assets, laid out exactly as the launchers expect.
+#
+# Usage:
+#   backend/bin/buildRelease
+#
+# Environment:
+#   SKIP_BUILD=1            Skip the Maven package step (reuse existing artifacts)
+#   RELEASE_OUTPUT          Zip output path (default: backend/target/agentica-<version>-<platform>.zip)
+#
+# Security note: the bundled custom JRE is frozen at build time and never
+# receives OS security updates. OpenJDK critical patch updates ship on the
+# third Tuesday of January, April, July and October — rebuild the release
+# on a patched JDK after each one, and after any high-severity out-of-band fix.
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BACKEND_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+REPO_ROOT="$(cd "${BACKEND_DIR}/.." && pwd)"
+
+if [[ "${SKIP_BUILD:-0}" != "1" ]]; then
+    echo "== Building fat jar and custom JRE (mvn package -DskipTests -Pdist)..."
+    (cd "${BACKEND_DIR}" && mvn package -DskipTests -Pdist)
+else
+    echo "== SKIP_BUILD=1: reusing existing artifacts"
+fi
+
+JAR_GLOB=("${BACKEND_DIR}"/target/agentica-backend-*.jar)
+JAR="${JAR_GLOB[0]}"
+CUSTOM_JRE="${BACKEND_DIR}/target/customjre"
+
+for artifact in "${JAR}" "${CUSTOM_JRE}/bin/java"; do
+    if [[ ! -e "${artifact}" ]]; then
+        echo "ERROR: missing build artifact: ${artifact}" >&2
+        exit 1
+    fi
+done
+
+# Version is taken from the jar filename, e.g. agentica-backend-1.0-SNAPSHOT.jar.
+JAR_NAME="$(basename "${JAR}")"
+VERSION="${JAR_NAME#agentica-backend-}"
+VERSION="${VERSION%.jar}"
+
+# Baked-in JVM version from the custom JRE's release descriptor.
+JRE_VERSION="$(awk -F'"' '/^JAVA_VERSION=/ {print $2; exit}' "${CUSTOM_JRE}/release")"
+SYSTEM_JAVA_VERSION="$(java -version 2>&1 | awk -F'"' '/version/ {print $2; exit}')"
+
+OS_NAME="$(uname -s | tr '[:upper:]' '[:lower:]')"
+ARCH="$(uname -m)"
+[[ "${ARCH}" == "x86_64" ]] && ARCH="x64"
+[[ "${ARCH}" == "aarch64" ]] && ARCH="arm64"
+PLATFORM="${OS_NAME}-${ARCH}"
+
+DIST_NAME="agentica-${VERSION}-${PLATFORM}"
+STAGE_DIR="${BACKEND_DIR}/target/release/${DIST_NAME}"
+ZIP_OUTPUT="${RELEASE_OUTPUT:-${BACKEND_DIR}/target/${DIST_NAME}.zip}"
+
+echo "== Version:       ${VERSION}"
+echo "== Platform:      ${PLATFORM}"
+echo "== Bundled JVM:   ${JRE_VERSION:-unknown}"
+echo "== System JDK:    ${SYSTEM_JAVA_VERSION:-unknown}"
+
+if [[ -n "${JRE_VERSION}" && -n "${SYSTEM_JAVA_VERSION}" && "${JRE_VERSION}" != "${SYSTEM_JAVA_VERSION}"* ]]; then
+    echo "WARNING: bundled JVM (${JRE_VERSION}) does not match the system JDK (${SYSTEM_JAVA_VERSION})." >&2
+    echo "         The custom JRE may predate the latest security patches — rebuild before shipping." >&2
+fi
+
+echo "== Staging ${STAGE_DIR}..."
+rm -rf "${STAGE_DIR}"
+mkdir -p "${STAGE_DIR}/backend/target"
+
+cp "${REPO_ROOT}/launch.sh" "${REPO_ROOT}/launch.bat" "${STAGE_DIR}/"
+cp -r "${REPO_ROOT}/ui" "${STAGE_DIR}/ui"
+cp "${JAR}" "${STAGE_DIR}/backend/target/"
+cp -r "${CUSTOM_JRE}" "${STAGE_DIR}/backend/target/customjre"
+chmod +x "${STAGE_DIR}/launch.sh" "${STAGE_DIR}/backend/target/customjre/bin/java" 2>/dev/null || true
+
+cat > "${STAGE_DIR}/BUILD-INFO.txt" <<EOF
+Agentica ${VERSION} (${PLATFORM})
+Built:       $(date -u +"%Y-%m-%dT%H:%M:%SZ")
+Bundled JVM: ${JRE_VERSION:-unknown}
+
+The bundled JVM is frozen at build time. If this release is more than a few
+months old, check https://openjdk.org/groups/vulnerability/advisories/ for
+security fixes published since the build date before deploying it.
+EOF
+
+echo "== Creating ${ZIP_OUTPUT}..."
+rm -f "${ZIP_OUTPUT}"
+STAGE_PARENT="$(dirname "${STAGE_DIR}")" DIST_NAME="${DIST_NAME}" ZIP_OUTPUT="${ZIP_OUTPUT}" python3 - <<'EOF'
+import os, zipfile
+
+stage_parent = os.environ["STAGE_PARENT"]
+dist_name = os.environ["DIST_NAME"]
+zip_output = os.environ["ZIP_OUTPUT"]
+
+with zipfile.ZipFile(zip_output, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+    for root, dirs, files in os.walk(os.path.join(stage_parent, dist_name)):
+        dirs.sort()
+        for f in sorted(files):
+            full = os.path.join(root, f)
+            arc = os.path.relpath(full, stage_parent)
+            info = zipfile.ZipInfo.from_file(full, arc)
+            # Preserve the executable bit for the launcher and java binary.
+            if os.access(full, os.X_OK):
+                info.external_attr = 0o755 << 16
+            with open(full, "rb") as fh:
+                zf.writestr(info, fh.read(), zipfile.ZIP_DEFLATED, compresslevel=6)
+print("zip written")
+EOF
+
+rm -rf "${STAGE_DIR}"
+
+echo
+echo "Release ready: ${ZIP_OUTPUT}"
+du -sh "${ZIP_OUTPUT}"
+echo "Bundled JVM:   ${JRE_VERSION:-unknown} — verify it is current before shipping:"
+echo "               https://openjdk.org/groups/vulnerability/advisories/"

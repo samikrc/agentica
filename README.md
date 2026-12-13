@@ -37,6 +37,32 @@ cd backend && mvn package -DskipTests -Pdist
 To add modules that `jdeps` cannot see, set `CUSTOM_JRE_EXTRA_MODULES`, e.g.
 `CUSTOM_JRE_EXTRA_MODULES=jdk.crypto.ec`.
 
+### Building a distributable release
+
+`backend/bin/buildRelease` runs the `-Pdist` build and assembles a versioned zip
+under `backend/target/agentica-<version>-<platform>.zip` containing the fat jar,
+the bundled custom JRE, both launchers, and the UI assets — everything a
+recipient needs on a machine with no Java installed:
+
+```bash
+backend/bin/buildRelease
+```
+
+The script prints the JVM version baked into the bundle and warns when it does
+not match the build machine's JDK. Each zip also carries a `BUILD-INFO.txt`
+recording the build date and bundled JVM version.
+
+**Security cadence — read before shipping.** The bundled JRE is frozen at build
+time: it never receives OS security updates, which makes the build machine's JDK
+the only source of runtime patches for recipients. OpenJDK critical patch
+updates ship on the third Tuesday of January, April, July and October (see
+https://openjdk.org/groups/vulnerability/advisories/). Rebuild releases on a
+patched JDK after each CPU, and promptly after any high-severity out-of-band
+advisory. Never ship a bundle whose JVM predates the latest CPU.
+
+For anything you run yourself, prefer the normal packaged run on system Java —
+the OS keeps that runtime patched automatically.
+
 ### Quick start (Windows)
 
 ```bat
