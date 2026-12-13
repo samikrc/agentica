@@ -14,7 +14,7 @@ opaque type MessageRole = String
 /**
  *  Companion providing constants, safe/unsafe constructors, and a [[ReadWriter]].
  */
-object MessageRole
+object MessageRole extends agentica.dal.utils.OpaqueStringTypeHelper[MessageRole]
 {
     /** Role for messages sent by the human user. */
     val User: MessageRole = "user"
@@ -53,8 +53,6 @@ object MessageRole
         def value: String = r
     }
 
-    /** upickle [[ReadWriter]] — delegates to the underlying [[String]] serialiser. */
-    given ReadWriter[MessageRole] = summon[ReadWriter[String]].asInstanceOf[ReadWriter[MessageRole]]
 }
 
 /**
@@ -67,7 +65,7 @@ opaque type RunStatus = String
 /**
  *  Companion providing constants, safe/unsafe constructors, and a [[ReadWriter]].
  */
-object RunStatus
+object RunStatus extends agentica.dal.utils.OpaqueStringTypeHelper[RunStatus]
 {
     /** The tool executed successfully. */
     val Success: RunStatus = "success"
@@ -103,8 +101,6 @@ object RunStatus
         def value: String = r
     }
 
-    /** upickle [[ReadWriter]] — delegates to the underlying [[String]] serialiser. */
-    given ReadWriter[RunStatus] = summon[ReadWriter[String]].asInstanceOf[ReadWriter[RunStatus]]
 }
 
 /**
@@ -117,7 +113,7 @@ opaque type StepType = String
 /**
  *  Companion providing constants, safe/unsafe constructors, and a [[ReadWriter]].
  */
-object StepType
+object StepType extends agentica.dal.utils.OpaqueStringTypeHelper[StepType]
 {
     /** Intermediate LLM response before tool calls. */
     val Thinking: StepType = "thinking"
@@ -150,91 +146,48 @@ object StepType
         def value: String = r
     }
 
-    /** upickle [[ReadWriter]] — delegates to the underlying [[String]] serialiser. */
-    given ReadWriter[StepType] = summon[ReadWriter[String]].asInstanceOf[ReadWriter[StepType]]
 }
-
 // ─── Domain models ────────────────────────────────────────────────────────────
+//
+// The table-backed domain types are higher-kinded ScalaSQL row entities defined in
+// `agentica.dal`. Aliased here at [[scalasql.core.Sc]] so existing call sites construct,
+// copy, and pattern-match them exactly as before the migration.
 
-/** A chat session grouping all messages under a single conversation context.
- *  @param id               Unique session identifier (UUID).
- *  @param title            Human-readable session title.
- *  @param createdAt        ISO-8601 creation timestamp.
- *  @param updatedAt        ISO-8601 last-updated timestamp.
- *  @param model            LLM model name used for this session (e.g. "llama3.2").
- *  @param rootPath         Optional filesystem path set as the session working directory.
- *  @param lastResponseId   ID of the last Responses API response; used to thread stateful
- *                          multi-turn conversations across agent runs within the same session.
- */
-case class Session(
-    id:             String,
-    title:          String,
-    createdAt:      String,
-    updatedAt:      String,
-    model:          String,
-    rootPath:       Option[String],
-    lastResponseId: Option[String] = None
-) derives ReadWriter
+/** A chat session grouping all messages under a single conversation context. */
+type Session = agentica.dal.Session[scalasql.core.Sc]
 
-/** A single message in a session's conversation history.
- *  @param id          Unique message identifier (UUID).
- *  @param sessionId   Parent session identifier.
- *  @param role        Speaker role: [[MessageRole.User]], [[MessageRole.Assistant]], or [[MessageRole.System]].
- *  @param content     Text content of the message.
- *  @param timestamp   ISO-8601 timestamp of when the message was recorded.
- *  @param attachments List of attachment references (file paths or URIs); empty by default.
- *  @param toolCallId  For `role == tool` messages: the provider call ID this result answers
- *                     (native function calling). `None` for all other roles.
- *  @param toolCallsJson  For assistant messages that carried native tool calls: the raw
- *                     `tool_calls` JSON array, echoed verbatim on resend. `None` otherwise.
- */
-case class Message(
-    id: String,
-    sessionId: String,
-    role: MessageRole,
-    content: String,
-    timestamp: String,
-    attachments: List[String] = Nil,
-    toolCallId: Option[String] = None,
-    toolCallsJson: Option[String] = None
-) derives ReadWriter
+/** Companion alias exposing constructors and JSON codecs for [[Session]]. */
+val Session = agentica.dal.Session
 
-/** A record of a single tool invocation within an agent turn.
- *  @param id         Unique run identifier (UUID).
- *  @param sessionId  Parent session identifier.
- *  @param tool       Name of the tool that was invoked.
- *  @param input      JSON-serialised input payload passed to the tool.
- *  @param output     JSON-serialised output returned by the tool.
- *  @param status     Outcome: [[RunStatus.Success]], [[RunStatus.Error]], or [[RunStatus.Cancelled]].
- *  @param traceId    Trace identifier linking the run to its agent turn.
- *  @param durationMs Wall-clock duration of the tool invocation in milliseconds.
- *  @param iteration  1-based agent-loop iteration in which this call was dispatched.
- *                    Tool calls sharing the same iteration were batched in a single LLM response.
- */
-case class ToolRun(
-    id: String,
-    sessionId: String,
-    tool: String,
-    input: String,
-    output: String,
-    status: RunStatus,
-    traceId: String,
-    durationMs: Long,
-    iteration: Int = 0
-) derives ReadWriter
+/** A single message in a session's conversation history. */
+type Message = agentica.dal.Message[scalasql.core.Sc]
 
-/** A session-scoped key-value memory entry persisted in SQLite.
- *  @param sessionId  Owning session identifier.
- *  @param key        Unique key within the session.
- *  @param value      Stored string value.
- *  @param updatedAt  ISO-8601 timestamp of the last write.
- */
-case class MemoryEntry(
-    sessionId: String,
-    key:       String,
-    value:     String,
-    updatedAt: String
-) derives ReadWriter
+/** Companion alias exposing constructors and JSON codecs for [[Message]]. */
+val Message = agentica.dal.Message
+
+/** A record of a single tool invocation within an agent turn. */
+type ToolRun = agentica.dal.ToolRun[scalasql.core.Sc]
+
+/** Companion alias exposing constructors and JSON codecs for [[ToolRun]]. */
+val ToolRun = agentica.dal.ToolRun
+
+/** A session-scoped key-value memory entry persisted in SQLite. */
+type MemoryEntry = agentica.dal.MemoryEntry[scalasql.core.Sc]
+
+/** Companion alias exposing constructors and JSON codecs for [[MemoryEntry]]. */
+val MemoryEntry = agentica.dal.MemoryEntry
+
+/** Complete trajectory record for one agent turn (user prompt to final answer). */
+type AgentTurn = agentica.dal.AgentTurn[scalasql.core.Sc]
+
+/** Companion alias exposing constructors and JSON codecs for [[AgentTurn]]. */
+val AgentTurn = agentica.dal.AgentTurn
+
+/** Token and latency accounting for a single LLM call. */
+type TokenUsage = agentica.dal.TokenUsage[scalasql.core.Sc]
+
+/** Companion alias exposing constructors and JSON codecs for [[TokenUsage]]. */
+val TokenUsage = agentica.dal.TokenUsage
 
 /**
  *  A single step within an agent turn's trajectory.
@@ -253,50 +206,4 @@ case class AgentTurnStep(
     command:    String,
     result:     String,
     durationMs: Long
-) derives ReadWriter
-
-/**
- *  Complete trajectory record for one agent turn (user prompt → final answer).
- *  Stores all intermediate reasoning steps and tool calls so the UI can replay
- *  the full trajectory on history reload.
- *  @param id             Unique identifier (UUID).
- *  @param sessionId      Parent session identifier.
- *  @param userMsgId      [[Message]] id of the triggering user message.
- *  @param assistantMsgId [[Message]] id of the final assistant answer (empty if cancelled).
- *  @param steps          Ordered list of intermediate steps (thinking + tool_call).
- *  @param traceId        Trace identifier linking this turn to its log entries.
- *  @param timestamp      ISO-8601 timestamp of when the turn completed.
- *  @param metadata       Deterministic turn-verification metadata used by evaluation
- *                        measurement; empty for unflagged turns.
- */
-case class AgentTurn(
-    id:             String,
-    sessionId:      String,
-    userMsgId:      String,
-    assistantMsgId: String,
-    steps:          List[AgentTurnStep],
-    traceId:        String,
-    timestamp:      String,
-    metadata:       Map[String, String] = Map.empty
-) derives ReadWriter
-
-/** Token and latency accounting for a single LLM call.
- *  @param id                Unique record identifier (UUID).
- *  @param traceId           Trace identifier of the agent turn that triggered the call.
- *  @param sessionId         Parent session identifier.
- *  @param model             LLM model name used for the call.
- *  @param promptTokens      Number of tokens in the prompt sent to the model.
- *  @param completionTokens  Number of tokens in the model's response.
- *  @param latencyMs         End-to-end latency of the LLM call in milliseconds.
- *  @param createdAt         ISO-8601 timestamp of when the record was created.
- */
-case class TokenUsage(
-    id: String,
-    traceId: String,
-    sessionId: String,
-    model: String,
-    promptTokens: Int,
-    completionTokens: Int,
-    latencyMs: Long,
-    createdAt: String
 ) derives ReadWriter

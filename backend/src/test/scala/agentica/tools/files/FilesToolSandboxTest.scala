@@ -43,7 +43,7 @@ class FilesToolSandboxTest extends AnyFunSuite
             traceId         = "sandbox-test",
             scopeStore      = noGrants,
             scratchpad      = SessionScratchpad(),
-            memoryStore     = null,
+            memoryStore     = MemoryStore.Empty,
             llmProvider     = null,
             vlmProvider     = None,
             onEvent         = _ => (),

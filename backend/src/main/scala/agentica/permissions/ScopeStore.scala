@@ -1,5 +1,7 @@
 package agentica.permissions
 
+import agentica.dal.utils.EnumTypeHelper
+
 /**
  *  How long a permission grant remains valid.
  */
@@ -12,6 +14,12 @@ enum GrantTTL
     /** Persisted indefinitely across sessions. */
     case Always
 }
+
+/**
+ *  Companion providing database and JSON typeclass instances keyed on the
+ *  enum case names used by the `permission_grants.ttl` column.
+ */
+object GrantTTL extends EnumTypeHelper[GrantTTL](GrantTTL.valueOf(_))
 
 /**
  *  A persisted permission grant for a sensitive tool.
@@ -83,4 +91,26 @@ trait ScopeStore
      *  @param sessionId  Session whose grants should be purged.
      */
     def deleteForSession(sessionId: String): Unit
+}
+
+/**
+ *  Test-support instances of [[ScopeStore]].
+ */
+object ScopeStore
+{
+    /**
+     *  Fail-fast [[ScopeStore]] placeholder for tests that never exercise permissions.
+     *  Every operation throws immediately so accidental use surfaces as a clear
+     *  error rather than a null-pointer failure deep inside the code under test.
+     */
+    object Empty extends ScopeStore
+    {
+        private def fail(): Nothing = throw new IllegalStateException(
+            "ScopeStore.Empty is a test placeholder; provide a real or stub store")
+
+        override def hasGrant(sessionId: String, toolName: String, path: String): Boolean = fail()
+        override def addGrant(sessionId: String, toolName: String, decision: GrantDecision.Granted): Unit = fail()
+        override def consumeOnce(sessionId: String, toolName: String, path: String): Unit = fail()
+        override def deleteForSession(sessionId: String): Unit = fail()
+    }
 }

@@ -41,7 +41,7 @@ class ToolChainingTest extends AnyFunSuite
             traceId         = "chain-test",
             scopeStore      = noGrants,
             scratchpad      = scratchpad,
-            memoryStore     = null,
+            memoryStore     = MemoryStore.Empty,
             llmProvider     = null,
             vlmProvider     = None,
             onEvent         = _ => (),

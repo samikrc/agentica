@@ -2,7 +2,7 @@ package agentica.testutil
 
 import agentica.agent.{AgentEvent, AgentLoop}
 import agentica.observability.TokenAccounting
-import agentica.session.{AgentTurnStore, Message, MessageRole, MessageStore, RunStore, Session, ToolRun}
+import agentica.session.{AgentTurnStore, MemoryStore, Message, MessageRole, MessageStore, RunStore, Session, SessionStore, ToolRun}
 import agentica.settings.AppSettings
 import agentica.shell.{CommandRegistry, SessionScratchpad, VirtualShell}
 import agentica.tools.ExecutionContext
@@ -35,7 +35,7 @@ class GoldenScenarioRunner(scenarioPath: Path, workspaceFiles: Map[String, Strin
     /**
      *  In-memory RunStore that captures all tool runs for assertions.
      */
-    private class CapturingRunStore extends RunStore(() => null)
+    private class CapturingRunStore extends RunStore()
     {
         override def insertRun(run: ToolRun): Unit =
         {
@@ -46,7 +46,7 @@ class GoldenScenarioRunner(scenarioPath: Path, workspaceFiles: Map[String, Strin
     /**
      *  In-memory MessageStore that captures all messages for assertions.
      */
-    private class CapturingMessageStore extends MessageStore(() => null)
+    private class CapturingMessageStore extends MessageStore()
     {
         val appended: mutable.ListBuffer[Message] = mutable.ListBuffer.empty
 
@@ -65,7 +65,7 @@ class GoldenScenarioRunner(scenarioPath: Path, workspaceFiles: Map[String, Strin
 
         override def appendMessage(message: Message): Message =
         {
-            val persisted = message.copy(id = s"msg-${appended.size}")
+            val persisted = message.copy[scalasql.core.Sc](id = s"msg-${appended.size}")
             appended.append(persisted)
             persisted
         }
@@ -87,7 +87,7 @@ class GoldenScenarioRunner(scenarioPath: Path, workspaceFiles: Map[String, Strin
     /**
      *  TokenAccounting stub that counts calls without persisting.
      */
-    private class StubTokenAccounting extends TokenAccounting(null.asInstanceOf[RunStore])
+    private class StubTokenAccounting extends TokenAccounting(new RunStore())
     {
         var recordCount = 0
         override def record(traceId: String, sessionId: String, llmResponse: agentica.llm.LLMResponse): Unit =
@@ -147,13 +147,13 @@ class GoldenScenarioRunner(scenarioPath: Path, workspaceFiles: Map[String, Strin
             initialVLMProvider = None,
             messageStore       = messageStore,
             runStore           = runStore,
-            agentTurnStore     = new AgentTurnStore(null) { override def insert(t: agentica.session.AgentTurn): Unit = () },
+            agentTurnStore     = new AgentTurnStore() { override def insert(t: agentica.session.AgentTurn): Unit = () },
             tokenAccounting    = accounting,
             virtualShell       = virtualShell,
             initialSettings    = settings,
-            scopeStore         = null.asInstanceOf[ScopeStore],
-            memoryStore        = null.asInstanceOf[agentica.session.MemoryStore],
-            sessionStore       = null.asInstanceOf[agentica.session.SessionStore]
+            scopeStore         = ScopeStore.Empty,
+            memoryStore        = MemoryStore.Empty,
+            sessionStore       = new SessionStore()
         )
         {
             // Note: buildCtx override removed since AgentLoop now uses shared context

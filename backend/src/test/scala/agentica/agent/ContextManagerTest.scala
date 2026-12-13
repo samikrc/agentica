@@ -115,7 +115,7 @@ class ContextManagerTest extends AnyFunSuite
     // ── KV-cache prefix stability ─────────────────────────────────────────────
 
     test("volatile environment values are confined to the prompt tail") {
-        val otherSession = session.copy(id = "s2", rootPath = Some("/a/different/workspace"))
+        val otherSession = session.copy[scalasql.core.Sc](id = "s2", rootPath = Some("/a/different/workspace"))
         val a = ContextManager.assemble(Nil, userMsg, session, contextBudgetTokens = 10000, traceId = traceId)
         val b = ContextManager.assemble(Nil, userMsg, otherSession, contextBudgetTokens = 10000, traceId = traceId)
 

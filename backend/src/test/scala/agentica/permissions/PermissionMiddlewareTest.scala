@@ -91,7 +91,7 @@ class PermissionMiddlewareTest extends AnyFunSuite
             traceId         = "perm-middleware-test",
             scopeStore      = store,
             scratchpad      = SessionScratchpad(),
-            memoryStore     = null.asInstanceOf[MemoryStore],
+            memoryStore     = MemoryStore.Empty,
             llmProvider     = nullProvider,
             vlmProvider     = None,
             onEvent         = e =>

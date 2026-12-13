@@ -3,7 +3,7 @@ package agentica.agent
 import agentica.llm.{LLMResponse, NativeToolCall, ToolSpec}
 import agentica.observability.TokenAccounting
 import agentica.permissions.{GrantDecision, ScopeStore}
-import agentica.session.{AgentTurn, AgentTurnStore, MemoryEntry, MemoryStore, Message, MessageRole, MessageStore, RunStatus, RunStore, Session, ToolRun}
+import agentica.session.{AgentTurn, AgentTurnStore, MemoryEntry, MemoryStore, Message, MessageRole, MessageStore, RunStatus, RunStore, Session, SessionStore, ToolRun}
 import agentica.settings.{APIMode, AppSettings}
 import agentica.shell.{CommandRegistry, SessionScratchpad, VirtualShell}
 import agentica.testutil.{ScriptedLLMProvider, ScriptedResponse}
@@ -32,7 +32,7 @@ class AgentLoopTest extends AnyFunSuite
      *  In-memory MessageStore stub backed by a mutable list.
      *  Does not require a database connection.
      */
-    private class StubMessageStore extends MessageStore(() => null)
+    private class StubMessageStore extends MessageStore()
     {
         val appended: mutable.ListBuffer[Message] =
             mutable.ListBuffer.empty
@@ -47,7 +47,7 @@ class AgentLoopTest extends AnyFunSuite
 
         override def appendMessage(message: Message): Message =
         {
-            val persisted = message.copy(id = s"msg-${appended.size}")
+            val persisted = message.copy[scalasql.core.Sc](id = s"msg-${appended.size}")
             appended.append(persisted)
             persisted
         }
@@ -59,7 +59,7 @@ class AgentLoopTest extends AnyFunSuite
      *  In-memory RunStore stub that records every [[ToolRun]] inserted.
      *  Does not require a database connection.
      */
-    private class StubRunStore extends RunStore(() => null)
+    private class StubRunStore extends RunStore()
     {
         val runs: mutable.ListBuffer[ToolRun] = mutable.ListBuffer.empty
 
@@ -72,7 +72,7 @@ class AgentLoopTest extends AnyFunSuite
     /**
      *  SessionStore stub that accepts `updateLastResponseID` calls without touching a database.
      */
-    private class StubSessionStore extends agentica.session.SessionStore(() => null)
+    private class StubSessionStore extends agentica.session.SessionStore()
     {
         val lastResponseIds: mutable.ListBuffer[(String, String)] = mutable.ListBuffer.empty
         val cleared: mutable.ListBuffer[String] = mutable.ListBuffer.empty
@@ -89,7 +89,7 @@ class AgentLoopTest extends AnyFunSuite
     /**
      *  TokenAccounting stub that counts calls without touching a database.
      */
-    private class StubTokenAccounting extends TokenAccounting(null.asInstanceOf[RunStore])
+    private class StubTokenAccounting extends TokenAccounting(new RunStore())
     {
         var recordCount = 0
         override def record(traceId: String, sessionId: String, llmResponse: LLMResponse): Unit =
@@ -168,13 +168,13 @@ class AgentLoopTest extends AnyFunSuite
         None,
         messageStore,
         runStore,
-        new AgentTurnStore(null) { override def insert(t: AgentTurn): Unit = () },
+        new AgentTurnStore() { override def insert(t: AgentTurn): Unit = () },
         accounting,
         shell,
         settings,
-        null.asInstanceOf[ScopeStore],
-        null.asInstanceOf[MemoryStore],
-        null.asInstanceOf[agentica.session.SessionStore]
+        ScopeStore.Empty,
+        MemoryStore.Empty,
+        new SessionStore()
     )
     {
         // Note: buildCtx override removed since AgentLoop now uses shared context
@@ -890,13 +890,13 @@ class AgentLoopTest extends AnyFunSuite
         None,
         msgStore,
         rsStore,
-        new AgentTurnStore(null) { override def insert(t: AgentTurn): Unit = () },
+        new AgentTurnStore() { override def insert(t: AgentTurn): Unit = () },
         acct,
         shell,
         settings,
         allGrantsScopeStore,
         noopMemoryStore,
-        null.asInstanceOf[agentica.session.SessionStore]
+        new SessionStore()
     )
     // Intentionally no buildCtx override — exercises the real implementation.
 
@@ -944,7 +944,7 @@ class AgentLoopTest extends AnyFunSuite
     /**
      *  AgentTurnStore stub that records every inserted [[AgentTurn]] in memory.
      */
-    private class StubAgentTurnStore extends AgentTurnStore(null)
+    private class StubAgentTurnStore extends AgentTurnStore()
     {
         val inserted: mutable.ListBuffer[AgentTurn] = mutable.ListBuffer.empty
 
@@ -979,9 +979,9 @@ class AgentLoopTest extends AnyFunSuite
             accounting,
             shell,
             settings,
-            null.asInstanceOf[ScopeStore],
-            null.asInstanceOf[MemoryStore],
-            null.asInstanceOf[agentica.session.SessionStore]
+            ScopeStore.Empty,
+            MemoryStore.Empty,
+            new SessionStore()
         ) {
             // Note: buildCtx override removed since AgentLoop now uses shared context
             // Test dependencies are injected through the constructor parameters
@@ -1395,12 +1395,12 @@ class AgentLoopTest extends AnyFunSuite
             None,
             store,
             new StubRunStore(),
-            new AgentTurnStore(null) { override def insert(t: AgentTurn): Unit = () },
+            new AgentTurnStore() { override def insert(t: AgentTurn): Unit = () },
             new StubTokenAccounting(),
             shell,
             responsesSettings,
-            null.asInstanceOf[ScopeStore],
-            null.asInstanceOf[agentica.session.MemoryStore],
+            ScopeStore.Empty,
+            MemoryStore.Empty,
             sessionStore
         )
     }
@@ -1493,7 +1493,7 @@ class AgentLoopTest extends AnyFunSuite
     }
 
     test("streamResponses: session with existing lastResponseId threads it into first call") {
-        val sessionWithPriorId = session.copy(lastResponseId = Some("prior-resp-xyz"))
+        val sessionWithPriorId = session.copy[scalasql.core.Sc](lastResponseId = Some("prior-resp-xyz"))
         val provider           = CapturingResponsesProvider(List(ScriptedResponse("Answer.")))
         val loop               = makeLoopWithCapturing(provider)
 
@@ -1509,7 +1509,7 @@ class AgentLoopTest extends AnyFunSuite
     test("streamResponses: warm continuation first call sends only user message") {
         // When a prior response ID exists, the server already has context.
         // Only the new user message should be sent as a single-element list.
-        val sessionWithPriorId = session.copy(lastResponseId = Some("prior-resp-xyz"))
+        val sessionWithPriorId = session.copy[scalasql.core.Sc](lastResponseId = Some("prior-resp-xyz"))
         val provider           = CapturingResponsesProvider(List(ScriptedResponse("Answer.")))
         val loop               = makeLoopWithCapturing(provider)
 
@@ -1559,12 +1559,12 @@ class AgentLoopTest extends AnyFunSuite
             None,
             new StubMessageStore(),
             new StubRunStore(),
-            new AgentTurnStore(null) { override def insert(t: AgentTurn): Unit = () },
+            new AgentTurnStore() { override def insert(t: AgentTurn): Unit = () },
             new StubTokenAccounting(),
             new EchoVirtualShell(),
             responsesSettings,
-            null.asInstanceOf[ScopeStore],
-            null.asInstanceOf[agentica.session.MemoryStore],
+            ScopeStore.Empty,
+            MemoryStore.Empty,
             new StubSessionStore()
         )
 
@@ -1595,12 +1595,12 @@ class AgentLoopTest extends AnyFunSuite
             None,
             new StubMessageStore(),
             new StubRunStore(),
-            new AgentTurnStore(null) { override def insert(t: AgentTurn): Unit = () },
+            new AgentTurnStore() { override def insert(t: AgentTurn): Unit = () },
             new StubTokenAccounting(),
             new EchoVirtualShell(),
             chatSettings,
-            null.asInstanceOf[ScopeStore],
-            null.asInstanceOf[agentica.session.MemoryStore],
+            ScopeStore.Empty,
+            MemoryStore.Empty,
             new StubSessionStore()
         )
 
@@ -1631,12 +1631,12 @@ class AgentLoopTest extends AnyFunSuite
             None,
             store,
             new StubRunStore(),
-            new AgentTurnStore(null) { override def insert(t: AgentTurn): Unit = () },
+            new AgentTurnStore() { override def insert(t: AgentTurn): Unit = () },
             new StubTokenAccounting(),
             shell,
             defaultSettings,
-            null.asInstanceOf[ScopeStore],
-            null.asInstanceOf[MemoryStore],
+            ScopeStore.Empty,
+            MemoryStore.Empty,
             new StubSessionStore(),
             searchIndex = agentica.search.SearchIndexDisabled,
             otelTracer = tracer
@@ -1892,8 +1892,8 @@ class AgentLoopTest extends AnyFunSuite
             new StubTokenAccounting(),
             shell,
             defaultSettings,
-            null.asInstanceOf[ScopeStore],
-            null.asInstanceOf[MemoryStore],
+            ScopeStore.Empty,
+            MemoryStore.Empty,
             new StubSessionStore()
         )
 
@@ -1923,12 +1923,12 @@ class AgentLoopTest extends AnyFunSuite
             None,
             new StubMessageStore(),
             new StubRunStore(),
-            new AgentTurnStore(null) { override def insert(t: AgentTurn): Unit = () },
+            new AgentTurnStore() { override def insert(t: AgentTurn): Unit = () },
             new StubTokenAccounting(),
             new EchoVirtualShell(),
             settings,
-            null.asInstanceOf[ScopeStore],
-            null.asInstanceOf[MemoryStore],
+            ScopeStore.Empty,
+            MemoryStore.Empty,
             store,
             searchIndex = agentica.search.SearchIndexDisabled
         )
@@ -1997,7 +1997,7 @@ class AgentLoopTest extends AnyFunSuite
         }
         val store = new StubSessionStore()
         val loop  = makeLoopWithStore(provider, store, AppSettings(apiMode = APIMode.Responses))
-        val stale = session.copy(lastResponseId = Some("resp-stale"))
+        val stale = session.copy[scalasql.core.Sc](lastResponseId = Some("resp-stale"))
 
         loop.run(stale, Nil, userMsg, "stale-1", new AtomicBoolean(false),
             new PermissionCoordinator("stale-1"), emitToken = _ => (), emitEvent = _ => ())

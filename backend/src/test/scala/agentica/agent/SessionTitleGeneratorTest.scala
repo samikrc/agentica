@@ -12,7 +12,7 @@ import org.scalatest.funsuite.AnyFunSuite
 class SessionTitleGeneratorTest extends AnyFunSuite
 {
     /** Token accounting stub that counts title-call records without a database. */
-    private class RecordingAccounting extends TokenAccounting(null.asInstanceOf[RunStore])
+    private class RecordingAccounting extends TokenAccounting(new RunStore())
     {
         var records: Int = 0
 

@@ -50,7 +50,7 @@ class PermissionTargetsTest extends AnyFunSuite
             traceId         = "perm-targets-test",
             scopeStore      = allGrants,
             scratchpad      = SessionScratchpad(),
-            memoryStore     = null.asInstanceOf[MemoryStore],
+            memoryStore     = MemoryStore.Empty,
             llmProvider     = provider,
             vlmProvider     = vlm,
             onEvent         = (_: AgentEvent) => (),
