@@ -88,7 +88,7 @@ class ToolMiddlewareTest extends AnyFunSuite
             traceId         = "middleware-test",
             scopeStore      = allGrants,
             scratchpad      = SessionScratchpad(),
-            memoryStore     = null.asInstanceOf[MemoryStore],
+            memoryStore     = MemoryStore.Empty,
             llmProvider     = nullProvider,
             vlmProvider     = None,
             onEvent         = (_: AgentEvent) => (),

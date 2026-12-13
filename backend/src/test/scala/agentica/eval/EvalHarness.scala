@@ -711,7 +711,7 @@ object EvalHarness
     /**
      *  Captures messages appended during an agent run.
      */
-    private class CapturingMessageStore extends MessageStore(() => null)
+    private class CapturingMessageStore extends MessageStore()
     {
         val appended: mutable.ListBuffer[Message] = mutable.ListBuffer.empty
 
@@ -730,7 +730,7 @@ object EvalHarness
 
         override def appendMessage(message: Message): Message =
         {
-            val persisted = message.copy(id = s"msg-${appended.size}")
+            val persisted = message.copy[scalasql.core.Sc](id = s"msg-${appended.size}")
             appended.append(persisted)
             persisted
         }
@@ -742,7 +742,7 @@ object EvalHarness
     /**
      *  Captures tool runs without persisting them.
      */
-    private class CapturingRunStore extends RunStore(() => null)
+    private class CapturingRunStore extends RunStore()
     {
         private val runs: mutable.ListBuffer[ToolRun] = mutable.ListBuffer.empty
 
@@ -777,7 +777,7 @@ object EvalHarness
      *  implementation persists to `token_usage`; evals have no RunStore, so
      *  records accumulate in memory instead.
      */
-    private class CapturingTokenAccounting extends TokenAccounting(null.asInstanceOf[RunStore])
+    private class CapturingTokenAccounting extends TokenAccounting(new RunStore())
     {
         private val buf = scala.collection.mutable.ListBuffer.empty[LLMCallMetrics]
 
@@ -838,7 +838,7 @@ object EvalHarness
      *  In-memory session store that records response IDs so a sweep can thread
      *  Responses API state across questions the way the production server does.
      */
-    private class StubSessionStore extends SessionStore(() => null)
+    private class StubSessionStore extends SessionStore()
     {
         private val ids = mutable.Map.empty[String, String]
 
@@ -859,7 +859,7 @@ object EvalHarness
     /**
      *  In-memory AgentTurn store that retains turn metadata for eval measurement.
      */
-    private class CapturingAgentTurnStore extends AgentTurnStore(null)
+    private class CapturingAgentTurnStore extends AgentTurnStore()
     {
         private val turns = mutable.ListBuffer.empty[AgentTurn]
 
@@ -2544,7 +2544,7 @@ object EvalHarness
             // Responses API id recorded by the previous turn is carried forward.
             agent.messageStore.append(session.id, MessageRole.User, questionPrompt(q.question, mdRelPath))
             val history   = agent.messageStore.listForSession(session.id).dropRight(1)
-            val refreshed = session.copy(lastResponseId = agent.sessionStore.lastResponseId(session.id))
+            val refreshed = session.copy[scalasql.core.Sc](lastResponseId = agent.sessionStore.lastResponseId(session.id))
             val tr = answerQuestionWithRetry(q.question, mdRelPath, agent, refreshed, history,
                 questionTimeoutMs, retryDelayMs)
             log(s"  A (shared, elapsed=${System.currentTimeMillis() - t0}ms): ${tr.actual.take(200).replaceAll("\\s+", " ")}")

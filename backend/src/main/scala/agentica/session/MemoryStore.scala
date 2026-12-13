@@ -1,7 +1,8 @@
 package agentica.session
 
-import java.sql.Connection
+import agentica.dal.MemoryEntry as MemoryEntryRow
 import java.time.Instant
+import scalasql.dialects.SqliteDialect.*
 
 /**
  *  Persistence contract for session-scoped key-value memory entries.
@@ -50,23 +51,50 @@ trait MemoryStore
 }
 
 /**
- *  JDBC-backed implementation of [[MemoryStore]].
- *  Uses raw JDBC via the supplied connection factory; all operations are synchronous.
- *  @param conn  Factory function that returns a pooled JDBC connection.
+ *  Test-support instances of [[MemoryStore]].
  */
-class MemoryStoreImpl(conn: () => Connection) extends MemoryStore
+object MemoryStore
 {
+    /**
+     *  Fail-fast [[MemoryStore]] placeholder for tests that never exercise memory.
+     *  Every operation throws immediately so accidental use surfaces as a clear
+     *  error rather than a null-pointer failure deep inside the code under test.
+     */
+    object Empty extends MemoryStore
+    {
+        private def fail(): Nothing = throw new IllegalStateException(
+            "MemoryStore.Empty is a test placeholder; provide a real or stub store")
+
+        override def init(): Unit = fail()
+        override def set(sessionId: String, key: String, value: String): MemoryEntry = fail()
+        override def get(sessionId: String, key: String): Option[MemoryEntry] = fail()
+        override def list(sessionId: String): List[MemoryEntry] = fail()
+        override def deleteForSession(sessionId: String): Unit = fail()
+    }
+}
+
+/**
+ *  ScalaSQL-backed implementation of [[MemoryStore]].
+ *  Uses typed queries over a pooled connection; all operations are synchronous.
+ *  @param dbm  Database access coordinator supplying per-operation connections.
+ */
+class MemoryStoreImpl(private val dbm: agentica.dal.DBManager) extends MemoryStore
+{
+    /**
+     *  Compatibility constructor adapting a legacy connection factory.
+     *  Test stubs that override every method may pass `() => null`; the factory
+     *  is only invoked lazily when a real database operation runs.
+     *  @param conn  Factory function that returns a pooled JDBC connection.
+     */
+    def this(conn: () => java.sql.Connection) = this(agentica.dal.DBManager.forConnectionFactory(conn))
 
     /**
      *  Creates the `memory_entries` table if it does not already exist.
      */
     def init(): Unit =
     {
-        val c  = conn()
-        try
-        {
-            val st = c.createStatement()
-            st.execute("""
+        dbm.withDb { db =>
+            db.updateRaw("""
                 CREATE TABLE IF NOT EXISTS memory_entries (
                     session_id  TEXT NOT NULL,
                     key         TEXT NOT NULL,
@@ -76,11 +104,6 @@ class MemoryStoreImpl(conn: () => Connection) extends MemoryStore
                     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
                 )
             """)
-            st.close()
-        }
-        finally
-        {
-            c.close()
         }
     }
 
@@ -93,26 +116,19 @@ class MemoryStoreImpl(conn: () => Connection) extends MemoryStore
      */
     def set(sessionId: String, key: String, value: String): MemoryEntry =
     {
-        val now   = Instant.now().toString
-        val entry = MemoryEntry(sessionId = sessionId, key = key, value = value, updatedAt = now)
-        val c     = conn()
-        try
-        {
-            val ps = c.prepareStatement("""
-                INSERT INTO memory_entries (session_id, key, value, updated_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(session_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-            """)
-            ps.setString(1, sessionId)
-            ps.setString(2, key)
-            ps.setString(3, value)
-            ps.setString(4, now)
-            ps.executeUpdate()
-            ps.close()
-        }
-        finally
-        {
-            c.close()
+        val entry = MemoryEntry(sessionId = sessionId, key = key, value = value, updatedAt = Instant.now().toString)
+        dbm.withDb { db =>
+            db.run(
+                MemoryEntryRow.insert.columns(
+                    _.sessionId := entry.sessionId,
+                    _.key       := entry.key,
+                    _.value     := entry.value,
+                    _.updatedAt := entry.updatedAt
+                ).onConflictUpdate(_.sessionId, _.key)(
+                    _.value     := entry.value,
+                    _.updatedAt := entry.updatedAt
+                )
+            )
         }
         entry
     }
@@ -124,38 +140,9 @@ class MemoryStoreImpl(conn: () => Connection) extends MemoryStore
      *  @return           [[Some]] if the key exists, [[None]] otherwise.
      */
     def get(sessionId: String, key: String): Option[MemoryEntry] =
-    {
-        val c  = conn()
-        try
-        {
-            val ps = c.prepareStatement(
-                "SELECT * FROM memory_entries WHERE session_id = ? AND key = ?"
-            )
-            ps.setString(1, sessionId)
-            ps.setString(2, key)
-            val rs = ps.executeQuery()
-            val result = if (rs.next())
-            {
-                Some(MemoryEntry(
-                    sessionId = rs.getString("session_id"),
-                    key       = rs.getString("key"),
-                    value     = rs.getString("value"),
-                    updatedAt = rs.getString("updated_at")
-                ))
-            }
-            else
-            {
-                None
-            }
-            rs.close()
-            ps.close()
-            result
+        dbm.withDb { db =>
+            db.run(MemoryEntryRow.select.filter(e => e.sessionId === sessionId && e.key === key)).headOption
         }
-        finally
-        {
-            c.close()
-        }
-    }
 
     /**
      *  Lists all entries for the given session, ordered by key ascending.
@@ -163,52 +150,16 @@ class MemoryStoreImpl(conn: () => Connection) extends MemoryStore
      *  @return           All [[MemoryEntry]] records for the session.
      */
     def list(sessionId: String): List[MemoryEntry] =
-    {
-        val c   = conn()
-        try
-        {
-            val ps  = c.prepareStatement(
-                "SELECT * FROM memory_entries WHERE session_id = ? ORDER BY key ASC"
-            )
-            ps.setString(1, sessionId)
-            val rs  = ps.executeQuery()
-            val buf = scala.collection.mutable.ListBuffer.empty[MemoryEntry]
-            while rs.next() do
-            {
-                buf += MemoryEntry(
-                    sessionId = rs.getString("session_id"),
-                    key       = rs.getString("key"),
-                    value     = rs.getString("value"),
-                    updatedAt = rs.getString("updated_at")
-                )
-            }
-            rs.close()
-            ps.close()
-            buf.toList
+        dbm.withDb { db =>
+            db.run(MemoryEntryRow.select.filter(_.sessionId === sessionId).sortBy(_.key).asc).toList
         }
-        finally
-        {
-            c.close()
-        }
-    }
 
     /**
      *  Removes all memory entries owned by the given session.
      *  @param sessionId  Session whose entries should be purged.
      */
     def deleteForSession(sessionId: String): Unit =
-    {
-        val c  = conn()
-        try
-        {
-            val ps = c.prepareStatement("DELETE FROM memory_entries WHERE session_id = ?")
-            ps.setString(1, sessionId)
-            ps.executeUpdate()
-            ps.close()
+        dbm.withDb { db =>
+            db.run(MemoryEntryRow.delete(_.sessionId === sessionId))
         }
-        finally
-        {
-            c.close()
-        }
-    }
 }

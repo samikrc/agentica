@@ -89,7 +89,7 @@ class FilesReadToMarkdownTest extends AnyFunSuite
             traceId         = "read-to-md-test",
             scopeStore      = scopeStore,
             scratchpad      = SessionScratchpad(),
-            memoryStore     = null,
+            memoryStore     = MemoryStore.Empty,
             llmProvider     = provider,
             vlmProvider     = vlm,
             onEvent         = e =>

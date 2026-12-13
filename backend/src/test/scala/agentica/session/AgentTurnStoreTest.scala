@@ -164,9 +164,9 @@ class AgentTurnStoreTest extends AnyFunSuite with BeforeAndAfterEach
     }
 
     test("listForSession returns turns ordered by timestamp ascending") {
-        store.insert(turn("t-late",  "sess-1").copy(timestamp = "2024-01-01T02:00:00Z"))
-        store.insert(turn("t-early", "sess-1").copy(timestamp = "2024-01-01T00:00:00Z"))
-        store.insert(turn("t-mid",   "sess-1").copy(timestamp = "2024-01-01T01:00:00Z"))
+        store.insert(turn("t-late",  "sess-1").copy[scalasql.core.Sc](timestamp = "2024-01-01T02:00:00Z"))
+        store.insert(turn("t-early", "sess-1").copy[scalasql.core.Sc](timestamp = "2024-01-01T00:00:00Z"))
+        store.insert(turn("t-mid",   "sess-1").copy[scalasql.core.Sc](timestamp = "2024-01-01T01:00:00Z"))
 
         val ids = store.listForSession("sess-1").map(_.id)
         assert(ids == List("t-early", "t-mid", "t-late"))
@@ -211,9 +211,9 @@ class AgentTurnStoreTest extends AnyFunSuite with BeforeAndAfterEach
         st.close()
 
         // Insert agent turns with timestamps
-        store.insert(turn("t-early", "sess-1").copy(timestamp = "2024-01-01T00:30:00Z"))
-        store.insert(turn("t-mid", "sess-1").copy(timestamp = "2024-01-01T01:30:00Z"))
-        store.insert(turn("t-late", "sess-1").copy(timestamp = "2024-01-01T02:30:00Z"))
+        store.insert(turn("t-early", "sess-1").copy[scalasql.core.Sc](timestamp = "2024-01-01T00:30:00Z"))
+        store.insert(turn("t-mid", "sess-1").copy[scalasql.core.Sc](timestamp = "2024-01-01T01:30:00Z"))
+        store.insert(turn("t-late", "sess-1").copy[scalasql.core.Sc](timestamp = "2024-01-01T02:30:00Z"))
         assert(store.listForSession("sess-1").size == 3)
 
         // Delete turns after msg-2 (timestamp 01:00:00)
@@ -230,8 +230,8 @@ class AgentTurnStoreTest extends AnyFunSuite with BeforeAndAfterEach
         st.execute("INSERT INTO messages (id, session_id, role, content, timestamp) VALUES ('msg-2', 'sess-1', 'assistant', 'Second', '2024-01-01T01:00:00Z')")
         st.close()
 
-        store.insert(turn("t-1", "sess-1").copy(timestamp = "2024-01-01T00:30:00Z"))
-        store.insert(turn("t-2", "sess-1").copy(timestamp = "2024-01-01T01:30:00Z"))
+        store.insert(turn("t-1", "sess-1").copy[scalasql.core.Sc](timestamp = "2024-01-01T00:30:00Z"))
+        store.insert(turn("t-2", "sess-1").copy[scalasql.core.Sc](timestamp = "2024-01-01T01:30:00Z"))
         assert(store.listForSession("sess-1").size == 2)
 
         store.deleteAfter("sess-1", "msg-1")

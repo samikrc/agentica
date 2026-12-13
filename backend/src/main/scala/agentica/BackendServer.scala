@@ -14,7 +14,6 @@ import agentica.doc.{DocFontLoader, DocToolDetector}
 import agentica.tools.deps.DepsCheck
 import agentica.tools.files.{FilesList, FilesRead, FilesReadDOCXToMarkdown, FilesReadPDFToMarkdown, FilesReadPPTXToMarkdown, FilesSearch, FilesStat, FilesWrite}
 import agentica.tools.memory.{MemoryGet, MemoryList, MemorySet}
-import com.zaxxer.hikari.{HikariConfig, HikariDataSource}
 import java.net.ServerSocket
 import java.nio.file.{Path, Paths}
 
@@ -69,20 +68,16 @@ object BackendServer extends cask.Main
     override val host = sys.env.getOrElse("AGENTICA_HOST", "127.0.0.1")
 
     // --- Database setup ---
-    val hikariConfig = HikariConfig()
-    hikariConfig.setJdbcUrl(s"jdbc:sqlite:${AppDirs.dbPath}")
-    hikariConfig.setMaximumPoolSize(4)
-    hikariConfig.addDataSourceProperty("foreign_keys", "true")
-    val ds   = HikariDataSource(hikariConfig)
-    val conn = () => ds.getConnection()
+    val dbm  = agentica.dal.DBManager.forSqliteFile(AppDirs.dbPath.toString)
+    val conn = () => dbm.dataSource.getConnection()
 
-    val sessionStore   = SessionStore(conn)
-    val messageStore   = MessageStore(conn)
-    val runStore       = RunStore(conn)
-    val agentTurnStore = AgentTurnStore(conn)
+    val sessionStore   = SessionStore(dbm)
+    val messageStore   = MessageStore(dbm)
+    val runStore       = RunStore(dbm)
+    val agentTurnStore = AgentTurnStore(dbm)
     val settingsStore  = SettingsStore(AppDirs.settingsPath)
-    val memoryStore    = MemoryStoreImpl(conn)
-    val scopeStore     = ScopeStoreImpl(conn)
+    val memoryStore    = MemoryStoreImpl(dbm)
+    val scopeStore     = ScopeStoreImpl(dbm)
     val searchIndex    = SearchIndexImpl(conn)
 
     sessionStore.init()

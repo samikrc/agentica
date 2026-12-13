@@ -1,28 +1,36 @@
 package agentica.permissions
 
+import agentica.dal.DBManager
+import agentica.dal.PermissionGrant
 import java.sql.Connection
 import java.time.Instant
 import java.util.UUID
+import scalasql.core.SqlStr.SqlStringSyntax
+import scalasql.dialects.SqliteDialect.*
 
 /**
- *  JDBC-backed implementation of [[ScopeStore]].
+ *  ScalaSQL-backed implementation of [[ScopeStore]].
  *  Stores permission grants in the SQLite `permission_grants` table.
- *  All operations are synchronous and use a connection factory for thread safety.
- *  @param conn  Factory function that returns a JDBC connection.
+ *  All operations are synchronous and borrow a pooled connection per unit of work.
+ *  @param dbm  Database access coordinator supplying per-operation connections.
  */
-class ScopeStoreImpl(conn: () => Connection) extends ScopeStore
+class ScopeStoreImpl(private val dbm: DBManager) extends ScopeStore
 {
+    /**
+     *  Compatibility constructor adapting a legacy connection factory.
+     *  Test stubs that override every method may pass `() => null`; the factory
+     *  is only invoked lazily when a real database operation runs.
+     *  @param conn  Factory function that returns a JDBC connection.
+     */
+    def this(conn: () => Connection) = this(DBManager.forConnectionFactory(conn))
 
     /**
      *  Creates the `permission_grants` table if it does not already exist.
      */
     def init(): Unit =
     {
-        val c  = conn()
-        try
-        {
-            val st = c.createStatement()
-            st.execute("""
+        dbm.withDb { db =>
+            db.updateRaw("""
                 CREATE TABLE IF NOT EXISTS permission_grants (
                     id          TEXT PRIMARY KEY,
                     session_id  TEXT,
@@ -32,11 +40,6 @@ class ScopeStoreImpl(conn: () => Connection) extends ScopeStore
                     created_at  TEXT NOT NULL
                 )
             """)
-            st.close()
-        }
-        finally
-        {
-            c.close()
         }
     }
 
@@ -51,32 +54,17 @@ class ScopeStoreImpl(conn: () => Connection) extends ScopeStore
      */
     def hasGrant(sessionId: String, toolName: String, path: String): Boolean =
     {
-        val family    = toolName.split('_').headOption.getOrElse("") + "_*"
-        val c         = conn()
-        try
-        {
-            val ps = c.prepareStatement("""
-                SELECT path_prefix FROM permission_grants
-                WHERE (session_id = ? OR session_id IS NULL)
-                  AND (tool_set = ? OR tool_set = ?)
-            """)
-            ps.setString(1, sessionId)
-            ps.setString(2, toolName)
-            ps.setString(3, family)
-            val rs     = ps.executeQuery()
-            var found  = false
-            while rs.next() && !found do
-            {
-                val prefix = Option(rs.getString("path_prefix"))
-                found = prefix.forall(p => path.startsWith(p))
-            }
-            rs.close()
-            ps.close()
-            found
-        }
-        finally
-        {
-            c.close()
+        val family = toolName.split('_').headOption.getOrElse("") + "_*"
+        dbm.withDb { db =>
+            val prefixes = db.run(
+                PermissionGrant.select
+                    .filter(g =>
+                        (g.sessionId === Option(sessionId) || g.sessionId.isEmpty) &&
+                        (g.toolSet === toolName || g.toolSet === family)
+                    )
+                    .map(_.pathPrefix)
+            )
+            prefixes.exists(prefix => prefix.forall(p => path.startsWith(p)))
         }
     }
 
@@ -91,79 +79,53 @@ class ScopeStoreImpl(conn: () => Connection) extends ScopeStore
     {
         val sid = decision.ttl match
         {
-            case GrantTTL.Always => null
-            case _               => sessionId
+            case GrantTTL.Always => None
+            case _               => Some(sessionId)
         }
-        val c  = conn()
-        try
-        {
-            val ps = c.prepareStatement("""
-                INSERT INTO permission_grants (id, session_id, tool_set, path_prefix, ttl, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
-            """)
-            ps.setString(1, UUID.randomUUID().toString)
-            ps.setString(2, sid)
-            ps.setString(3, toolName)
-            ps.setString(4, decision.pathPrefix.orNull)
-            ps.setString(5, decision.ttl.toString)
-            ps.setString(6, Instant.now().toString)
-            ps.executeUpdate()
-            ps.close()
-        }
-        finally
-        {
-            c.close()
+        val grant = PermissionGrant[scalasql.core.Sc](
+            id         = UUID.randomUUID().toString,
+            sessionId  = sid,
+            toolSet    = toolName,
+            pathPrefix = decision.pathPrefix,
+            ttl        = decision.ttl,
+            createdAt  = Instant.now().toString
+        )
+        dbm.withDb { db =>
+            db.run(PermissionGrant.insert.columns(
+                _.id         := grant.id,
+                _.sessionId  := grant.sessionId,
+                _.toolSet    := grant.toolSet,
+                _.pathPrefix := grant.pathPrefix,
+                _.ttl        := grant.ttl,
+                _.createdAt  := grant.createdAt
+            ))
         }
     }
 
     /**
      *  Removes all `Once`-scoped grants consumed by this tool call.
      *  Called immediately after a successful `Once`-scoped execution.
+     *  Uses raw SQL because the column-concatenated LIKE predicate is outside
+     *  the typed DSL's scope.
      *  @param sessionId  Owning session.
      *  @param toolName   Canonical tool name.
      *  @param path       Absolute resolved path that was used.
      */
     def consumeOnce(sessionId: String, toolName: String, path: String): Unit =
-    {
-        val c  = conn()
-        try
-        {
-            val ps = c.prepareStatement("""
-                DELETE FROM permission_grants
-                WHERE session_id = ? AND tool_set = ? AND ttl = 'Once'
-                  AND (path_prefix IS NULL OR ? LIKE path_prefix || '%')
-            """)
-            ps.setString(1, sessionId)
-            ps.setString(2, toolName)
-            ps.setString(3, path)
-            ps.executeUpdate()
-            ps.close()
+        dbm.withDb { db =>
+            db.updateSql(
+                sql"""DELETE FROM permission_grants
+                      WHERE session_id = $sessionId AND tool_set = $toolName AND ttl = 'Once'
+                      AND (path_prefix IS NULL OR $path LIKE path_prefix || '%')"""
+            )
         }
-        finally
-        {
-            c.close()
-        }
-    }
 
     /**
      *  Removes all grants owned by the given session (called on session delete).
      *  @param sessionId  Session whose grants should be purged.
      */
     def deleteForSession(sessionId: String): Unit =
-    {
-        val c  = conn()
-        try
-        {
-            val ps = c.prepareStatement(
-                "DELETE FROM permission_grants WHERE session_id = ?"
-            )
-            ps.setString(1, sessionId)
-            ps.executeUpdate()
-            ps.close()
+        dbm.withDb { db =>
+            db.run(PermissionGrant.delete(_.sessionId === Option(sessionId)))
         }
-        finally
-        {
-            c.close()
-        }
-    }
 }

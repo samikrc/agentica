@@ -1,18 +1,34 @@
 package agentica.session
 
-import upickle.default.*
+import agentica.dal.DBManager
+import agentica.dal.AgentTurn as AgentTurnRow
+import agentica.dal.utils.JSONTypeMappers.given
 import java.sql.Connection
-import java.time.Instant
-import java.util.UUID
+import scalasql.core.SqlStr.SqlStringSyntax
+import scalasql.dialects.SqliteDialect.*
 
 /**
  *  Persistence layer for [[AgentTurn]] records.
  *  Each row represents one complete agent invocation, with its ordered trajectory of
  *  intermediate LLM responses and tool dispatches serialised as a JSON array in `steps`.
- *  @param conn  Factory function returning a pooled JDBC connection.
+ *  @param dbm  Database access coordinator supplying per-operation connections.
  */
-class AgentTurnStore(conn: () => Connection)
+class AgentTurnStore(private val dbm: DBManager)
 {
+    /**
+     *  Compatibility constructor adapting a legacy connection factory.
+     *  Test stubs that override every method may pass `() => null`; the factory
+     *  is only invoked lazily when a real database operation runs.
+     *  @param conn  Factory function returning a pooled JDBC connection.
+     */
+    def this(conn: () => Connection) = this(DBManager.forConnectionFactory(conn))
+
+    /**
+     *  No-database constructor for test stubs that override every method they use.
+     *  Any real database operation attempted on such an instance fails fast.
+     */
+    def this() = this(() => throw new IllegalStateException(
+        "test-stub store has no database; override the methods under test"))
 
     /**
      *  Creates the `agent_turns` table if it does not already exist.
@@ -20,11 +36,8 @@ class AgentTurnStore(conn: () => Connection)
      */
     def init(): Unit =
     {
-        val c  = conn()
-        try
-        {
-            val st = c.createStatement()
-            st.execute("""
+        dbm.withDb { db =>
+            db.updateRaw("""
                 CREATE TABLE IF NOT EXISTS agent_turns (
                     id                TEXT PRIMARY KEY,
                     session_id        TEXT NOT NULL,
@@ -37,88 +50,37 @@ class AgentTurnStore(conn: () => Connection)
                     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
                 )
             """)
-            val columns = scala.collection.mutable.Set.empty[String]
-            val rs = st.executeQuery("PRAGMA table_info(agent_turns)")
-            while rs.next() do columns += rs.getString("name")
-            rs.close()
-            if (!columns.contains("metadata")) st.execute("ALTER TABLE agent_turns ADD COLUMN metadata TEXT NOT NULL DEFAULT '{}'")
-            st.close()
         }
-        finally { c.close() }
     }
 
     /**
      *  Persists a completed [[AgentTurn]].
-     *  Steps are serialised to JSON using upickle before storage.
+     *  Steps and metadata are serialised to JSON transparently by their type mappings.
      *  @param turn  The completed agent turn to store.
      */
     def insert(turn: AgentTurn): Unit =
-    {
-        val stepsJson    = write(turn.steps)
-        val metadataJson = write(turn.metadata)
-        val c  = conn()
-        val ps = c.prepareStatement(
-            "INSERT INTO agent_turns (id, session_id, user_msg_id, assistant_msg_id, steps, trace_id, timestamp, metadata) VALUES (?,?,?,?,?,?,?,?)"
-        )
-        try
-        {
-            ps.setString(1, turn.id)
-            ps.setString(2, turn.sessionId)
-            ps.setString(3, turn.userMsgId)
-            ps.setString(4, turn.assistantMsgId)
-            ps.setString(5, stepsJson)
-            ps.setString(6, turn.traceId)
-            ps.setString(7, turn.timestamp)
-            ps.setString(8, metadataJson)
-            ps.executeUpdate()
+        dbm.withDb { db =>
+            db.run(AgentTurnRow.insert.columns(
+                _.id             := turn.id,
+                _.sessionId      := turn.sessionId,
+                _.userMsgId      := turn.userMsgId,
+                _.assistantMsgId := turn.assistantMsgId,
+                _.steps          := turn.steps,
+                _.traceId        := turn.traceId,
+                _.timestamp      := turn.timestamp,
+                _.metadata       := turn.metadata
+            ))
         }
-        finally
-        {
-            ps.close()
-            c.close()
-        }
-    }
 
     /**
      *  Returns all agent turns for a session ordered by `timestamp` ascending.
-     *  Steps are deserialised from JSON using upickle.
      *  @param sessionId  Session identifier.
      *  @return           Ordered list of [[AgentTurn]] records.
      */
     def listForSession(sessionId: String): List[AgentTurn] =
-    {
-        val c  = conn()
-        val ps = c.prepareStatement(
-            "SELECT * FROM agent_turns WHERE session_id = ? ORDER BY timestamp ASC"
-        )
-        try
-        {
-            ps.setString(1, sessionId)
-            val rs  = ps.executeQuery()
-            val buf = scala.collection.mutable.ListBuffer.empty[AgentTurn]
-            while rs.next() do
-            {
-                val steps = read[List[AgentTurnStep]](rs.getString("steps"))
-                buf += AgentTurn(
-                    id             = rs.getString("id"),
-                    sessionId      = rs.getString("session_id"),
-                    userMsgId      = rs.getString("user_msg_id"),
-                    assistantMsgId = rs.getString("assistant_msg_id"),
-                    steps          = steps,
-                    traceId        = rs.getString("trace_id"),
-                    timestamp      = rs.getString("timestamp"),
-                    metadata       = read[Map[String, String]](rs.getString("metadata"))
-                )
-            }
-            rs.close()
-            buf.toList
+        dbm.withDb { db =>
+            db.run(AgentTurnRow.select.filter(_.sessionId === sessionId).sortBy(_.timestamp).asc).toList
         }
-        finally
-        {
-            ps.close()
-            c.close()
-        }
-    }
 
     /**
      *  Deletes all agent turns that belong to messages strictly after `fromMessageId`.
@@ -126,32 +88,20 @@ class AgentTurnStore(conn: () => Connection)
      *  because they were produced as part of `fromMessageId`'s exchange.
      *  If `fromMessageId` is the last message in the session nothing is deleted.
      *  This is used for the restart functionality to truncate conversation history.
+     *  Uses raw SQL because the correlated subqueries are outside the typed DSL's scope.
      *  @param sessionId      Session identifier.
      *  @param fromMessageId  Anchor message; turns up to and including this window are kept.
      */
     def deleteAfter(sessionId: String, fromMessageId: String): Unit =
-    {
-        val c  = conn()
-        val ps = c.prepareStatement(
-            """DELETE FROM agent_turns
-               WHERE session_id = ?
-               AND timestamp >= (
-                   SELECT MIN(timestamp) FROM messages
-                   WHERE session_id = ?
-                   AND timestamp > (SELECT timestamp FROM messages WHERE id = ?)
-               )"""
-        )
-        try
-        {
-            ps.setString(1, sessionId)
-            ps.setString(2, sessionId)
-            ps.setString(3, fromMessageId)
-            ps.executeUpdate()
+        dbm.withDb { db =>
+            db.updateSql(
+                sql"""DELETE FROM agent_turns
+                      WHERE session_id = $sessionId
+                      AND timestamp >= (
+                          SELECT MIN(timestamp) FROM messages
+                          WHERE session_id = $sessionId
+                          AND timestamp > (SELECT timestamp FROM messages WHERE id = $fromMessageId)
+                      )"""
+            )
         }
-        finally
-        {
-            ps.close()
-            c.close()
-        }
-    }
 }

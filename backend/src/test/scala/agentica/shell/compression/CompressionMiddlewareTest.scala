@@ -52,7 +52,7 @@ class CompressionMiddlewareTest extends AnyFunSuite
             traceId         = "compression-test",
             scopeStore      = allGrants,
             scratchpad      = scratchpad,
-            memoryStore     = null.asInstanceOf[MemoryStore],
+            memoryStore     = MemoryStore.Empty,
             llmProvider     = nullProvider,
             vlmProvider     = None,
             onEvent         = (_: AgentEvent) => (),

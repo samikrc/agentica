@@ -35,7 +35,7 @@ class FilesReadScratchpadTest extends AnyFunSuite
             traceId         = "scratchpad-bug-test",
             scopeStore      = noGrants,
             scratchpad      = scratchpad,
-            memoryStore     = null,
+            memoryStore     = MemoryStore.Empty,
             llmProvider     = null,
             vlmProvider     = None,
             onEvent         = _ => (),

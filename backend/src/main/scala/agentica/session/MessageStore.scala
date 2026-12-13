@@ -1,44 +1,53 @@
 package agentica.session
 
+import agentica.dal.DBManager
+import agentica.dal.Message as MessageRow
+import agentica.dal.utils.JSONTypeMappers.given
 import java.sql.Connection
 import java.time.Instant
 import java.util.UUID
+import scalasql.core.SqlStr.SqlStringSyntax
+import scalasql.dialects.SqliteDialect.*
 
 /** Persistence layer for [[Message]] records.
- *  Uses raw JDBC via the supplied connection factory; all operations are synchronous.
- *  @param conn  Factory function that returns a pooled JDBC connection.
+ *  Uses ScalaSQL typed queries over a pooled connection; all operations are synchronous.
+ *  @param dbm  Database access coordinator supplying per-operation connections.
  */
-class MessageStore(conn: () => Connection)
+class MessageStore(private val dbm: DBManager)
 {
+    /**
+     *  Compatibility constructor adapting a legacy connection factory.
+     *  Test stubs that override every method may pass `() => null`; the factory
+     *  is only invoked lazily when a real database operation runs.
+     *  @param conn  Factory function that returns a pooled JDBC connection.
+     */
+    def this(conn: () => Connection) = this(DBManager.forConnectionFactory(conn))
+
+    /**
+     *  No-database constructor for test stubs that override every method they use.
+     *  Any real database operation attempted on such an instance fails fast.
+     */
+    def this() = this(() => throw new IllegalStateException(
+        "test-stub store has no database; override the methods under test"))
 
     /** Creates the `messages` table if it does not already exist. */
     def init(): Unit =
     {
-        val c  = conn()
-        try
-        {
-        val st = c.createStatement()
-        st.execute("""
-            CREATE TABLE IF NOT EXISTS messages (
-                id          TEXT PRIMARY KEY,
-                session_id  TEXT NOT NULL,
-                role        TEXT NOT NULL,
-                content     TEXT NOT NULL,
-                timestamp   TEXT NOT NULL,
-                attachments   TEXT NOT NULL DEFAULT '[]',
-                tool_call_id  TEXT,
-                tool_calls    TEXT,
-                FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
-            )
-        """)
-        val columns = scala.collection.mutable.Set.empty[String]
-        val rs = st.executeQuery("PRAGMA table_info(messages)")
-        while rs.next() do columns += rs.getString("name")
-        rs.close()
-        if (!columns.contains("tool_call_id")) st.execute("ALTER TABLE messages ADD COLUMN tool_call_id TEXT")
-        if (!columns.contains("tool_calls")) st.execute("ALTER TABLE messages ADD COLUMN tool_calls TEXT")
-        st.close()
-        } finally { c.close() }
+        dbm.withDb { db =>
+            db.updateRaw("""
+                CREATE TABLE IF NOT EXISTS messages (
+                    id            TEXT PRIMARY KEY,
+                    session_id    TEXT NOT NULL,
+                    role          TEXT NOT NULL,
+                    content       TEXT NOT NULL,
+                    timestamp     TEXT NOT NULL,
+                    attachments   TEXT NOT NULL DEFAULT '[]',
+                    tool_call_id  TEXT,
+                    tool_calls    TEXT,
+                    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+                )
+            """)
+        }
     }
 
     /**
@@ -58,126 +67,84 @@ class MessageStore(conn: () => Connection)
             attachments = Nil
         ))
 
-    /** Persists a complete message, including native tool-call correlation metadata. */
+    /**
+     *  Persists a complete message, including native tool-call correlation metadata.
+     *  Generates a UUID and timestamp when the incoming message does not carry them.
+     *  @param message  The message to persist.
+     *  @return         The persisted [[Message]] with its final id and timestamp.
+     */
     def appendMessage(message: Message): Message =
     {
-        val msg = message.copy(
+        val msg = message.copy[scalasql.core.Sc](
             id        = if (message.id.nonEmpty) message.id else UUID.randomUUID().toString,
             timestamp = if (message.timestamp.nonEmpty) message.timestamp else Instant.now().toString
         )
-        val c  = conn()
-        val ps = c.prepareStatement(
-            "INSERT INTO messages (id, session_id, role, content, timestamp, attachments, tool_call_id, tool_calls) " +
-            "VALUES (?,?,?,?,?,?,?,?)"
-        )
-        ps.setString(1, msg.id)
-        ps.setString(2, msg.sessionId)
-        ps.setString(3, msg.role.value)
-        ps.setString(4, msg.content)
-        ps.setString(5, msg.timestamp)
-        ps.setString(6, upickle.default.write(msg.attachments))
-        ps.setString(7, msg.toolCallId.orNull)
-        ps.setString(8, msg.toolCallsJson.orNull)
-        ps.executeUpdate()
-        ps.close()
-        c.close()
+        dbm.withDb { db =>
+            db.run(MessageRow.insert.columns(
+                _.id            := msg.id,
+                _.sessionId     := msg.sessionId,
+                _.role          := msg.role,
+                _.content       := msg.content,
+                _.timestamp     := msg.timestamp,
+                _.attachments   := msg.attachments,
+                _.toolCallId    := msg.toolCallId,
+                _.toolCallsJson := msg.toolCallsJson
+            ))
+        }
         msg
     }
 
     /** Returns all messages for a session ordered by `timestamp` ascending.
      *  @param sessionId  Session identifier.
+     *  @return           Ordered list of [[Message]] records.
      */
     def listForSession(sessionId: String): List[Message] =
-    {
-        val c   = conn()
-        val ps  = c.prepareStatement(
-            "SELECT * FROM messages WHERE session_id = ? ORDER BY timestamp ASC"
-        )
-        ps.setString(1, sessionId)
-        val rs  = ps.executeQuery()
-        val buf = scala.collection.mutable.ListBuffer.empty[Message]
-        while rs.next() do
-        {
-            buf += Message(
-                id          = rs.getString("id"),
-                sessionId   = rs.getString("session_id"),
-                role        = MessageRole.unsafe(rs.getString("role")),
-                content     = rs.getString("content"),
-                timestamp     = rs.getString("timestamp"),
-                attachments   = upickle.default.read[List[String]](rs.getString("attachments")),
-                toolCallId    = Option(rs.getString("tool_call_id")),
-                toolCallsJson = Option(rs.getString("tool_calls"))
-            )
+        dbm.withDb { db =>
+            db.run(MessageRow.select.filter(_.sessionId === sessionId).sortBy(_.timestamp).asc).toList
         }
-        rs.close()
-        ps.close()
-        c.close()
-        buf.toList
-    }
 
     /** Overwrites the text content of a message in place (used for streaming accumulation).
      *  @param id       Message identifier.
      *  @param content  New full text content.
      */
     def updateContent(id: String, content: String): Unit =
-    {
-        val c  = conn()
-        val ps = c.prepareStatement("UPDATE messages SET content = ? WHERE id = ?")
-        ps.setString(1, content)
-        ps.setString(2, id)
-        ps.executeUpdate()
-        ps.close()
-        c.close()
-    }
+        dbm.withDb { db =>
+            db.run(MessageRow.update(_.id === id).set(_.content := content))
+        }
 
     /** Deletes all messages belonging to the given session.
      *  @param sessionId  Session identifier.
      */
     def deleteForSession(sessionId: String): Unit =
-    {
-        val c  = conn()
-        val ps = c.prepareStatement("DELETE FROM messages WHERE session_id = ?")
-        ps.setString(1, sessionId)
-        ps.executeUpdate()
-        ps.close()
-        c.close()
-    }
+        dbm.withDb { db =>
+            db.run(MessageRow.delete(_.sessionId === sessionId))
+        }
 
     /** Deletes all messages in a session that come after the specified message ID.
      *  This is used for the restart functionality to truncate conversation history.
+     *  Uses raw SQL because the correlated subquery is outside the typed DSL's scope.
      *  @param sessionId      Session identifier.
      *  @param fromMessageId  The message ID to delete after (this message is kept).
      */
     def deleteAfter(sessionId: String, fromMessageId: String): Unit =
-    {
-        val c  = conn()
-        val ps = c.prepareStatement(
-            "DELETE FROM messages WHERE session_id = ? AND timestamp > (SELECT timestamp FROM messages WHERE id = ?)"
-        )
-        ps.setString(1, sessionId)
-        ps.setString(2, fromMessageId)
-        ps.executeUpdate()
-        ps.close()
-        c.close()
-    }
+        dbm.withDb { db =>
+            db.updateSql(
+                sql"DELETE FROM messages WHERE session_id = $sessionId AND timestamp > (SELECT timestamp FROM messages WHERE id = $fromMessageId)"
+            )
+        }
 
     /**
      *  Deletes the specified message and all messages after it (inclusive).
      *  Used by restart: the frontend re-submits the message as a fresh turn,
      *  so the original DB entry must be removed to avoid duplicates.
+     *  Uses raw SQL because the correlated subquery is outside the typed DSL's scope.
      *  @param sessionId      Session identifier.
      *  @param fromMessageId  The message ID to delete from (inclusive).
      */
     def deleteFrom(sessionId: String, fromMessageId: String): Unit =
-    {
-        val c  = conn()
-        val ps = c.prepareStatement(
-            "DELETE FROM messages WHERE session_id = ? AND timestamp >= (SELECT timestamp FROM messages WHERE id = ?)"
-        )
-        ps.setString(1, sessionId)
-        ps.setString(2, fromMessageId)
-        ps.executeUpdate()
-        ps.close()
-        c.close()
-    }
+        dbm.withDb { db =>
+            db.updateSql(
+                sql"DELETE FROM messages WHERE session_id = $sessionId AND timestamp >= (SELECT timestamp FROM messages WHERE id = $fromMessageId)"
+            )
+        }
 }
