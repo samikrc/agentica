@@ -90,7 +90,7 @@ class GoldenScenarioRunner(scenarioPath: Path, workspaceFiles: Map[String, Strin
     private class StubTokenAccounting extends TokenAccounting(new RunStore())
     {
         var recordCount = 0
-        override def record(traceId: String, sessionId: String, llmResponse: agentica.llm.LLMResponse): Unit =
+        override def record(traceId: String, sessionId: String, usage: agentica.observability.LLMCallUsage): Unit =
         {
             recordCount += 1
         }

@@ -3,7 +3,7 @@ package agentica.tools.files
 import agentica.agent.AgentEvent
 import agentica.doc.{PDFPageRenderer, PPTXSlideRenderer, PageVisionTranscriber}
 import agentica.llm.LLMProvider
-import agentica.observability.TraceLogger
+import agentica.observability.{LLMCallUsage, TraceLogger}
 import agentica.shell.{PathSandbox, Presentation}
 import agentica.tools.{ArgError, ArgSpec, CommandSchema, ErrorCode, ExecutionContext, FilesError, PermissionTarget, Tool, ToolBody, ToolResult, ToolStatus}
 import java.nio.file.{Files, Paths, Path}
@@ -208,7 +208,10 @@ object FilesReadPPTXToMarkdown extends Tool[FilesReadPPTXToMarkdownInput, FilesR
                     debugImageDir = debugDir,
                     debugStem     = debugStem,
                     onProgress    = (cur, total) =>
-                        ctx.onEvent(AgentEvent.ToolProgress(name, s"Transcribing slide $cur / $total", cur, total))
+                        ctx.onEvent(AgentEvent.ToolProgress(name, s"Transcribing slide $cur / $total", cur, total)),
+                    onPageResult  = (page, result) => ctx.tokenAccounting.foreach(_.record(
+                        ctx.traceId, ctx.session.id,
+                        LLMCallUsage.vision(name, visionProvider.modelName, page, result)))
                 )
             }
             else

@@ -139,6 +139,8 @@ case class PermissionTarget(grantKey: String, displayPath: Option[String])
  *  @param debugMode        When true, page images sent to the VLM are saved to a `<stem>_debug/` dir.
  *  @param vlmParallelism   Number of concurrent VLM calls per batch when transcribing document pages.
  *  @param searchIndex      FTS5 chunk index backing ranked retrieval; defaults to a disabled no-op.
+ *  @param tokenAccounting  Optional accounting sink for VLM transcription calls; `None` in tests
+ *                          and harnesses that do not persist usage.
  */
 case class ExecutionContext(
     session:          Session,
@@ -152,7 +154,8 @@ case class ExecutionContext(
     permissionCoordinator: PermissionCoordinator,
     debugMode:        Boolean = false,
     vlmParallelism:   Int     = 1,
-    searchIndex:      agentica.search.SearchIndex = agentica.search.SearchIndexDisabled
+    searchIndex:      agentica.search.SearchIndex = agentica.search.SearchIndexDisabled,
+    tokenAccounting:  Option[agentica.observability.TokenAccounting] = None
 )
 
 // ─── Tool trait ───────────────────────────────────────────────────────────────

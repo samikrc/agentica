@@ -1,7 +1,7 @@
 package agentica.eval
 
 import agentica.doc.PageVisionTranscriber
-import agentica.llm.{LLMProvider, LLMResponse, ToolSpec}
+import agentica.llm.{LLMProvider, LLMResponse, ToolSpec, VisionResult}
 import agentica.session.Message
 import agentica.settings.AppSettings
 import agentica.testutil.{ScriptedLLMProvider, ScriptedResponse}
@@ -29,10 +29,10 @@ class MarkdownCacheTest extends AnyFunSuite
         val calls = new AtomicInteger(0)
 
         override def supportsVision: Boolean = true
-        override def completeVision(base64Image: String, prompt: String): String =
+        override def completeVision(base64Image: String, prompt: String): VisionResult =
         {
             calls.incrementAndGet()
-            markdown
+            VisionResult(markdown, Some(1), Some(1), 0L)
         }
 
         def streamChatCompletions(messages: List[Message], onToken: String => Unit,

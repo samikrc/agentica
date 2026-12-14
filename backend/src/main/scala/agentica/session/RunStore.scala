@@ -52,10 +52,13 @@ class RunStore(private val dbm: DBManager)
                     trace_id          TEXT NOT NULL,
                     session_id        TEXT NOT NULL,
                     model             TEXT NOT NULL,
-                    prompt_tokens     INTEGER NOT NULL DEFAULT 0,
-                    completion_tokens INTEGER NOT NULL DEFAULT 0,
+                    prompt_tokens     INTEGER,
+                    completion_tokens INTEGER,
                     latency_ms        INTEGER NOT NULL DEFAULT 0,
-                    created_at        TEXT NOT NULL
+                    created_at        TEXT NOT NULL,
+                    kind              TEXT NOT NULL DEFAULT 'chat',
+                    tool              TEXT NOT NULL DEFAULT '',
+                    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
                 )
             """)
         }
@@ -92,7 +95,9 @@ class RunStore(private val dbm: DBManager)
                 _.promptTokens     := u.promptTokens,
                 _.completionTokens := u.completionTokens,
                 _.latencyMs        := u.latencyMs,
-                _.createdAt        := u.createdAt
+                _.createdAt        := u.createdAt,
+                _.kind             := u.kind,
+                _.tool             := u.tool
             ))
         }
 

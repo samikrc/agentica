@@ -1,6 +1,6 @@
 package agentica.doc
 
-import agentica.llm.{LLMProvider, LLMResponse, ToolSpec}
+import agentica.llm.{LLMProvider, LLMResponse, ToolSpec, VisionResult}
 import agentica.session.Message
 import org.scalatest.funsuite.AnyFunSuite
 import java.nio.file.Paths
@@ -30,8 +30,9 @@ class PDFPageRendererTest extends AnyFunSuite
         val modelName: String = "stub-vision"
         override val supportsVision: Boolean = true
 
-        override def completeVision(base64Image: String, prompt: String): String =
-            "## Stub page\n\nThis is stub Markdown returned by the test double."
+        override def completeVision(base64Image: String, prompt: String): VisionResult =
+            VisionResult("## Stub page\n\nThis is stub Markdown returned by the test double.",
+                Some(10), Some(5), 0L, Some("stop"))
 
         def streamChatCompletions(messages: List[Message], onToken: String => Unit,
                                   tools: List[ToolSpec] = Nil): LLMResponse =
@@ -78,8 +79,7 @@ class PDFPageRendererTest extends AnyFunSuite
         assert(markdown.startsWith(PageVisionTranscriber.pageMarker(1)))
     }
 
-    test("PageVisionTranscriber: transcribePages returns pages that transcribe joins unchanged") {
-        val total = PDFPageRenderer.pageCount(pdfPath)
+    test("PageVisionTranscriber: transcribePages returns pages that transcribe joins unchanged") {        val total = PDFPageRenderer.pageCount(pdfPath)
         val pages = PageVisionTranscriber.transcribePages(
             totalPages  = total,
             renderBatch = (from, to) => PDFPageRenderer.renderBatch(pdfPath, from, to),
@@ -97,6 +97,24 @@ class PDFPageRendererTest extends AnyFunSuite
         assert(PageVisionTranscriber.splitPages(joined).contains(pages))
         assert(PageVisionTranscriber.transcribePages(0, (_, _) => Nil, StubVisionProvider(), "test").isEmpty)
         assert(PageVisionTranscriber.transcribe(0, (_, _) => Nil, StubVisionProvider(), "test") == "[No pages found in document]")
+    }
+
+    test("PageVisionTranscriber: reports per-page usage in page order") {
+        val total = PDFPageRenderer.pageCount(pdfPath)
+        val seen  = scala.collection.mutable.ArrayBuffer.empty[(Int, VisionResult)]
+        val pages = PageVisionTranscriber.transcribePages(
+            totalPages   = total,
+            renderBatch  = (from, to) => PDFPageRenderer.renderBatch(pdfPath, from, to),
+            llmProvider  = StubVisionProvider(),
+            traceId      = "test",
+            onPageResult = (page, result) => seen += (page -> result)
+        )
+        assert(pages.size == total)
+        assert(seen.map(_._1).toList == (1 to total).toList,
+            "usage callbacks must arrive once per page, in page order")
+        assert(seen.forall(_._2.promptTokens == Some(10)))
+        assert(seen.forall(_._2.completionTokens == Some(5)))
+        assert(seen.forall(_._2.finishReason == Some("stop")))
     }
 
     test("PageVisionTranscriber: splitPages round-trips joined pages exactly") {

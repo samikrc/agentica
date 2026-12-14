@@ -197,6 +197,11 @@ const Chat = (() => {
 
   // ── Token stats UI ────────────────────────────────────────────────────────
 
+  function tokenStatRow(label, value, className = 'msg-token-stat') {
+    return `<div class="${className}"><span class="msg-token-stat-label">${label}</span>` +
+      `<span class="msg-token-stat-value">${value}</span></div>`;
+  }
+
   function makeTokenStatsUI(stats) {
     const chartBtn = document.createElement('button');
     chartBtn.className = 'msg-action-btn';
@@ -206,14 +211,73 @@ const Chat = (() => {
     const statsEl = document.createElement('div');
     statsEl.className = 'msg-token-stats';
     const latencySec = (stats.latencyMs / 1000).toFixed(1) + 's';
-    statsEl.innerHTML =
-      `<div class="msg-token-stat"><span class="msg-token-stat-label">Tokens In</span><span class="msg-token-stat-value">${stats.inputTokens.toLocaleString()}</span></div>` +
-      `<div class="msg-token-stat"><span class="msg-token-stat-label">Tokens Out</span><span class="msg-token-stat-value">${stats.outputTokens.toLocaleString()}</span></div>` +
-      `<div class="msg-token-stat"><span class="msg-token-stat-label">Total Time</span><span class="msg-token-stat-value">${latencySec}</span></div>` +
-      `<div class="msg-token-stat"><span class="msg-token-stat-label">Turns</span><span class="msg-token-stat-value">${stats.turns}</span></div>`;
+
+    if (stats.vision) {
+      // Split text-chat calls from page transcription calls so the popup shows
+      // where the tokens actually went.
+      const textCalls = Math.max(stats.turns - stats.vision.pages, 0);
+      const textIn    = Math.max(stats.inputTokens - stats.vision.inputTokens, 0);
+      const textOut   = Math.max(stats.outputTokens - stats.vision.outputTokens, 0);
+      const visionPages = `${stats.vision.pages} ${stats.vision.pages === 1 ? 'page' : 'pages'}`;
+      const visionValue = (tokens) => {
+        if (stats.vision.reportedPages === 0) return 'not reported';
+        const base = tokens.toLocaleString();
+        return stats.vision.reportedPages < stats.vision.pages
+          ? `${base} (${stats.vision.reportedPages}/${stats.vision.pages} pages)`
+          : base;
+      };
+      statsEl.innerHTML =
+        tokenStatRow('Tokens In', stats.inputTokens.toLocaleString()) +
+        tokenStatRow(`↳ Text (${textCalls} ${textCalls === 1 ? 'call' : 'calls'})`,
+          textIn.toLocaleString(), 'msg-token-stat msg-token-stat-sub') +
+        tokenStatRow(`↳ Vision (${visionPages})`,
+          visionValue(stats.vision.inputTokens), 'msg-token-stat msg-token-stat-sub') +
+        tokenStatRow('Tokens Out', stats.outputTokens.toLocaleString()) +
+        tokenStatRow(`↳ Text (${textCalls} ${textCalls === 1 ? 'call' : 'calls'})`,
+          textOut.toLocaleString(), 'msg-token-stat msg-token-stat-sub') +
+        tokenStatRow(`↳ Vision (${visionPages})`,
+          visionValue(stats.vision.outputTokens), 'msg-token-stat msg-token-stat-sub') +
+        tokenStatRow('Total Time', latencySec) +
+        tokenStatRow('LLM Calls', `${stats.turns} (${textCalls} text + ${stats.vision.pages} vision)`);
+    } else {
+      statsEl.innerHTML =
+        tokenStatRow('Tokens In', stats.inputTokens.toLocaleString()) +
+        tokenStatRow('Tokens Out', stats.outputTokens.toLocaleString()) +
+        tokenStatRow('Total Time', latencySec) +
+        tokenStatRow('Turns', stats.turns);
+    }
 
     chartBtn.addEventListener('click', () => statsEl.classList.toggle('visible'));
     return [chartBtn, statsEl];
+  }
+
+  // ── Token usage aggregation ───────────────────────────────────────────────
+
+  /**
+   * Sums token usage rows for one trace, splitting out VLM transcription calls
+   * (rows recorded with kind "vision") when they exist.
+   * Null token counts mean "provider reported no usage" and are summed as zero
+   * while being tracked so the popup can say so instead of showing a false 0.
+   */
+  function sumTokenStats(usageList, traceId) {
+    const stats  = { inputTokens: 0, outputTokens: 0, latencyMs: 0, turns: 0, vision: null };
+    const vision = { inputTokens: 0, outputTokens: 0, latencyMs: 0, pages: 0, reportedPages: 0 };
+    for (const u of usageList) {
+      if (u.traceId !== traceId) continue;
+      stats.inputTokens  += u.promptTokens ?? 0;
+      stats.outputTokens += u.completionTokens ?? 0;
+      stats.latencyMs    += u.latencyMs;
+      stats.turns        += 1;
+      if (u.kind === 'vision') {
+        vision.inputTokens  += u.promptTokens ?? 0;
+        vision.outputTokens += u.completionTokens ?? 0;
+        vision.latencyMs    += u.latencyMs;
+        vision.pages        += 1;
+        if (u.promptTokens != null || u.completionTokens != null) vision.reportedPages += 1;
+      }
+    }
+    if (vision.pages > 0 && vision.pages < stats.turns) stats.vision = vision;
+    return stats;
   }
 
   // ── Message rendering ─────────────────────────────────────────────────────
@@ -283,16 +347,6 @@ const Chat = (() => {
       Api.get(`/sessions/${_sessionId}/token-usage`).catch(() => [])
     ]);
 
-    // Sum token usage per traceId (a turn can have multiple LLM calls)
-    const tokensByTraceId = {};
-    for (const u of usageList) {
-      if (!tokensByTraceId[u.traceId]) tokensByTraceId[u.traceId] = { inputTokens: 0, outputTokens: 0, latencyMs: 0, turns: 0 };
-      tokensByTraceId[u.traceId].inputTokens  += u.promptTokens;
-      tokensByTraceId[u.traceId].outputTokens += u.completionTokens;
-      tokensByTraceId[u.traceId].latencyMs    += u.latencyMs;
-      tokensByTraceId[u.traceId].turns        += 1;
-    }
-
     // Build lookup: assistantMsgId → AgentTurn
     const turnByMsgId = {};
     for (const t of turns) {
@@ -303,7 +357,7 @@ const Chat = (() => {
     for (const m of messages) {
       const turn       = m.role === 'assistant' ? (turnByMsgId[m.id] ?? null) : null;
       const stepsEl    = turn ? renderTurnSteps(turn) : null;
-      const tokenStats = turn ? (tokensByTraceId[turn.traceId] ?? null) : null;
+      const tokenStats = turn ? sumTokenStats(usageList, turn.traceId) : null;
       appendMessage(m.role, m.content, stepsEl, m.id, tokenStats);
     }
   }
@@ -468,15 +522,7 @@ const Chat = (() => {
         setIdle();
         // Async: fetch token usage and append chart button once available
         Api.get(`/sessions/${_sessionId}/token-usage`).then(usageList => {
-          const stats = { inputTokens: 0, outputTokens: 0, latencyMs: 0, turns: 0 };
-          for (const u of usageList) {
-            if (u.traceId === result.traceId) {
-              stats.inputTokens  += u.promptTokens;
-              stats.outputTokens += u.completionTokens;
-              stats.latencyMs    += u.latencyMs;
-              stats.turns        += 1;
-            }
-          }
+          const stats = sumTokenStats(usageList, result.traceId);
           if (stats.inputTokens > 0 || stats.outputTokens > 0) {
             const [chartBtn, statsEl] = makeTokenStatsUI(stats);
             actionsEl.appendChild(chartBtn);

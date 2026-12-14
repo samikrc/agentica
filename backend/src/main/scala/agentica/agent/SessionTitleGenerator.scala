@@ -1,7 +1,7 @@
 package agentica.agent
 
 import agentica.llm.{LLMProvider, LLMRequestOptions}
-import agentica.observability.{TokenAccounting, TraceLogger}
+import agentica.observability.{LLMCallUsage, TokenAccounting, TraceLogger}
 import agentica.session.{Message, MessageRole}
 import scala.util.control.NonFatal
 
@@ -79,7 +79,7 @@ final class SessionTitleGenerator(
                 Nil,
                 LLMRequestOptions(reasoningEffort = Some("none"))
             )
-            tokenAccounting.record(traceId, sessionId, response)
+            tokenAccounting.record(traceId, sessionId, LLMCallUsage.chat(response))
             val title = cleanLLMTitle(buffer.toString)
             if (title.nonEmpty)
             {

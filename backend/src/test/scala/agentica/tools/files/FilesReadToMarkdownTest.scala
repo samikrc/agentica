@@ -2,9 +2,10 @@ package agentica.tools.files
 
 import agentica.agent.AgentEvent
 import agentica.doc.{DocToolDetector, PDFPageRenderer, PageVisionTranscriber}
-import agentica.llm.{LLMProvider, LLMResponse, ToolSpec}
+import agentica.llm.{LLMProvider, LLMResponse, ToolSpec, VisionResult}
 import agentica.permissions.{GrantDecision, GrantTTL, PermissionCoordinator, ScopeStore}
-import agentica.session.{MemoryStore, Session}
+import agentica.observability.TokenAccounting
+import agentica.session.{MemoryStore, RunStore, Session, TokenUsage}
 import agentica.shell.{CommandRegistry, SessionScratchpad, VirtualShell}
 import agentica.tools.{ArgError, ErrorCode, ExecutionContext, FilesError, ToolStatus}
 import org.scalatest.funsuite.AnyFunSuite
@@ -31,12 +32,12 @@ class FilesReadToMarkdownTest extends AnyFunSuite
         val callCount         = AtomicInteger(0)
 
         // Must exceed 100 bytes so the written .md passes the cache-freshness size check.
-        override def completeVision(base64Image: String, prompt: String): String =
+        override def completeVision(base64Image: String, prompt: String): VisionResult =
         {
             callCount.incrementAndGet()
-            "## Stub page\n\nThis is stub Markdown returned by the test double for a rendered document " +
+            VisionResult("## Stub page\n\nThis is stub Markdown returned by the test double for a rendered document " +
                 "page. It is deliberately padded well beyond one hundred bytes so that the assembled " +
-                "output file satisfies the cache-freshness minimum size check."
+                "output file satisfies the cache-freshness minimum size check.", Some(100), Some(20), 5L, Some("stop"))
         }
 
         def streamChatCompletions(messages: List[agentica.session.Message], onToken: String => Unit,
@@ -155,8 +156,35 @@ class FilesReadToMarkdownTest extends AnyFunSuite
         }
     }
 
-    test("files_read_pdf_to_markdown: cache hit on second call") {
+    test("files_read_pdf_to_markdown: records one token-usage row per transcribed page") {
         withWorkspace { ws =>
+            copyFixture(pdfFixture, ws, "doc.pdf")
+            val provider = StubVisionProvider()
+            val recorded = ListBuffer.empty[TokenUsage]
+            val runStore = new RunStore()
+            {
+                override def insertTokenUsage(u: TokenUsage): Unit = recorded += u
+            }
+            val context = ctx(ws, allGrants, provider)
+                .copy(tokenAccounting = Some(TokenAccounting(runStore)))
+
+            val out = FilesReadPDFToMarkdown.execute(
+                FilesReadPDFToMarkdownInput(Paths.get("doc.pdf"), enrichImages = true), context)
+
+            assert(out.error.isEmpty, s"unexpected error: ${out.error}")
+            assert(recorded.size == out.pageCount,
+                s"expected one usage row per page, got ${recorded.size} for ${out.pageCount} pages")
+            assert(recorded.forall(_.traceId == "read-to-md-test"))
+            assert(recorded.forall(_.sessionId == "s1"))
+            assert(recorded.forall(_.model == "stub-vision"))
+            assert(recorded.forall(_.kind == "vision"))
+            assert(recorded.forall(_.tool == "files_read_pdf_to_markdown"))
+            assert(recorded.forall(_.promptTokens.contains(100)))
+            assert(recorded.forall(_.completionTokens.contains(20)))
+        }
+    }
+
+    test("files_read_pdf_to_markdown: cache hit on second call") {        withWorkspace { ws =>
             copyFixture(pdfFixture, ws, "doc.pdf")
             val provider = StubVisionProvider()
             val context  = ctx(ws, allGrants, provider)

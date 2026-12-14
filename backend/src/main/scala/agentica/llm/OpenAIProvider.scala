@@ -42,6 +42,30 @@ object OpenAIProvider:
                 (prompt, completion)
         }
 
+    /**
+     *  Extracts token usage counts, preserving absence instead of collapsing to zero.
+     *  Used by the vision path, where some servers omit the usage block entirely
+     *  (e.g. LM Studio, which does not account for image tokens) and a reported zero
+     *  must remain distinguishable from "not reported".
+     *
+     *  @param json  Parsed JSON response root.
+     *  @return      Tuple of optional (promptTokens, completionTokens); each is `None`
+     *               when the `usage` block or the individual field is absent.
+     */
+    private[llm] def optionalUsage(json: ujson.Value): (Option[Int], Option[Int]) =
+        json.obj.get("usage") match
+        {
+            case None    => (None, None)
+            case Some(u) =>
+                val prompt     = u.obj.get("prompt_tokens")
+                                   .orElse(u.obj.get("input_tokens"))
+                                   .map(_.num.toInt)
+                val completion = u.obj.get("completion_tokens")
+                                   .orElse(u.obj.get("output_tokens"))
+                                   .map(_.num.toInt)
+                (prompt, completion)
+        }
+
 class OpenAIProvider(
     baseURL:             String = "http://localhost:1234",
     val modelName:       String = "local-model",
@@ -408,9 +432,10 @@ class OpenAIProvider(
 
     /**
      *  OpenAI-compatible vision support via Chat Completions API.
-     *  Sends the image as a base64 data URI in a user message with the prompt.
+     *  Sends the image as a base64 data URI in a user message with the prompt and
+     *  captures the usage block and finish reason that the text path also reads.
      */
-    override def completeVision(base64Image: String, prompt: String): String =
+    override def completeVision(base64Image: String, prompt: String): VisionResult =
     {
         val body = ujson.Obj(
             "model" -> modelName,
@@ -436,15 +461,23 @@ class OpenAIProvider(
         temperature.foreach(t => body("temperature") = t)
         applyReasoning(body)
 
+        val startMs = System.currentTimeMillis()
         val json    = ujson.read(doRequest("/v1/chat/completions", body))
-        val content = json.obj.get("choices")
-            .flatMap(_.arr.headOption)
+        val latencyMs = System.currentTimeMillis() - startMs
+
+        val choice  = json.obj.get("choices").flatMap(_.arr.headOption)
+        val content = choice
             .flatMap(_.obj.get("message"))
             .flatMap(_.obj.get("content"))
             .map(_.str)
             .getOrElse("")
+        val finishReason = choice
+            .flatMap(_.obj.get("finish_reason"))
+            .filterNot(_ == ujson.Null)
+            .map(_.str)
+        val (promptTokens, completionTokens) = OpenAIProvider.optionalUsage(json)
 
-        content
+        VisionResult(content, promptTokens, completionTokens, latencyMs, finishReason)
     }
 
     /**

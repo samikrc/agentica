@@ -64,10 +64,13 @@ CREATE TABLE token_usage (
     trace_id          TEXT NOT NULL,
     session_id        TEXT NOT NULL,
     model             TEXT NOT NULL,
-    prompt_tokens     INTEGER NOT NULL DEFAULT 0,
-    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    prompt_tokens     INTEGER,
+    completion_tokens INTEGER,
     latency_ms        INTEGER NOT NULL DEFAULT 0,
-    created_at        TEXT NOT NULL
+    created_at        TEXT NOT NULL,
+    kind              TEXT NOT NULL DEFAULT 'chat',
+    tool              TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 );
 
 -- A persisted agent turn: the user/assistant message pair plus the JSON
