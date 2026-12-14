@@ -1,6 +1,6 @@
 package agentica.eval
 
-import agentica.llm.{LLMProvider, LLMResponse, ToolSpec}
+import agentica.llm.{LLMProvider, LLMResponse, ToolSpec, VisionResult}
 import agentica.session.{Message, MessageRole}
 import agentica.settings.{APIMode, AppSettings}
 import agentica.testutil.{ScriptedLLMProvider, ScriptedResponse}
@@ -26,7 +26,8 @@ class EvalHarnessSmokeTest extends AnyFunSuite
     {
         val modelName: String = "stub-vision"
         override def supportsVision: Boolean = true
-        override def completeVision(base64Image: String, prompt: String): String = markdown
+        override def completeVision(base64Image: String, prompt: String): VisionResult =
+            VisionResult(markdown, None, None, 0L)
 
         def streamChatCompletions(messages: List[Message], onToken: String => Unit,
                                   tools: List[ToolSpec] = Nil): LLMResponse =

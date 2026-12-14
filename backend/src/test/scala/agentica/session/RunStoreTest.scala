@@ -102,8 +102,8 @@ class RunStoreTest extends AnyFunSuite with BeforeAndAfterEach
             traceId          = "trace-1",
             sessionId        = "sess-1",
             model            = "gpt-4",
-            promptTokens     = 100,
-            completionTokens = 50,
+            promptTokens     = Some(100),
+            completionTokens = Some(50),
             latencyMs        = 1000L,
             createdAt        = "2024-01-01T00:00:00Z"
         )
@@ -111,7 +111,24 @@ class RunStoreTest extends AnyFunSuite with BeforeAndAfterEach
         val usageList = store.tokenUsageForSession("sess-1")
         assert(usageList.size == 1)
         assert(usageList.head.id == "usage-1")
-        assert(usageList.head.promptTokens == 100)
+        assert(usageList.head.promptTokens == Some(100))
+    }
+
+    test("insertTokenUsage preserves unreported counts as NULL rather than zero") {
+        store.insertTokenUsage(TokenUsage("usage-null", "trace-1", "sess-1", "vlm",
+            None, None, 750L, "2024-01-01T00:00:00Z"))
+        val stored = store.tokenUsageForSession("sess-1").head
+        assert(stored.promptTokens.isEmpty, "unreported prompt tokens must round-trip as None")
+        assert(stored.completionTokens.isEmpty, "unreported completion tokens must round-trip as None")
+        assert(stored.latencyMs == 750L)
+    }
+
+    test("insertTokenUsage keeps a reported zero distinct from an absent count") {
+        store.insertTokenUsage(TokenUsage("usage-zero", "trace-1", "sess-1", "vlm",
+            Some(0), None, 10L, "2024-01-01T00:00:00Z"))
+        val stored = store.tokenUsageForSession("sess-1").head
+        assert(stored.promptTokens.contains(0))
+        assert(stored.completionTokens.isEmpty)
     }
 
     test("deleteRunsAfter removes runs after the specified message rowid") {
@@ -132,9 +149,9 @@ class RunStoreTest extends AnyFunSuite with BeforeAndAfterEach
     }
 
     test("deleteTokenUsageAfter removes token usage after the specified message rowid") {
-        val usage1 = TokenUsage("usage-1", "trace-1", "sess-1", "gpt-4", 100, 50, 1000L, "2024-01-01T00:00:00Z")
-        val usage2 = TokenUsage("usage-2", "trace-1", "sess-1", "gpt-4", 100, 50, 1000L, "2024-01-01T00:00:00Z")
-        val usage3 = TokenUsage("usage-3", "trace-1", "sess-1", "gpt-4", 100, 50, 1000L, "2024-01-01T00:00:00Z")
+        val usage1 = TokenUsage("usage-1", "trace-1", "sess-1", "gpt-4", Some(100), Some(50), 1000L, "2024-01-01T00:00:00Z")
+        val usage2 = TokenUsage("usage-2", "trace-1", "sess-1", "gpt-4", Some(100), Some(50), 1000L, "2024-01-01T00:00:00Z")
+        val usage3 = TokenUsage("usage-3", "trace-1", "sess-1", "gpt-4", Some(100), Some(50), 1000L, "2024-01-01T00:00:00Z")
         store.insertTokenUsage(usage1)
         store.insertTokenUsage(usage2)
         store.insertTokenUsage(usage3)

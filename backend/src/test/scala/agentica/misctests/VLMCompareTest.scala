@@ -355,6 +355,8 @@ object VLMCompareTest
 
                                 // Per-page timing for this (DPI, maxDim) combo
                                 val pageTimes = scala.collection.mutable.ArrayBuffer.empty[Long]
+                                // Per-page provider usage, in page order
+                                val pageUsages = scala.collection.mutable.ArrayBuffer.empty[PageUsage]
                                 var dimensions = List.empty[(Int, Int)]
                                 var started = System.nanoTime()
 
@@ -390,6 +392,15 @@ object VLMCompareTest
                                                 println(f"      Page $cur / $total — ${elapsed / 1000.0}%.1f s")
                                                 pageStartMs = System.currentTimeMillis()
                                             }
+                                        },
+                                        onPageResult  = (page, result) =>
+                                        {
+                                            pageUsages += PageUsage(page, result.promptTokens,
+                                                result.completionTokens, result.latencyMs, result.finishReason)
+                                            if (result.finishReason.contains("length"))
+                                            {
+                                                println(s"      WARNING: page $page truncated (finish_reason=length)")
+                                            }
                                         }
                                     )
 
@@ -413,6 +424,12 @@ object VLMCompareTest
                                     println(s"      ${score.pretty}")
                                     println(textScore.pretty)
                                     factReport.foreach(r => println(r.pretty))
+                                    val (totalPromptTokens, totalCompletionTokens, tokensPerPage, truncatedPages) =
+                                        aggregateUsage(pageUsages.toSeq, totalPages)
+                                    println(s"      Usage: ${totalPromptTokens.map(_.toString).getOrElse("N/A")} in, " +
+                                        s"${totalCompletionTokens.map(_.toString).getOrElse("N/A")} out, " +
+                                        s"${tokensPerPage.map(t => f"$t%.0f").getOrElse("N/A")} tokens/page" +
+                                        (if (truncatedPages > 0) s", $truncatedPages truncated" else ""))
 
                                     val result = SweepResult(
                                         pdfStem          = stem,
@@ -436,7 +453,12 @@ object VLMCompareTest
                                         markdownPath     = Some(outPath.toString),
                                         failedPages      = failedPages,
                                         textScore        = Some(textScore),
-                                        factReport       = factReport
+                                        factReport       = factReport,
+                                        pageUsage        = pageUsages.toList,
+                                        totalPromptTokens = totalPromptTokens,
+                                        totalCompletionTokens = totalCompletionTokens,
+                                        tokensPerPage    = tokensPerPage,
+                                        truncatedPages   = truncatedPages
                                     )
                                     allResults += result
                                     saveResults(rootWorkDir, options, allResults.toList)
@@ -451,6 +473,7 @@ object VLMCompareTest
                                             NotApplicable, NotApplicable, NotApplicable, NotApplicable, NotApplicable,
                                             "timeout", status = "timeout", model = modelName, pageDimensions = dimensions)
                                             .copy(totalTimeMs = (System.nanoTime() - started) / 1000000L)
+                                            .withUsage(pageUsages.toSeq, totalPages)
                                         modelTimedOut = true
 
                                     case t: Throwable =>
@@ -460,6 +483,7 @@ object VLMCompareTest
                                             NotApplicable, NotApplicable, NotApplicable, NotApplicable, NotApplicable,
                                             s"error: ${t.getMessage}", status = "error", model = modelName, pageDimensions = dimensions)
                                             .copy(totalTimeMs = (System.nanoTime() - started) / 1000000L)
+                                            .withUsage(pageUsages.toSeq, totalPages)
                                         // Don't set modelTimedOut — try next combo
                                 }
                                 saveResults(rootWorkDir, options, allResults.toList)
@@ -495,6 +519,29 @@ object VLMCompareTest
         printSummaryTable(allResults.toList)
         println(s"\nArtifacts: $rootWorkDir")
         println("\nDone.")
+    }
+
+    /**
+     *  Aggregates per-page usage into combo totals, preserving absence instead of zero.
+     *  @param usages     Per-page usage records for one configuration.
+     *  @param pageCount  Total pages in the document, for the per-page average.
+     *  @return           Tuple of (totalPromptTokens, totalCompletionTokens, tokensPerPage,
+     *                    truncatedPages); the first three are `None` when no page reported usage.
+     */
+    private[misctests] def aggregateUsage(
+        usages: Seq[PageUsage],
+        pageCount: Int
+    ): (Option[Int], Option[Int], Option[Double], Int) =
+    {
+        val prompts     = usages.flatMap(_.promptTokens)
+        val completions = usages.flatMap(_.completionTokens)
+        val totalPrompt = if (prompts.nonEmpty) Some(prompts.sum) else None
+        val totalCompletion = if (completions.nonEmpty) Some(completions.sum) else None
+        val perPage = if (prompts.nonEmpty || completions.nonEmpty)
+                          Some((prompts.sum + completions.sum).toDouble / pageCount.max(1))
+                      else None
+        val truncated = usages.count(_.finishReason.contains("length"))
+        (totalPrompt, totalCompletion, perPage, truncated)
     }
 
     /**
@@ -541,6 +588,24 @@ object VLMCompareTest
                 ujson.Obj("id" -> r.fact.id, "page" -> r.fact.page, "type" -> r.fact.kind, "outcome" -> r.outcome.label,
                     "detail" -> r.detail, "observed" -> r.observed.map(ujson.Str(_)).getOrElse(ujson.Null))
             }))
+        def usageBlock(r: SweepResult): ujson.Value =
+        {
+            def optional(value: Option[Int]): ujson.Value = value.map(n => ujson.Num(n.toDouble)).getOrElse(ujson.Null)
+            if (r.pageUsage.isEmpty && r.totalPromptTokens.isEmpty && r.totalCompletionTokens.isEmpty) ujson.Null
+            else ujson.Obj(
+                "promptTokens"     -> optional(r.totalPromptTokens),
+                "completionTokens" -> optional(r.totalCompletionTokens),
+                "tokensPerPage"    -> ratio(r.tokensPerPage),
+                "truncatedPages"   -> ujson.Num(r.truncatedPages.toDouble),
+                "pages" -> ujson.Arr.from(r.pageUsage.map { u =>
+                    ujson.Obj(
+                        "page"             -> ujson.Num(u.page.toDouble),
+                        "promptTokens"     -> optional(u.promptTokens),
+                        "completionTokens" -> optional(u.completionTokens),
+                        "latencyMs"        -> ujson.Num(u.latencyMs.toDouble),
+                        "finishReason"     -> u.finishReason.map(ujson.Str(_)).getOrElse(ujson.Null))
+                }))
+        }
         val rows = results.map { r =>
             val status = if (r.status.nonEmpty) r.status
                 else if (r.timedOut) "timeout"
@@ -562,6 +627,7 @@ object VLMCompareTest
                 "headings" -> number(r.headingCount), "tableRows" -> number(r.tableRowCount),
                 "nonEmptyRatio" -> number(r.nonEmptyRatio),
                 "text" -> r.textScore.map(text).getOrElse(ujson.Null),
+                "usage" -> usageBlock(r),
                 "facts" -> r.factReport.map(facts).getOrElse(ujson.Null))
         }
         val json = ujson.Obj("mode" -> (if (options.sweep) "sweep" else "fixed"),
@@ -583,6 +649,7 @@ object VLMCompareTest
         val header = List(
             "PDF", "Provider", "DPI", "MaxDim",
             "Chars", "Words", "TotalS", "AvgPageS",
+            "PromptTok", "CompTok", "Tok/Pg", "Trunc",
             "WordRatio", "TokenOvl", "Headings", "TableRows", "NonEmpty%",
             "WordF1", "NumR", "NumP", "Order", "FactsStrict", "FactsLenient",
             "Notes"
@@ -615,12 +682,16 @@ object VLMCompareTest
                 case NotApplicable => "N/A"
                 case s             => s.toString
             }
+            def fmtOptInt(v: Option[Int]): String = v.map(_.toString).getOrElse("N/A")
+            def fmtOptDouble(v: Option[Double]): String = v.map(d => f"$d%.0f").getOrElse("N/A")
 
             val row = List(
                 r.pdfStem, r.providerLabel, r.dpi.toString, r.maxImageDimension.toString,
                 fmtStr(r.totalChars), fmtStr(r.totalWords),
                 (if (r.reusedFrom.nonEmpty) "reused" else fmtTime(r.totalTimeMs)),
                 (if (r.reusedFrom.nonEmpty) "reused" else fmtTime(r.avgTimePerPageMs)),
+                fmtOptInt(r.totalPromptTokens), fmtOptInt(r.totalCompletionTokens),
+                fmtOptDouble(r.tokensPerPage), r.truncatedPages.toString,
                 fmtNum(r.wordCountRatio), fmtNum(r.tokenOverlap), fmtNum(r.headingCount), fmtNum(r.tableRowCount), fmtPct(r.nonEmptyRatio),
                 r.textScore.map(t => TextCounts.fmt(t.total.wordF1)).getOrElse("N/A"),
                 r.textScore.map(t => TextCounts.fmt(t.total.numberRecall)).getOrElse("N/A"),
@@ -636,6 +707,7 @@ object VLMCompareTest
         // Totals per provider and configuration, weighted by reference size across PDFs
         println("\nTotals per provider (all PDFs; text metrics weighted by reference size):")
         println(List("Provider", "DPI", "MaxDim", "PDFs", "Pages", "FailedPages", "TotalS",
+            "PromptTok", "CompTok", "Tok/Pg", "Trunc",
             "WordF1", "WordR", "WordP", "NumR", "NumP", "Order").mkString(" | "))
         println("-" * 120)
         for (((label, dpi, maxDim), group) <- results.groupBy(r => (r.providerLabel, r.dpi, r.maxImageDimension))
@@ -644,9 +716,21 @@ object VLMCompareTest
             val scored = group.flatMap(_.textScore)
             val total  = scored.map(_.total).foldLeft(TextCounts.Zero)(_ + _)
             val timeMs = group.filter(_.reusedFrom.isEmpty).map(_.totalTimeMs).collect { case ms: Long => ms }.sum
+            val usageRows = group.filter(_.pageUsage.nonEmpty)
+            val promptTokens = usageRows.flatMap(_.totalPromptTokens)
+            val completionTokens = usageRows.flatMap(_.totalCompletionTokens)
+            val pages = usageRows.map(_.pageUsage.size).sum
+            val tokensPerPage =
+                if (pages > 0 && (promptTokens.nonEmpty || completionTokens.nonEmpty))
+                    Some((promptTokens.sum + completionTokens.sum).toDouble / pages)
+                else None
+            def optInt(values: List[Int]): String = if (values.nonEmpty) values.sum.toString else "N/A"
             println(List(label, dpi.toString, maxDim.toString, s"${scored.size}/${group.size}",
                 scored.map(_.pages.size).sum.toString, group.map(_.failedPages).sum.toString,
                 f"${timeMs / 1000.0}%.1f",
+                optInt(promptTokens), optInt(completionTokens),
+                tokensPerPage.map(t => f"$t%.0f").getOrElse("N/A"),
+                group.map(_.truncatedPages).sum.toString,
                 TextCounts.fmt(total.wordF1), TextCounts.fmt(total.wordRecall), TextCounts.fmt(total.wordPrecision),
                 TextCounts.fmt(total.numberRecall), TextCounts.fmt(total.numberPrecision),
                 TextCounts.fmt(total.orderSimilarity)).mkString(" | "))
@@ -716,6 +800,11 @@ object VLMCompareTest
  *  @param failedPages       Number of transcription failure placeholders.
  *  @param textScore         Per-page text fidelity against the PDF text layer, when transcribed.
  *  @param factReport        Expected-fact results, when the PDF has a facts file.
+ *  @param pageUsage         Per-page provider usage, in page order.
+ *  @param totalPromptTokens Summed prompt tokens, or `None` when the provider reported none.
+ *  @param totalCompletionTokens Summed completion tokens, or `None` when the provider reported none.
+ *  @param tokensPerPage     Average total tokens per page, or `None` when the provider reported none.
+ *  @param truncatedPages    Number of pages whose transcription hit `finish_reason = "length"`.
  */
 case class SweepResult(
     pdfStem:           String,
@@ -740,7 +829,47 @@ case class SweepResult(
     reusedFrom:        Option[Int] = None,
     failedPages:       Int = 0,
     textScore:         Option[TextScore] = None,
-    factReport:        Option[FactReport] = None
+    factReport:        Option[FactReport] = None,
+    pageUsage:         List[PageUsage] = Nil,
+    totalPromptTokens: Option[Int] = None,
+    totalCompletionTokens: Option[Int] = None,
+    tokensPerPage:     Option[Double] = None,
+    truncatedPages:    Int = 0
+)
+{
+    /**
+     *  Returns a copy carrying the aggregate usage derived from per-page records.
+     *  Used by timeout and error rows, which still consumed tokens for the pages
+     *  that completed before the failure.
+     *
+     *  @param usages     Per-page usage records collected so far.
+     *  @param pageCount  Total pages in the document, for the per-page average.
+     *  @return           Copy of this result with usage fields populated.
+     */
+    def withUsage(usages: Seq[PageUsage], pageCount: Int): SweepResult =
+    {
+        val (totalPromptTokens, totalCompletionTokens, tokensPerPage, truncatedPages) =
+            VLMCompareTest.aggregateUsage(usages, pageCount)
+        copy(pageUsage = usages.toList, totalPromptTokens = totalPromptTokens,
+            totalCompletionTokens = totalCompletionTokens, tokensPerPage = tokensPerPage,
+            truncatedPages = truncatedPages)
+    }
+}
+
+/**
+ *  Provider-reported usage for one transcribed page.
+ *  @param page              1-based page number.
+ *  @param promptTokens      Prompt tokens consumed, or `None` when the provider omitted usage.
+ *  @param completionTokens  Completion tokens produced, or `None` when the provider omitted usage.
+ *  @param latencyMs         Provider call latency in milliseconds.
+ *  @param finishReason      Provider finish reason; `"length"` marks a truncated transcription.
+ */
+case class PageUsage(
+    page:             Int,
+    promptTokens:     Option[Int],
+    completionTokens: Option[Int],
+    latencyMs:        Long,
+    finishReason:     Option[String]
 )
 
 /**

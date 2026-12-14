@@ -785,12 +785,12 @@ object EvalHarness
          *  Records one LLM call's metrics.
          *  @param traceId      Trace identifier for the agent turn.
          *  @param sessionId    Session identifier associated with the call.
-         *  @param llmResponse  Provider-reported usage and latency values.
+         *  @param usage        Normalised usage reported by the provider.
          */
-        override def record(traceId: String, sessionId: String, llmResponse: LLMResponse): Unit =
+        override def record(traceId: String, sessionId: String, usage: agentica.observability.LLMCallUsage): Unit =
             buf.synchronized {
-                buf += LLMCallMetrics(traceId, llmResponse.model, llmResponse.promptTokens,
-                                      llmResponse.completionTokens, llmResponse.latencyMs)
+                buf += LLMCallMetrics(traceId, usage.model, usage.promptTokens.getOrElse(0),
+                                      usage.completionTokens.getOrElse(0), usage.latencyMs)
             }
 
         /**

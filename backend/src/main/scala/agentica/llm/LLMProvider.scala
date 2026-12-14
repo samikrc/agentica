@@ -105,15 +105,20 @@ trait LLMProvider
     def modelName: String
 
     /**
-     *  Calls the Vision API with a base64-encoded image and returns the generated text.
-     *  Used by the document ingestion pipeline (Stage B) to convert page images to Markdown.
+     *  Calls the Vision API with a base64-encoded image and returns the generated text
+     *  together with provider-reported usage. Used by the document ingestion pipeline
+     *  (Stage B) to convert page images to Markdown.
+     *
+     *  Token counts are `None` when the provider omits its usage block — for example
+     *  LM Studio servers that do not account for image tokens — so callers can
+     *  distinguish "not reported" from a reported zero.
      *
      *  @param base64Image  Base64-encoded PNG image (with data URI prefix: "data:image/png;base64,...").
      *  @param prompt       System/instruction prompt for the vision task.
-     *  @return             Generated text content (e.g., Markdown representation of the image).
+     *  @return             [[VisionResult]] with the generated Markdown and usage metadata.
      *  @throws UnsupportedOperationException if the provider does not support vision.
      */
-    def completeVision(base64Image: String, prompt: String): String =
+    def completeVision(base64Image: String, prompt: String): VisionResult =
         throw UnsupportedOperationException(s"${getClass.getSimpleName} does not support vision")
 
     /**
@@ -144,4 +149,27 @@ case class LLMResponse(
     toolCalls:        List[NativeToolCall] = Nil,
     finishReason:     Option[String] = None,
     reasoningContent: Option[String] = None
+)
+
+/**
+ *  Result of a single vision transcription call: generated content plus usage metadata.
+ *
+ *  Unlike [[LLMResponse]], token counts are optional because vision providers differ in
+ *  what they report: some omit the `usage` block entirely, and others account for the
+ *  image tokens only partially. Keeping absence explicit lets cost accounting record
+ *  "unknown" instead of a misleading zero.
+ *
+ *  @param markdown         Generated text content (e.g. Markdown representation of the image).
+ *  @param promptTokens     Prompt tokens consumed; `None` when the provider omits usage.
+ *  @param completionTokens Completion tokens produced; `None` when the provider omits usage.
+ *  @param latencyMs        End-to-end provider call latency in milliseconds.
+ *  @param finishReason     Provider finish reason for the completion choice, e.g. `"length"`
+ *                          when the transcription was truncated.
+ */
+case class VisionResult(
+    markdown:         String,
+    promptTokens:     Option[Int],
+    completionTokens: Option[Int],
+    latencyMs:        Long,
+    finishReason:     Option[String] = None
 )

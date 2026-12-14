@@ -56,6 +56,51 @@ class OpenAIProviderTest extends AnyFunSuite
         assert(OpenAIProvider.extractUsage(json) == (300, 0))
     }
 
+    // ── Vision usage: absence preserved, not collapsed to zero ────────────────
+
+    test("optionalUsage returns None for both counts when the usage object is absent") {
+        assert(OpenAIProvider.optionalUsage(noUsage) == (None, None))
+    }
+
+    test("optionalUsage reads Chat Completions and Responses API field names") {
+        assert(OpenAIProvider.optionalUsage(usage("prompt_tokens" -> 120, "completion_tokens" -> 30)) ==
+            (Some(120), Some(30)))
+        assert(OpenAIProvider.optionalUsage(usage("input_tokens" -> 120, "output_tokens" -> 30)) ==
+            (Some(120), Some(30)))
+    }
+
+    test("optionalUsage keeps a reported zero distinct from an absent field") {
+        assert(OpenAIProvider.optionalUsage(usage("prompt_tokens" -> 0, "completion_tokens" -> 0)) ==
+            (Some(0), Some(0)))
+        assert(OpenAIProvider.optionalUsage(usage("prompt_tokens" -> 0)) == (Some(0), None))
+    }
+
+    test("optionalUsage returns None when only unknown usage fields are present") {
+        assert(OpenAIProvider.optionalUsage(usage("total_tokens" -> 500)) == (None, None))
+    }
+
+    // ── Vision call end to end ────────────────────────────────────────────────
+
+    test("completeVision captures usage and finish_reason from the response") {
+        val result = visionCall(
+            """{"choices":[{"message":{"role":"assistant","content":"# Page"},"finish_reason":"length"}],
+              | "usage":{"prompt_tokens":900,"completion_tokens":40}}""".stripMargin)
+        assert(result.markdown == "# Page")
+        assert(result.promptTokens == Some(900))
+        assert(result.completionTokens == Some(40))
+        assert(result.finishReason == Some("length"))
+        assert(result.latencyMs >= 0L)
+    }
+
+    test("completeVision leaves token counts unknown when the provider omits usage") {
+        val result = visionCall(
+            """{"choices":[{"message":{"role":"assistant","content":"# Page"},"finish_reason":"stop"}]}""")
+        assert(result.markdown == "# Page")
+        assert(result.promptTokens.isEmpty)
+        assert(result.completionTokens.isEmpty)
+        assert(result.finishReason == Some("stop"))
+    }
+
     test("Chat Completions tool schemas use the native function wrapper") {
         val spec = ToolSpec("files_read", "Read a file", ujson.Obj(
             "type" -> "object",
@@ -99,6 +144,31 @@ class OpenAIProviderTest extends AnyFunSuite
     }
 
     /**
+     *  Runs one vision call against a stub Chat Completions server returning `reply`.
+     *  @param reply  Raw JSON response body the stub server returns.
+     *  @return       Parsed [[VisionResult]] produced by the provider.
+     */
+    private def visionCall(reply: String): VisionResult =
+    {
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/v1/chat/completions", exchange =>
+        {
+            exchange.getRequestBody.readAllBytes()
+            val bytes = reply.getBytes("UTF-8")
+            exchange.sendResponseHeaders(200, bytes.length)
+            exchange.getResponseBody.write(bytes)
+            exchange.close()
+        })
+        server.start()
+        try
+        {
+            OpenAIProvider(baseURL = s"http://127.0.0.1:${server.getAddress.getPort}", modelName = "m")
+                .completeVision("data:image/png;base64,AA==", "prompt")
+        }
+        finally server.stop(0)
+    }
+
+    /**
      *  Runs a request against a local stub Chat Completions server and returns the request bodies it received.
      *  @param call  Function issuing requests to the supplied base URL.
      *  @return      Parsed JSON request bodies in arrival order.
@@ -128,7 +198,7 @@ class OpenAIProviderTest extends AnyFunSuite
     test("reasoning_effort is sent only when configured, and enable_thinking only when none") {
         val bodies = captureRequests { url =>
             assert(OpenAIProvider(baseURL = url, modelName = "m", reasoningEffort = Some("none"))
-                .completeVision("data:image/png;base64,AA==", "prompt") == "ok")
+                .completeVision("data:image/png;base64,AA==", "prompt").markdown == "ok")
             OpenAIProvider(baseURL = url, modelName = "m").completeVision("data:image/png;base64,AA==", "prompt")
             OpenAIProvider(baseURL = url, modelName = "m", reasoningEffort = Some("none"))
                 .streamChatCompletions(List(agentica.session.Message("u", "s", agentica.session.MessageRole.User, "hi", "")), _ => ())

@@ -74,6 +74,8 @@ For each (PDF, provider, DPI, maxDim) combination:
 - Non-empty page ratio
 - Timeout/error status
 - Failed page count (pages ending as `[Page N: transcription failed …]` placeholders)
+- Prompt/completion tokens and tokens per page, plus a per-page `usage` array (page, counts, latency, `finishReason`); counts are `null` when the provider omits its usage block rather than being recorded as zero
+- Truncated page count (`finishReason = "length"`) — a truncated page otherwise looks like a poor-quality transcription
 
 **Per-page text fidelity** (`MarkdownScorer.scoreTextPages`), compared against each page's PDFBox text layer:
 
@@ -97,7 +99,7 @@ Document-level coverage (word ratio, token overlap) says whether *enough* text c
 2. **Number fidelity (`NumR` / `NumP`).** Signed-number recall and precision against the PDF text layer. Recall catches dropped values; precision catches invented or duplicated ones. A large gap between word F1 and number recall means the model is paraphrasing or skipping dense numeric regions.
 3. **Text fidelity (`WordF1`, `WordRecall`, `WordPrecision`) and order (`Order`).** Word F1 measures dropped, invented, and duplicated text. Order similarity (1 − word error rate) distinguishes *reordered* content from *missing* content: high F1 with low order is usually a multi-column or table-layout problem rather than lost text. Treat very low order on prose pages as a warning even when F1 looks fine.
 4. **Structure detection (`Headings`, `TableRows`).** Presence of structure, not its correctness — a table transcribed with the wrong values still counts its rows. Useful mainly to spot models that emit unstructured blobs; once a model produces tables, judge it by facts and number fidelity instead.
-5. **Throughput and reliability (`AvgPageS`, `FailedPages`, timeout status).** Wall-clock time per page decides whether a model is viable at document scale; `FailedPages` counts pages that exhausted retries. A model that times out at one DPI/maxDim combination is skipped for the rest of the sweep, so timeouts also silently reduce coverage — check the status column before trusting an aggregate.
+5. **Throughput and reliability (`AvgPageS`, `FailedPages`, timeout status).** Wall-clock time per page decides whether a model is viable at document scale; `FailedPages` counts pages that exhausted retries. `Tok/Pg` (tokens per page) and `Trunc` (pages cut off by the context limit) complete the cost picture — a model that is fast but burns 3× the tokens per page, or silently truncates dense pages, is not cheaper in practice. A model that times out at one DPI/maxDim combination is skipped for the rest of the sweep, so timeouts also silently reduce coverage — check the status column before trusting an aggregate.
 
 Practical guidance:
 

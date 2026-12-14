@@ -515,7 +515,7 @@ Utility tools that make a **nested, non-streaming** LLM call (via `LLMProvider.c
 
 **Decision (Q-9):** Same `LLMProvider` instance as the main conversation, but each `llm_*` tool call constructs a **fresh, isolated message list** — it does not share or append to the agent's conversation history. The tool call is effectively a stateless completion: `LLMProvider.complete(List(systemMsg, userMsg))` where `userMsg` contains the tool's input (e.g., the text to summarise). No session ID is passed; no messages are persisted to `MessageStore`.
 
-This avoids cross-contamination between the tool sub-call and the main conversation context. Token usage is recorded via `TokenAccounting` with `callType = "tool_llm"` to distinguish it from the main loop calls. Separate model routing is a Phase 3+ concern.
+This avoids cross-contamination between the tool sub-call and the main conversation context. Token usage is recorded via `TokenAccounting.record`, building the value with an `LLMCallUsage` constructor whose `kind` distinguishes it from main-loop calls (add a new `LLMCallKind` for these calls; the `tool` field carries the tool name). Separate model routing is a Phase 3+ concern.
 
 ### 5.5 `help` Command
 
@@ -1068,7 +1068,7 @@ Phase 2 deliberately replaces the inline debug pane with a **"Open debug log" bu
 
 `TraceLogger` emits structured log lines to **both stdout and `agentica.log`**. Log line fields:
 - `traceId`, `sessionId`, `iteration`, `tool`, `status`, `durationMs`
-- For `llm_*` tool calls: `callType=tool_llm`, `parentTraceId` linking to the outer run trace.
+- For LLM calls: `llm_call_complete` with `model`, `kind` (`chat`/`vision`), `tool`, `detail`, token counts (`unknown` when unreported), and `latencyMs`; `parentTraceId` links sub-calls to the outer run trace.
 - For permission events: `tool`, `path`, `decision`, `grantTTL`.
 - For context truncation: `messagesDropped`, `budgetTokens`.
 - For parse failures: `rawResponse` (first 200 chars), `parseError`.
@@ -1232,7 +1232,7 @@ enum AgentEvent:
 | ~~**Q-6**~~ | ~~Token budget for a single tool result body?~~ | **Decided**: fixed constant in `Presentation.scala` — 8000 originally, **15,000 since Oct 2026** (§4.5); overflow → `SessionScratchpad` with path-keyed stable refs + staleness check + LRU eviction (max 20 entries, true LRU since AG-31) |
 | ~~**Q-7**~~ | ~~`files_search`: grep-based or index-based?~~ | **Decided**: grep-based (`java.nio.file`, no subprocess); Unix-aligned args for both `files_search` (grep-style) and `files_list` (ls-style); index-based search deferred to Phase 5. **Superseded**: hybrid grep + FTS5 BM25 with RRF landed in Phase 6 (AG-31, §7.5) |
 | ~~**Q-8**~~ | ~~`memory_*`: session-scoped only or global cross-session in Phase 2?~~ | **Decided**: session-scoped only; `MemoryStore` trait with `Option[sessionId]` ready for Phase 6 global upgrade |
-| ~~**Q-9**~~ | ~~`llm_*` tools: same provider or configurable separate model?~~ | **Decided**: same `LLMProvider`; fresh isolated message list per tool call, no session context shared; `callType="tool_llm"` in token accounting |
+| ~~**Q-9**~~ | ~~`llm_*` tools: same provider or configurable separate model?~~ | **Decided**: same `LLMProvider`; fresh isolated message list per tool call, no session context shared; token accounting via `TokenAccounting.record` with a dedicated `LLMCallKind` and the tool name |
 | ~~**Q-10**~~ | ~~Permission prompts: SSE-based run suspension or natural language relay + re-submit?~~ | **Decided**: Option A — `PermissionRequired` SSE event; run suspends through `PermissionCoordinator` on a per-request `CompletableFuture`; UI modal with Allow once/session/always/Deny; `POST /permissions/:runId` with `requestId`; 60s timeout → graceful `permission_denied` |
 | ~~**Q-11**~~ | ~~Context budget: fixed constant, global setting, or model-derived?~~ | **Decided**: global `AppSettings` field `contextBudgetTokens` (default 8000); newest-first history inclusion; system prompt + current user msg + in-flight tool results always included |
 | ~~**Q-12**~~ | ~~Is context summarization required for Phase 2 or deferred?~~ | **Decided**: deferred to Phase 5; silent truncation of oldest messages in Phase 2 |

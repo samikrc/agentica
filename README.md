@@ -147,7 +147,7 @@ Environment-supplied `LLM_BASE_URL` / `LLM_MODEL` are only used to seed the init
   - **Collapsible agent steps**: Each assistant response shows the plan→act→observe iterations, thinking text, tool calls, and tool results
   - **Live tool progress**: Long-running tools stream progress updates inside the active step
   - **Stop button**: The Send button becomes Stop while the agent is running; clicking it cancels the active run
-  - **Token usage**: A chart icon on assistant messages reveals tokens in/out, total latency, and number of LLM turns for that run
+  - **Token usage**: A chart icon on assistant messages reveals tokens in/out, total latency, and number of LLM turns for that run. When the turn transcribed document pages, the panel breaks the totals down by source — `↳ Text (N calls)` and `↳ Vision (N pages)` — and shows `not reported` for a provider that omits usage rather than a misleading zero
   - **Message actions**:
     - **Copy**: Copy message text to clipboard
     - **Restart**: Restart conversation from any user message (deletes all subsequent messages and data)

@@ -510,6 +510,18 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
   color: var(--text);
   font-variant-numeric: tabular-nums;
 }
+.msg-token-stat-sub {
+  padding-left: 12px;
+}
+.msg-token-stat-sub .msg-token-stat-label {
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 500;
+}
+.msg-token-stat-sub .msg-token-stat-value {
+  font-weight: 500;
+  color: var(--text-dim);
+}
 
 .msg-bubble.streaming::after {
   content: '▍';

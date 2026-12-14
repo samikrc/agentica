@@ -1,6 +1,6 @@
 package agentica.doc
 
-import agentica.llm.LLMProvider
+import agentica.llm.{LLMProvider, VisionResult}
 import agentica.observability.TraceLogger
 import java.nio.file.Path
 import java.util.Base64
@@ -86,6 +86,8 @@ object PageVisionTranscriber
      *  @param onProgress     Callback `(completedPages, totalPages)` invoked after each page.
      *  @param pageTimeoutMs  Per-page VLM call timeout in milliseconds. 0 = no timeout.
      *                        If any page exceeds this, a [[PageTimeoutException]] is thrown.
+     *  @param onPageResult   Callback `(pageNumber, VisionResult)` invoked once per transcribed page
+     *                        on the collecting thread, in page order, carrying usage metadata.
      *  @return               Markdown string carrying one `<!-- page N -->` marker per page.
      *  @throws PageTimeoutException if any page VLM call exceeds `pageTimeoutMs`.
      */
@@ -99,14 +101,15 @@ object PageVisionTranscriber
         debugImageDir: Option[Path]     = None,
         debugStem:     String           = "",
         onProgress:    (Int, Int) => Unit = (_, _) => (),
-        pageTimeoutMs: Long             = 0L
+        pageTimeoutMs: Long             = 0L,
+        onPageResult:  (Int, VisionResult) => Unit = (_, _) => ()
     ): String =
     {
         if (totalPages <= 0) { "[No pages found in document]" }
         else
         {
             joinPages(transcribePages(totalPages, renderBatch, llmProvider, traceId, prompt, parallelism,
-                debugImageDir, debugStem, onProgress, pageTimeoutMs))
+                debugImageDir, debugStem, onProgress, pageTimeoutMs, onPageResult))
         }
     }
 
@@ -244,6 +247,8 @@ object PageVisionTranscriber
      *  @param debugStem      Filename stem for debug image names.
      *  @param onProgress     Callback `(completedPages, totalPages)` invoked after each page.
      *  @param pageTimeoutMs  Per-page VLM call timeout in milliseconds. 0 = no timeout.
+     *  @param onPageResult   Callback `(pageNumber, VisionResult)` invoked once per transcribed page
+     *                        on the collecting thread, in page order, carrying usage metadata.
      *  @return               Page Markdown in page order; empty when `totalPages <= 0`. Pages that
      *                        fail after all retries contain a `[Page N: transcription failed — …]` placeholder.
      *  @throws PageTimeoutException if any page VLM call exceeds `pageTimeoutMs`.
@@ -258,7 +263,8 @@ object PageVisionTranscriber
         debugImageDir: Option[Path]     = None,
         debugStem:     String           = "",
         onProgress:    (Int, Int) => Unit = (_, _) => (),
-        pageTimeoutMs: Long             = 0L
+        pageTimeoutMs: Long             = 0L,
+        onPageResult:  (Int, VisionResult) => Unit = (_, _) => ()
     ): List[String] =
     {
         if (totalPages <= 0)
@@ -299,9 +305,9 @@ object PageVisionTranscriber
                 val batchImages: List[Array[Byte]] = renderBatch(fromPage, toPage)
 
                 // Submit parallel VLM calls for this batch
-                val futures: List[(Int, JFuture[String])] = batchList.zip(batchImages).map {
+                val futures: List[(Int, JFuture[VisionResult])] = batchList.zip(batchImages).map {
                     case (pageIdx: Int, imageBytes: Array[Byte]) =>
-                        val future = pool.submit[String](() => {
+                        val future = pool.submit[VisionResult](() => {
                             saveDebugImage(imageBytes, pageIdx + 1, debugImageDir, debugStem, traceId)
                             callWithRetry(imageBytes, pageIdx + 1, llmProvider, prompt, traceId)
                         })
@@ -309,8 +315,8 @@ object PageVisionTranscriber
                 }
 
                 // Collect results in page order (with optional per-page timeout)
-                futures.foreach { case (pageIdx: Int, future: JFuture[String]) =>
-                    val markdown =
+                futures.foreach { case (pageIdx: Int, future: JFuture[VisionResult]) =>
+                    val pageResult =
                     {
                         if (pageTimeoutMs > 0)
                         {
@@ -326,7 +332,8 @@ object PageVisionTranscriber
                         }
                         else { future.get() }
                     }
-                    allMarkdowns(pageIdx) = markdown
+                    allMarkdowns(pageIdx) = pageResult.markdown
+                    onPageResult(pageIdx + 1, pageResult)
                     val done = completedPages.incrementAndGet()
                     onProgress(done, totalPages)
                 }
@@ -349,14 +356,15 @@ object PageVisionTranscriber
     /**
      *  Calls the VLM for one page image with exponential back-off retry on failure.
      *  Retries up to 3 times with delays of 1 s, 2 s, and 4 s.
-     *  Returns a placeholder string if all attempts fail.
+     *  Returns a placeholder result with no usage if all attempts fail.
      *
      *  @param imageBytes  Raw PNG bytes for the page.
      *  @param pageNum     1-based page number (for logging and placeholder text).
      *  @param provider    Vision LLM provider.
      *  @param prompt      Transcription prompt.
      *  @param traceId     Trace identifier for logging.
-     *  @return            Markdown string from the VLM, or a failure placeholder.
+     *  @return            [[VisionResult]] carrying the Markdown and provider usage, or a
+     *                     failure placeholder with no usage.
      */
     private def callWithRetry(
         imageBytes: Array[Byte],
@@ -364,23 +372,26 @@ object PageVisionTranscriber
         provider:   LLMProvider,
         prompt:     String,
         traceId:    String
-    ): String =
+    ): VisionResult =
     {
         val base64  = Base64.getEncoder.encodeToString(imageBytes)
         val dataURI = s"data:image/png;base64,$base64"
         val delays  = List(1000, 2000, 4000)
 
-        def attempt(retriesLeft: List[Int]): String =
+        def attempt(retriesLeft: List[Int]): VisionResult =
         {
             val startMs = System.currentTimeMillis()
             Try(provider.completeVision(dataURI, prompt)) match
             {
-                case Success(markdown) =>
+                case Success(result) =>
                     val elapsedMs = System.currentTimeMillis() - startMs
                     TraceLogger.info(traceId, "page_vision_transcriber_page_complete",
                         Map("page" -> pageNum.toString, "elapsed_ms" -> elapsedMs.toString,
-                            "chars" -> markdown.length.toString))
-                    markdown
+                            "chars" -> result.markdown.length.toString,
+                            "prompt_tokens" -> result.promptTokens.map(_.toString).getOrElse("unknown"),
+                            "completion_tokens" -> result.completionTokens.map(_.toString).getOrElse("unknown"),
+                            "finish_reason" -> result.finishReason.getOrElse("unknown")))
+                    result
 
                 case Failure(t) if retriesLeft.nonEmpty =>
                     val delay = retriesLeft.head
@@ -391,9 +402,11 @@ object PageVisionTranscriber
                     attempt(retriesLeft.tail)
 
                 case Failure(t) =>
+                    val elapsedMs = System.currentTimeMillis() - startMs
                     TraceLogger.error(traceId, "page_vision_transcriber_page_failed",
                         Map("page" -> pageNum.toString, "error" -> t.getMessage))
-                    s"[Page $pageNum: transcription failed — ${t.getMessage}]"
+                    VisionResult(s"[Page $pageNum: transcription failed — ${t.getMessage}]",
+                        None, None, elapsedMs, Some("error"))
             }
         }
 

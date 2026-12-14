@@ -92,7 +92,7 @@ class AgentLoopTest extends AnyFunSuite
     private class StubTokenAccounting extends TokenAccounting(new RunStore())
     {
         var recordCount = 0
-        override def record(traceId: String, sessionId: String, llmResponse: LLMResponse): Unit =
+        override def record(traceId: String, sessionId: String, usage: agentica.observability.LLMCallUsage): Unit =
         {
             recordCount += 1
         }

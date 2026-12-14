@@ -16,7 +16,7 @@ class SessionTitleGeneratorTest extends AnyFunSuite
     {
         var records: Int = 0
 
-        override def record(traceId: String, sessionId: String, llmResponse: LLMResponse): Unit =
+        override def record(traceId: String, sessionId: String, usage: agentica.observability.LLMCallUsage): Unit =
         {
             records += 1
         }

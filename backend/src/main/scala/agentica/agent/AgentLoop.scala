@@ -2,7 +2,7 @@ package agentica.agent
 
 import agentica.agent.AgentEvent
 import agentica.llm.{LLMProvider, LLMResponse, NativeToolCall, PreviousResponseNotFound}
-import agentica.observability.{OTelService, TokenAccounting, TraceLogger}
+import agentica.observability.{LLMCallUsage, OTelService, TokenAccounting, TraceLogger}
 import io.opentelemetry.api.trace.{Span, SpanKind, StatusCode, Tracer}
 import io.opentelemetry.context.Context
 import agentica.permissions.{PermissionCoordinator, ScopeStore}
@@ -286,7 +286,8 @@ class AgentLoop(
             permissionCoordinator = permissionCoordinator,
             debugMode       = settings.debugMode,
             vlmParallelism  = settings.vlmParallelism,
-            searchIndex     = searchIndex
+            searchIndex     = searchIndex,
+            tokenAccounting = Some(tokenAccounting)
         )
         var iteration = 1
         // Tracks the last Responses API response ID across all iterations in this run.
@@ -472,7 +473,7 @@ class AgentLoop(
                         lastResponseId = Some(rid)
                         sessionStore.updateLastResponseID(session.id, rid)
                     }
-                    tokenAccounting.record(traceId, session.id, llmResponse)
+                    tokenAccounting.record(traceId, session.id, LLMCallUsage.chat(llmResponse))
 
                     val responseText = buf.toString
 
