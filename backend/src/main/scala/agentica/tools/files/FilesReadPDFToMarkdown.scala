@@ -1,14 +1,14 @@
 package agentica.tools.files
 
 import agentica.agent.AgentEvent
-import agentica.doc.{PDFPageRenderer, PageVisionTranscriber, DocToolDetector}
-import agentica.llm.LLMProvider
-import agentica.observability.{LLMCallUsage, TraceLogger}
+import agentica.doc.{DocumentFormat, DocumentIngestion, DocumentIngestionContext, DocumentIngestionErrorKind, PageVisionTranscriber}
+import agentica.observability.TraceLogger
 import agentica.shell.{PathSandbox, Presentation}
 import agentica.tools.{ArgError, ArgSpec, CommandSchema, ErrorCode, ExecutionContext, FilesError, PermissionTarget, Tool, ToolBody, ToolResult, ToolStatus}
 import java.nio.file.{Files, Paths, Path}
 import java.nio.file.attribute.BasicFileAttributes
 import scala.collection.immutable.ListMap
+import scala.util.control.NonFatal
 
 /**
  *  Validated input for [[FilesReadPDFToMarkdown]].
@@ -179,56 +179,49 @@ object FilesReadPDFToMarkdown extends Tool[FilesReadPDFToMarkdownInput, FilesRea
                 }
                 catch
                 {
-                    case _: Throwable => 0
+                    case NonFatal(_) => 0
                 }
                 return FilesReadPDFToMarkdownOutput(mdRelPath, pageCount, sizeBytes, sourcePath, false)
             }
 
             // Cache miss or stale - need to generate
-            // Get the effective vision provider: VLM if configured, otherwise primary LLM
-            val visionProvider = ctx.vlmProvider.getOrElse(ctx.llmProvider)
-            TraceLogger.info(ctx.traceId, "files_read_pdf_vision_provider",
-                Map("provider" -> (if (ctx.vlmProvider.isDefined) "vlm" else "llm_fallback"),
-                    "model" -> visionProvider.modelName))
-
-            if (input.enrichImages && !visionProvider.supportsVision)
-            {
-                return FilesReadPDFToMarkdownOutput(
-                    "", 0, sizeBytes, sourcePath, false,
-                    Some(FilesError.IoError(
-                        "Vision LLM required for PDF ingestion. Configure a multimodal provider (e.g., GPT-4 Vision, Claude 3) in Settings → VLM tab, or ensure the primary LLM supports vision."
-                    ))
-                )
-            }
-
             TraceLogger.info(ctx.traceId, "files_read_pdf_to_markdown_render", Map("path" -> resolved.toString))
-            val pageCount = PDFPageRenderer.pageCount(resolved)
-
-            val debugDir  = if (ctx.debugMode) Some(resolved.getParent.resolve("debug")) else None
+            val debugDir  = if (ctx.runtimeSettings.document.debugMode) Some(resolved.getParent.resolve("debug")) else None
             val debugStem = sourceFileName.dropRight(if (sourceFileName.toLowerCase.endsWith(".pdf")) 4 else 0)
-
-            val markdown = if (input.enrichImages)
-            {
-                PageVisionTranscriber.transcribe(
-                    totalPages    = pageCount,
-                    renderBatch   = (from, to) => PDFPageRenderer.renderBatch(resolved, from, to)
-                        .map(PDFPageRenderer.resizeToMaxDimension(_, PDFPageRenderer.MaxImageDimension)),
-                    llmProvider   = visionProvider,
-                    traceId       = ctx.traceId,
-                    parallelism   = ctx.vlmParallelism,
-                    debugImageDir = debugDir,
-                    debugStem     = debugStem,
-                    onProgress    = (cur, total) =>
-                        ctx.onEvent(AgentEvent.ToolProgress(name, s"Transcribing page $cur / $total", cur, total)),
-                    onPageResult  = (page, result) => ctx.tokenAccounting.foreach(_.record(
-                        ctx.traceId, ctx.session.id,
-                        LLMCallUsage.vision(name, visionProvider.modelName, page, result)))
+            val ingestion = DocumentIngestion.transcribe(
+                path                 = resolved,
+                format               = DocumentFormat.PDF,
+                enrichImages         = input.enrichImages,
+                allowPdfTextFallback = false,
+                context              = DocumentIngestionContext(
+                    toolName        = name,
+                    llmProvider     = ctx.models.llm,
+                    vlmProvider     = ctx.models.vlm,
+                    traceId         = ctx.traceId,
+                    sessionId       = ctx.session.id,
+                    parallelism     = ctx.runtimeSettings.document.vlmParallelism,
+                    debugImageDir   = debugDir,
+                    debugStem       = debugStem,
+                    tokenAccounting = ctx.tokenAccounting,
+                    onProgress      = (cur, total) =>
+                        ctx.onEvent(AgentEvent.ToolProgress(name, s"Transcribing page $cur / $total", cur, total))
                 )
-            }
-            else
+            )
+            val document = ingestion match
             {
-                PageVisionTranscriber.stubMarkdown(pageCount)
+                case Left(error) =>
+                    val message = error.kind match
+                    {
+                        case DocumentIngestionErrorKind.VisionUnavailable =>
+                            "Vision LLM required for PDF ingestion. Configure a multimodal provider (e.g., GPT-4 Vision, Claude 3) " +
+                                "in Settings → VLM tab, or ensure the primary LLM supports vision."
+                        case _ => s"PDF conversion failed: ${error.message}"
+                    }
+                    return FilesReadPDFToMarkdownOutput("", 0, sizeBytes, sourcePath, false, Some(FilesError.IoError(message)))
+                case Right(value) => value
             }
+            val pageCount = document.pageCount
+            val markdown  = document.markdown
 
             // Write assembled Markdown to file
             try
@@ -237,7 +230,7 @@ object FilesReadPDFToMarkdown extends Tool[FilesReadPDFToMarkdownInput, FilesRea
             }
             catch
             {
-                case t: Throwable =>
+                case NonFatal(t) =>
                     TraceLogger.error(ctx.traceId, "files_read_pdf_to_markdown_write_error",
                         Map("path" -> mdPath.toString, "error" -> t.getMessage))
                     return FilesReadPDFToMarkdownOutput(
@@ -248,13 +241,13 @@ object FilesReadPDFToMarkdown extends Tool[FilesReadPDFToMarkdownInput, FilesRea
 
             // Consume any `Once`-scoped grant covering the write directory.
             val grantDir = Option(Paths.get(mdRelPath).getParent).map(_.toString).getOrElse(".")
-            ctx.scopeStore.consumeOnce(ctx.session.id, name, grantDir)
+            ctx.permissions.scopeStore.consumeOnce(ctx.session.id, name, grantDir)
 
             FilesReadPDFToMarkdownOutput(mdRelPath, pageCount, sizeBytes, sourcePath, true)
         }
         catch
         {
-            case t: Throwable =>
+            case NonFatal(t) =>
                 val msg = Option(t.getMessage).getOrElse(t.getClass.getName)
                 TraceLogger.error(ctx.traceId, "files_read_pdf_to_markdown_error", Map("error" -> msg, "detail" -> TraceLogger.throwableSummary(t)))
 
@@ -274,7 +267,7 @@ object FilesReadPDFToMarkdown extends Tool[FilesReadPDFToMarkdownInput, FilesRea
                     }
                     catch
                     {
-                        case _: Throwable => // Ignore delete failure
+                        case NonFatal(_) => // Ignore delete failure
                     }
                 }
 

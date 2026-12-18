@@ -60,7 +60,7 @@ object MemoryList extends Tool[MemoryListInput, MemoryListOutput]
     {
         try
         {
-            val entries = ctx.memoryStore.list(ctx.session.id)
+            val entries = ctx.data.memoryStore.list(ctx.session.id)
             MemoryListOutput(entries, None)
         }
         catch

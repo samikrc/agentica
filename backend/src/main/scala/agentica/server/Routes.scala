@@ -6,6 +6,7 @@ import agentica.permissions.{GrantDecision, GrantTTL, PermissionCoordinator, Sco
 import agentica.session.{AgentTurn, AgentTurnStore, MemoryStore, MessageRole, MessageStore, RunStore, Session, SessionStore}
 import agentica.settings.{AppSettings, SettingsStore}
 import agentica.shell.CommandRegistry
+import agentica.web.search.{SearchEngineOutcome, WebSearchConfig, WebSearchProbe, WebSearchProbeResult}
 import cask.*
 import upickle.default.*
 import java.util.UUID
@@ -194,6 +195,89 @@ class Routes(
             val saved   = settingsStore.save(body)
             onSettingsSaved(saved)
             Response(write(saved), headers = Seq("Content-Type" -> "application/json"))
+        }
+    }
+
+    /**
+     *  Tests draft web-search settings with one bounded live query without persisting them.
+     *  Configured keyed engines are probed strictly without keyless fallback so invalid
+     *  credentials cannot be masked. The response contains only safe engine diagnostics;
+     *  submitted keys are never echoed.
+     *  @param request  HTTP request whose body is a draft [[AppSettings]] JSON object.
+     *  @return         JSON test outcome containing mode, engine, count, latency, or a safe error.
+     */
+    @cask.route("/settings/test-web-search", methods = Seq("post", "options"))
+    def testWebSearch(request: Request): Response[Response.Data] =
+    {
+        withAuth(request) {
+            val draft = read[AppSettings](request.text())
+            val config = WebSearchConfig.fromSettings(
+                selectedEngine = draft.webSearchProvider,
+                braveAPIKey    = draft.braveAPIKey,
+                tavilyAPIKey   = draft.tavilyAPIKey,
+                youAPIKey      = draft.youAPIKey,
+                serpAPIKey     = draft.serpAPIKey
+            )
+            val started = System.nanoTime()
+            val probeResult = new WebSearchProbe().probe("Scala programming language", 3, config)
+            val latencyMs = math.max(0L, (System.nanoTime() - started) / 1000000L).toInt
+            val result = probeResult match
+            {
+                case WebSearchProbeResult.ConfigurationError(message) =>
+                    ujson.Obj(
+                        "ok"        -> false,
+                        "mode"      -> "configuration",
+                        "error"     -> message,
+                        "latencyMs" -> latencyMs,
+                        "attempts"  -> ujson.Arr()
+                    )
+                case WebSearchProbeResult.Completed(mode, response) =>
+                    val attempts = response.attempts.map { attempt =>
+                        val json = ujson.Obj(
+                            "engine" -> attempt.engine,
+                            "access" -> attempt.access.toString.toLowerCase
+                        )
+                        attempt.outcome match
+                        {
+                            case SearchEngineOutcome.Results(results) =>
+                                json("status") = "success"
+                                json("resultCount") = results.size
+                            case SearchEngineOutcome.Failed(failure) =>
+                                json("status") = "failure"
+                                json("failureKind") = failure.kind.toString
+                                json("message") = failure.message
+                        }
+                        json
+                    }
+                    val outcome = response.servingEngine match
+                    {
+                        case Some(engine) =>
+                            ujson.Obj(
+                                "ok"          -> true,
+                                "engine"      -> engine,
+                                "resultCount" -> response.results.size,
+                                "latencyMs"   -> latencyMs,
+                                "attempts"    -> attempts
+                            )
+                        case None =>
+                            val failureSummary = response.attempts.flatMap { attempt =>
+                                attempt.outcome match
+                                {
+                                    case SearchEngineOutcome.Failed(failure) => Some(s"${failure.engine}: ${failure.kind.toString.toLowerCase(java.util.Locale.ROOT)} (${failure.message})")
+                                    case SearchEngineOutcome.Results(_)      => None
+                                }
+                            }.take(3).mkString("; ")
+                            ujson.Obj(
+                                "ok"          -> false,
+                                "error"       -> (if (failureSummary.nonEmpty) failureSummary else "No web-search engines are available"),
+                                "latencyMs"   -> latencyMs,
+                                "attempts"    -> attempts
+                            )
+                    }
+                    outcome("mode") = mode.toString.toLowerCase(java.util.Locale.ROOT)
+                    outcome
+            }
+            Response(ujson.write(result), headers = Seq("Content-Type" -> "application/json"))
         }
     }
 

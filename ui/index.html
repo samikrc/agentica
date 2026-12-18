@@ -59,6 +59,7 @@
         <button type="button" class="settings-tab active" data-tab="general">General</button>
         <button type="button" class="settings-tab" data-tab="llm">LLM</button>
         <button type="button" class="settings-tab" data-tab="vlm">VLM</button>
+        <button type="button" class="settings-tab" data-tab="websearch">Web Search</button>
       </div>
       <form id="settings-form">
         <!-- General tab -->
@@ -110,6 +111,32 @@
           </label>
           <label for="settings-vlm-parallelism" style="margin-top:8px">Threads</label>
           <input type="number" id="settings-vlm-parallelism" min="1" max="32" step="1" placeholder="4" style="width:80px" />
+        </div>
+        <!-- Web Search tab -->
+        <div class="settings-tab-pane" data-tab="websearch">
+          <p class="settings-hint">Web search sends your query to remote search engines. Without an API key, Agentica uses keyless engines; when keys are configured, keyed engines are tried in order and keyless search remains the fallback.</p>
+          <label for="settings-web-search-provider">Provider</label>
+          <select id="settings-web-search-provider">
+            <option value="auto">Auto (Brave → Tavily → You.com → SerpApi)</option>
+            <option value="brave">Brave</option>
+            <option value="tavily">Tavily</option>
+            <option value="you">You.com</option>
+            <option value="serpapi">SerpApi</option>
+          </select>
+          <label for="settings-brave-api-key" style="margin-top:12px">Brave API Key</label>
+          <input type="password" id="settings-brave-api-key" placeholder="Leave empty to use BRAVE_API_KEY" />
+          <label for="settings-tavily-api-key" style="margin-top:12px">Tavily API Key</label>
+          <input type="password" id="settings-tavily-api-key" placeholder="Leave empty to use TAVILY_API_KEY" />
+          <label for="settings-you-api-key" style="margin-top:12px">You.com API Key</label>
+          <input type="password" id="settings-you-api-key" placeholder="Leave empty to use YDC_API_KEY or YOU_API_KEY" />
+          <label for="settings-serpapi-api-key" style="margin-top:12px">SerpApi API Key</label>
+          <input type="password" id="settings-serpapi-api-key" placeholder="Leave empty to use SERPAPI_KEY or SERPAPI_API_KEY" />
+          <label style="display:flex;align-items:center;gap:8px;margin-top:12px">
+            <input type="checkbox" id="settings-web-fetch-pdf-text-fallback" style="width:auto" />
+            Allow PDF text-layer fallback when no vision-capable model is configured
+          </label>
+          <button type="button" id="settings-test-web-search" style="align-self:flex-start;margin-top:12px">Test and save</button>
+          <p class="settings-hint" id="settings-web-search-test-result"></p>
         </div>
         <div class="modal-actions">
           <button type="button" id="settings-cancel">Cancel</button>

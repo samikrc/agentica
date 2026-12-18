@@ -322,7 +322,7 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
                 }
                 else
                 {
-                    val key   = ctx.scratchpad.nextComputedKey()
+                    val key   = ctx.data.scratchpad.nextComputedKey()
                     val now   = System.currentTimeMillis()
                     val entry = ScratchEntry(
                         content      = bodyText,
@@ -332,7 +332,7 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
                         lastModified = now,
                         storedAt     = now
                     )
-                    val ref = ctx.scratchpad.store(key, entry)
+                    val ref = ctx.data.scratchpad.store(key, entry)
                     ToolResult(
                         status   = ToolStatus.Ok,
                         metadata = metadata + ("stored" -> ref),
@@ -384,8 +384,8 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
 
                 // Incremental refresh before searching; progress is advisory.
                 // mode=exact is the grep-only escape hatch and pays no indexing cost.
-                val refreshStats = if (ctx.searchIndex.isAvailable && input.mode != "exact")
-                    Some(new WorkspaceIndexer(ctx.searchIndex).refresh(rootAbs, Some(scopeAbs),
+                val refreshStats = if (ctx.data.searchIndex.isAvailable && input.mode != "exact")
+                    Some(new WorkspaceIndexer(ctx.data.searchIndex).refresh(rootAbs, Some(scopeAbs),
                         onProgress = (done, total) =>
                             ctx.onEvent(AgentEvent.ToolProgress(name,
                                 s"Indexing: $done / ${math.max(total, 1)} files", done, math.max(total, 1)))))
@@ -490,11 +490,11 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
             input.ref match
             {
                 case Some(r) =>
-                    ctx.scratchpad.get(r).orElse(
-                        agentica.shell.ScratchHydration.hydrate(r, ctx.scratchpad,
+                    ctx.data.scratchpad.get(r).orElse(
+                        agentica.shell.ScratchHydration.hydrate(r, ctx.data.scratchpad,
                             ctx.session.rootPath.getOrElse(""))
                     ).map(e => r.stripPrefix("$scratch/") -> e).toList
-                case None    => ctx.scratchpad.entriesSnapshot
+                case None    => ctx.data.scratchpad.entriesSnapshot
             }
 
         val pattern    = buildPattern(input)
@@ -525,7 +525,7 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
      */
     private def storedRanked(input: FilesSearchInput, ctx: ExecutionContext): List[RawHit] =
     {
-        if (!ctx.searchIndex.isAvailable) return Nil
+        if (!ctx.data.searchIndex.isAvailable) return Nil
 
         val scopes = input.ref match
         {
@@ -539,7 +539,7 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
         // other entries cannot crowd out the drilled entry under the hit ceiling.
         val drillKey = input.ref.map(_.stripPrefix("$scratch/"))
         val chunkHits = runFTSPasses(input, ctx.traceId, expr =>
-            scopes.flatMap(s => ctx.searchIndex.search(s, expr, MaxFusedHits, drillKey)))
+            scopes.flatMap(s => ctx.data.searchIndex.search(s, expr, MaxFusedHits, drillKey)))
             .filter(h => input.ref.forall(r => r == s"$$scratch/${h.sourcePath}"))
             .distinctBy(h => (h.sourcePath, h.chunkIndex))
             .map(h => RawHit(
@@ -552,7 +552,7 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
             ))
         // Re-anchor chunks against the scratchpad text (keys carry the $scratch/ prefix here).
         anchorRankedHits(input, chunkHits, srcPath =>
-            ctx.scratchpad.get(srcPath.stripPrefix("$scratch/")).map(_.content.split("\n", -1).toIndexedSeq))
+            ctx.data.scratchpad.get(srcPath.stripPrefix("$scratch/")).map(_.content.split("\n", -1).toIndexedSeq))
     }
 
     // ── Arms ─────────────────────────────────────────────────────────────────
@@ -819,10 +819,10 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
                           nameLike: Option[String] = None,
                           maxDepth: Option[Int] = None): List[RawHit] =
     {
-        if (!ctx.searchIndex.isAvailable || input.mode == "exact") return Nil
+        if (!ctx.data.searchIndex.isAvailable || input.mode == "exact") return Nil
 
         val hits =
-            try runFTSPasses(input, ctx.traceId, expr => ctx.searchIndex.search(scope, expr, MaxFusedHits, pathConstraint, nameLike, maxDepth))
+            try runFTSPasses(input, ctx.traceId, expr => ctx.data.searchIndex.search(scope, expr, MaxFusedHits, pathConstraint, nameLike, maxDepth))
             catch
             {
                 case ex: Exception =>
@@ -1512,7 +1512,7 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
      *  @return       `exact` when degraded, otherwise the requested mode.
      */
     private def effectiveMode(input: FilesSearchInput, ctx: ExecutionContext): String =
-        if (input.mode != "exact" && !ctx.searchIndex.isAvailable) "exact" else input.mode
+        if (input.mode != "exact" && !ctx.data.searchIndex.isAvailable) "exact" else input.mode
 
     /**
      *  Applies the depth and filename filters to one hit.

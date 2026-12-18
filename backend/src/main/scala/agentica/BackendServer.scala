@@ -14,6 +14,7 @@ import agentica.doc.{DocFontLoader, DocToolDetector}
 import agentica.tools.deps.DepsCheck
 import agentica.tools.files.{FilesList, FilesRead, FilesReadDOCXToMarkdown, FilesReadPDFToMarkdown, FilesReadPPTXToMarkdown, FilesSearch, FilesStat, FilesWrite}
 import agentica.tools.memory.{MemoryGet, MemoryList, MemorySet}
+import agentica.tools.web.{WebFetch, WebSearch}
 import java.net.ServerSocket
 import java.nio.file.{Path, Paths}
 
@@ -165,6 +166,8 @@ object BackendServer extends cask.Main
     commandRegistry.register(FilesReadPDFToMarkdown)
     commandRegistry.register(FilesReadDOCXToMarkdown)
     commandRegistry.register(FilesReadPPTXToMarkdown)
+    commandRegistry.register(new WebSearch())
+    commandRegistry.register(new WebFetch())
 
     ContextManager.applyToolIndex(commandRegistry.helpIndex)
 

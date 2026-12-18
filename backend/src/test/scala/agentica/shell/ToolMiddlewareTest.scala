@@ -4,7 +4,7 @@ import agentica.agent.AgentEvent
 import agentica.llm.{LLMProvider, LLMResponse, ToolSpec}
 import agentica.permissions.{GrantDecision, PermissionCoordinator, ScopeStore}
 import agentica.session.{MemoryStore, Message, Session}
-import agentica.tools.{ArgError, ArgSpec, CommandSchema, ErrorCode, ExecutionContext, Tool, ToolResult, ToolStatus}
+import agentica.tools.{ArgError, ArgSpec, CommandSchema, DataServices, ErrorCode, ExecutionContext, ModelProviders, PermissionServices, Tool, ToolResult, ToolStatus}
 import org.scalatest.funsuite.AnyFunSuite
 import scala.collection.mutable.ListBuffer
 
@@ -86,15 +86,19 @@ class ToolMiddlewareTest extends AnyFunSuite
         ExecutionContext(
             session         = Session("s1", "Test", "", "", "test-model", Some("/tmp")),
             traceId         = "middleware-test",
-            scopeStore      = allGrants,
-            scratchpad      = SessionScratchpad(),
-            memoryStore     = MemoryStore.Empty,
-            llmProvider     = nullProvider,
-            vlmProvider     = None,
             onEvent         = (_: AgentEvent) => (),
-            permissionCoordinator = new PermissionCoordinator("middleware-test"),
-            debugMode       = false,
-            vlmParallelism  = 1
+            permissions     = PermissionServices(
+                scopeStore  = allGrants,
+                coordinator = new PermissionCoordinator("middleware-test")
+            ),
+            data            = DataServices(
+                scratchpad  = SessionScratchpad(),
+                memoryStore = MemoryStore.Empty
+            ),
+            models          = ModelProviders(
+                llm = nullProvider,
+                vlm = None
+            )
         )
 
     /** Registers `EchoTool` and returns `(shell, tool)` with the given base middleware. */

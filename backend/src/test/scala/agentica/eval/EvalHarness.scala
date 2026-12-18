@@ -11,7 +11,7 @@ import agentica.session.{AgentTurn, AgentTurnStore, MemoryEntry, MemoryStore, Me
 import agentica.settings.AppSettings
 import agentica.shell.{CommandRegistry, SessionScratchpad, VirtualShell}
 import agentica.testutil.LMStudioClient
-import agentica.tools.{AgentResponse, ExecutionContext, ToolBody}
+import agentica.tools.{AgentResponse, DataServices, DocumentRuntimeSettings, ExecutionContext, ModelProviders, PermissionServices, ToolBody, ToolRuntimeSettings}
 import agentica.search.{SearchIndex, SearchIndexImpl, WorkspaceIndexer}
 import agentica.tools.files.{FilesList, FilesRead, FilesReadDOCXToMarkdown, FilesReadDOCXToMarkdownInput, FilesReadPDFToMarkdown, FilesReadPDFToMarkdownInput, FilesReadPPTXToMarkdown, FilesReadPPTXToMarkdownInput, FilesSearch, FilesStat, FilesWrite}
 import agentica.tools.memory.{MemoryGet, MemoryList, MemorySet}
@@ -963,13 +963,13 @@ object EvalHarness
             messageStore       = messageStore,
             runStore           = runStore,
             agentTurnStore     = turnStore,
-            tokenAccounting    = accounting,
+            tokenAccounting = accounting,
             virtualShell       = new VirtualShell(buildCommandRegistry()),
             initialSettings    = settings,
-            scopeStore         = new AutoGrantScopeStore(),
-            memoryStore        = new StubMemoryStore(),
+            scopeStore  = new AutoGrantScopeStore(),
+            memoryStore = new StubMemoryStore(),
             sessionStore       = sessionStore,
-            searchIndex        = searchIndex
+            searchIndex = searchIndex
         )
         EvalAgent(loop, runStore, accounting, turnStore, searchIndex, messageStore, sessionStore)
     }
@@ -1068,15 +1068,25 @@ object EvalHarness
         val ctx = agentica.tools.ExecutionContext(
             session         = session,
             traceId         = s"eval-convert-${session.id}",
-            scopeStore      = new AutoGrantScopeStore(),
-            scratchpad      = SessionScratchpad(),
-            memoryStore     = new StubMemoryStore(),
-            llmProvider     = llm,
-            vlmProvider     = vlm,
             onEvent         = _ => (),
-            permissionCoordinator = new PermissionCoordinator("eval-tool-run"),
-            debugMode       = settings.debugMode,
-            vlmParallelism  = settings.vlmParallelism
+            permissions     = PermissionServices(
+                scopeStore  = new AutoGrantScopeStore(),
+                coordinator = new PermissionCoordinator("eval-tool-run")
+            ),
+            data            = DataServices(
+                scratchpad  = SessionScratchpad(),
+                memoryStore = new StubMemoryStore()
+            ),
+            models          = ModelProviders(
+                llm = llm,
+                vlm = vlm
+            ),
+            runtimeSettings = ToolRuntimeSettings(
+                document  = DocumentRuntimeSettings(
+                    debugMode      = settings.debugMode,
+                    vlmParallelism = settings.vlmParallelism
+                )
+            )
         )
 
         val ext = docPath.getFileName.toString.toLowerCase match
@@ -2416,8 +2426,8 @@ object EvalHarness
             val judgeAPIKey  = config.judgeAPIKey.getOrElse(config.llmAPIKey)
             EvalProviderBundle(
                 label                = config.label,
-                llm                  = config.llmProvider,
-                vlm                  = config.vlmProvider,
+                llm = config.llmProvider,
+                vlm = config.vlmProvider,
                 judge                = config.judgeProvider,
                 judgeEnabled         = config.judgeEnabled,
                 sessionTypes         = config.sessionTypes,

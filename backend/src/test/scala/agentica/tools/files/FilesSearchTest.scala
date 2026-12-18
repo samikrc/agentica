@@ -5,7 +5,7 @@ import agentica.permissions.{GrantDecision, PermissionCoordinator, ScopeStore}
 import agentica.search.{SearchIndex, SearchIndexDisabled, SearchIndexImpl, WorkspaceIndexer}
 import agentica.session.{MemoryStore, Session}
 import agentica.shell.{CommandRegistry, SessionScratchpad, VirtualShell}
-import agentica.tools.{ExecutionContext, ToolBody}
+import agentica.tools.{DataServices, ExecutionContext, ModelProviders, PermissionServices, ToolBody}
 import org.scalatest.BeforeAndAfterEach
 import org.scalatest.funsuite.AnyFunSuite
 import java.nio.charset.StandardCharsets
@@ -108,15 +108,20 @@ class FilesSearchTest extends AnyFunSuite with BeforeAndAfterEach
         ExecutionContext(
             session         = Session("s1", "Test", "", "", "test-model", Some(ws.toString)),
             traceId         = "hybrid-test-run",
-            scopeStore      = noGrants,
-            scratchpad      = pad,
-            memoryStore     = MemoryStore.Empty,
-            llmProvider     = null,
-            vlmProvider     = None,
             onEvent         = _ => (),
-            permissionCoordinator = new PermissionCoordinator("hybrid-run"),
-            debugMode       = false,
-            searchIndex     = search
+            permissions     = PermissionServices(
+                scopeStore  = noGrants,
+                coordinator = new PermissionCoordinator("hybrid-run")
+            ),
+            data            = DataServices(
+                scratchpad  = pad,
+                memoryStore = MemoryStore.Empty,
+                searchIndex = search
+            ),
+            models          = ModelProviders(
+                llm = null,
+                vlm = None
+            )
         )
 
     /**
@@ -128,15 +133,20 @@ class FilesSearchTest extends AnyFunSuite with BeforeAndAfterEach
         ExecutionContext(
             session         = Session("s1", "Test", "", "", "test-model", Some(root.toString)),
             traceId         = "hybrid-test-run",
-            scopeStore      = noGrants,
-            scratchpad      = pad,
-            memoryStore     = MemoryStore.Empty,
-            llmProvider     = null,
-            vlmProvider     = None,
             onEvent         = _ => (),
-            permissionCoordinator = new PermissionCoordinator("hybrid-run"),
-            debugMode       = false,
-            searchIndex     = index
+            permissions     = PermissionServices(
+                scopeStore  = noGrants,
+                coordinator = new PermissionCoordinator("hybrid-run")
+            ),
+            data            = DataServices(
+                scratchpad  = pad,
+                memoryStore = MemoryStore.Empty,
+                searchIndex = index
+            ),
+            models          = ModelProviders(
+                llm = null,
+                vlm = None
+            )
         )
 
     /** Pad wired to the per-test index for the current session and run. */

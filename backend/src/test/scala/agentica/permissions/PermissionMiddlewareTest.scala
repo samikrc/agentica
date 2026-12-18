@@ -4,7 +4,7 @@ import agentica.agent.AgentEvent
 import agentica.llm.{LLMProvider, LLMResponse, ToolSpec}
 import agentica.session.{MemoryStore, Message, Session}
 import agentica.shell.{CommandRegistry, SessionScratchpad, VirtualShell}
-import agentica.tools.{ArgError, ArgSpec, CommandSchema, ExecutionContext, PermissionTarget, Tool, ToolResult, ToolStatus}
+import agentica.tools.{ArgError, ArgSpec, CommandSchema, DataServices, ExecutionContext, ModelProviders, PermissionServices, PermissionTarget, Tool, ToolResult, ToolStatus}
 import org.scalatest.funsuite.AnyFunSuite
 import scala.collection.mutable.ListBuffer
 
@@ -89,11 +89,6 @@ class PermissionMiddlewareTest extends AnyFunSuite
         ExecutionContext(
             session         = Session("s1", "Test", "", "", "test-model", Some("/tmp")),
             traceId         = "perm-middleware-test",
-            scopeStore      = store,
-            scratchpad      = SessionScratchpad(),
-            memoryStore     = MemoryStore.Empty,
-            llmProvider     = nullProvider,
-            vlmProvider     = None,
             onEvent         = e =>
             {
                 events += e
@@ -104,9 +99,18 @@ class PermissionMiddlewareTest extends AnyFunSuite
                     case _ => ()
                 }
             },
-            permissionCoordinator = coordinator,
-            debugMode       = false,
-            vlmParallelism  = 1
+            permissions     = PermissionServices(
+                scopeStore  = store,
+                coordinator = coordinator
+            ),
+            data            = DataServices(
+                scratchpad  = SessionScratchpad(),
+                memoryStore = MemoryStore.Empty
+            ),
+            models          = ModelProviders(
+                llm = nullProvider,
+                vlm = None
+            )
         )
 
     /** Registers a `GatedTool` and returns `(shell, tool)`. */

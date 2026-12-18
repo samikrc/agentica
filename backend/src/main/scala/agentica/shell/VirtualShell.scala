@@ -174,7 +174,7 @@ class VirtualShell(
             }
             else if (v.startsWith("$scratch/"))
             {
-                ctx.scratchpad.get(v) match
+                ctx.data.scratchpad.get(v) match
                 {
                     case Some(entry) => k -> entry.content
                     case None        =>
@@ -204,7 +204,7 @@ class VirtualShell(
      *  @return     The re-stored entry, or `None` when the file is unavailable.
      */
     private def hydrateRef(ref: String, ctx: ExecutionContext): Option[ScratchEntry] =
-        ScratchHydration.hydrate(ref, ctx.scratchpad, ctx.session.rootPath.getOrElse(""))
+        ScratchHydration.hydrate(ref, ctx.data.scratchpad, ctx.session.rootPath.getOrElse(""))
 
     // ── Help handler ──────────────────────────────────────────────────────────
 

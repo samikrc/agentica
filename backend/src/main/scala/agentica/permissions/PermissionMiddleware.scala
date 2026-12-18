@@ -49,7 +49,7 @@ class PermissionMiddleware(registry: CommandRegistry) extends ToolMiddleware
     private def gate(toolName: String, target: PermissionTarget, call: ToolCall): Option[ToolResult] =
     {
         val ctx = call.ctx
-        if (ctx.scopeStore.hasGrant(ctx.session.id, toolName, target.grantKey))
+        if (ctx.permissions.scopeStore.hasGrant(ctx.session.id, toolName, target.grantKey))
         {
             None
         }
@@ -57,12 +57,12 @@ class PermissionMiddleware(registry: CommandRegistry) extends ToolMiddleware
         {
             TraceLogger.info(ctx.traceId, "permission_prompt",
                 Map("tool" -> toolName, "path" -> target.displayPath.getOrElse("(none)")))
-            ctx.permissionCoordinator.request(toolName, target.displayPath, grantOptions, ctx.onEvent) match
+            ctx.permissions.coordinator.request(toolName, target.displayPath, grantOptions, ctx.onEvent) match
             {
                 case granted: GrantDecision.Granted =>
                     TraceLogger.info(ctx.traceId, "permission_decision",
                         Map("tool" -> toolName, "decision" -> granted.toString))
-                    ctx.scopeStore.addGrant(ctx.session.id, toolName, granted)
+                    ctx.permissions.scopeStore.addGrant(ctx.session.id, toolName, granted)
                     None
                 case GrantDecision.Denied =>
                     TraceLogger.info(ctx.traceId, "permission_decision",

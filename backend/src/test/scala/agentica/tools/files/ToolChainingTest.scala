@@ -3,7 +3,7 @@ package agentica.tools.files
 import agentica.permissions.{GrantDecision, ScopeStore}
 import agentica.session.{Session, MemoryStore}
 import agentica.shell.{CommandRegistry, Presentation, ScratchEntry, SessionScratchpad, VirtualShell}
-import agentica.tools.{ExecutionContext, ToolBody, ToolStatus}
+import agentica.tools.{DataServices, ExecutionContext, ModelProviders, PermissionServices, ToolBody, ToolStatus}
 import org.scalatest.funsuite.AnyFunSuite
 import java.nio.file.{Files, Paths}
 import agentica.permissions.PermissionCoordinator
@@ -39,14 +39,19 @@ class ToolChainingTest extends AnyFunSuite
         ExecutionContext(
             session         = Session("s1", "Test", "", "", "test-model", Some(rootPath)),
             traceId         = "chain-test",
-            scopeStore      = noGrants,
-            scratchpad      = scratchpad,
-            memoryStore     = MemoryStore.Empty,
-            llmProvider     = null,
-            vlmProvider     = None,
             onEvent         = _ => (),
-            permissionCoordinator = new PermissionCoordinator("test-run"),
-            debugMode       = false
+            permissions     = PermissionServices(
+                scopeStore  = noGrants,
+                coordinator = new PermissionCoordinator("test-run")
+            ),
+            data            = DataServices(
+                scratchpad  = scratchpad,
+                memoryStore = MemoryStore.Empty
+            ),
+            models          = ModelProviders(
+                llm = null,
+                vlm = None
+            )
         )
 
     /** Builds a virtual shell with the tools used by chaining tests. */

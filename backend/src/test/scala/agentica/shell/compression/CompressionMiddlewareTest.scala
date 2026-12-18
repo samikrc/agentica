@@ -5,7 +5,7 @@ import agentica.llm.{LLMProvider, LLMResponse, ToolSpec}
 import agentica.permissions.{GrantDecision, PermissionCoordinator, ScopeStore}
 import agentica.session.{MemoryStore, Message, Session}
 import agentica.shell.{Command, CommandRegistry, ScratchEntry, SessionScratchpad, ToolCall, ToolMiddleware, VirtualShell}
-import agentica.tools.{ArgError, ArgSpec, CommandSchema, ExecutionContext, Tool, ToolBody, ToolResult, ToolStatus}
+import agentica.tools.{ArgError, ArgSpec, CommandSchema, DataServices, ExecutionContext, ModelProviders, PermissionServices, Tool, ToolBody, ToolResult, ToolStatus}
 import org.scalatest.funsuite.AnyFunSuite
 import scala.collection.immutable.ListMap
 import scala.collection.mutable.ListBuffer
@@ -50,15 +50,19 @@ class CompressionMiddlewareTest extends AnyFunSuite
         ExecutionContext(
             session         = Session("s1", "Test", "", "", "test-model", Some("/tmp")),
             traceId         = "compression-test",
-            scopeStore      = allGrants,
-            scratchpad      = scratchpad,
-            memoryStore     = MemoryStore.Empty,
-            llmProvider     = nullProvider,
-            vlmProvider     = None,
             onEvent         = (_: AgentEvent) => (),
-            permissionCoordinator = new PermissionCoordinator("compression-test"),
-            debugMode       = false,
-            vlmParallelism  = 1
+            permissions     = PermissionServices(
+                scopeStore  = allGrants,
+                coordinator = new PermissionCoordinator("compression-test")
+            ),
+            data            = DataServices(
+                scratchpad  = scratchpad,
+                memoryStore = MemoryStore.Empty
+            ),
+            models          = ModelProviders(
+                llm = nullProvider,
+                vlm = None
+            )
         )
 
     /** Builds a [[ToolCall]] for a `test_echo` command with the given args. */
@@ -70,7 +74,7 @@ class CompressionMiddlewareTest extends AnyFunSuite
     {
         val entry = ScratchEntry(text, text.length.toLong, text.count(_ == '\n') + 1,
             "source.txt", 0L, System.currentTimeMillis())
-        val ref = ctx.scratchpad.store("source.txt", entry)
+        val ref = ctx.data.scratchpad.store("source.txt", entry)
         ToolResult(ToolStatus.Ok, body = Some(ToolBody.ScratchRef(ref, "source.txt", text.length, entry.lineCount)))
     }
 
@@ -123,7 +127,7 @@ class CompressionMiddlewareTest extends AnyFunSuite
         }
         val ref = result.metadata("stored")
         assert(ref.startsWith("$scratch/__result_"), s"expected computed-key ref: $ref")
-        assert(c.scratchpad.get(ref).exists(_.content == bigLines), "original must be recoverable")
+        assert(c.data.scratchpad.get(ref).exists(_.content == bigLines), "original must be recoverable")
     }
 
     test("Inline above threshold reuses an existing stored ref") {

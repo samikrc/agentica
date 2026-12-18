@@ -5,7 +5,7 @@ import agentica.llm.{LLMProvider, LLMResponse, ToolSpec}
 import agentica.permissions.{GrantDecision, PermissionCoordinator, ScopeStore}
 import agentica.session.{MemoryStore, Message, Session}
 import agentica.shell.SessionScratchpad
-import agentica.tools.ExecutionContext
+import agentica.tools.{DataServices, ExecutionContext, ModelProviders, PermissionServices}
 import org.scalatest.funsuite.AnyFunSuite
 import java.nio.file.{Files, Path}
 import java.nio.file.attribute.FileTime
@@ -48,15 +48,19 @@ class PermissionTargetsTest extends AnyFunSuite
         ExecutionContext(
             session         = Session("s1", "Test", "", "", "test-model", Some(root.toString)),
             traceId         = "perm-targets-test",
-            scopeStore      = allGrants,
-            scratchpad      = SessionScratchpad(),
-            memoryStore     = MemoryStore.Empty,
-            llmProvider     = provider,
-            vlmProvider     = vlm,
             onEvent         = (_: AgentEvent) => (),
-            permissionCoordinator = new PermissionCoordinator("perm-targets-test"),
-            debugMode       = false,
-            vlmParallelism  = 1
+            permissions     = PermissionServices(
+                scopeStore  = allGrants,
+                coordinator = new PermissionCoordinator("perm-targets-test")
+            ),
+            data            = DataServices(
+                scratchpad  = SessionScratchpad(),
+                memoryStore = MemoryStore.Empty
+            ),
+            models          = ModelProviders(
+                llm = provider,
+                vlm = vlm
+            )
         )
 
     /** Runs `f` with a fresh temp workspace that is deleted recursively afterwards. */

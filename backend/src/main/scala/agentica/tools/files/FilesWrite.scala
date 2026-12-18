@@ -129,9 +129,9 @@ object FilesWrite extends Tool[FilesWriteInput, FilesWriteOutput]
                 StandardOpenOption.WRITE
             )
             val bytesWritten = bytes.length.toLong
-            if (ctx.scopeStore.hasGrant(ctx.session.id, name, resolved.toString))
+            if (ctx.permissions.scopeStore.hasGrant(ctx.session.id, name, resolved.toString))
             {
-                ctx.scopeStore.consumeOnce(ctx.session.id, name, resolved.toString)
+                ctx.permissions.scopeStore.consumeOnce(ctx.session.id, name, resolved.toString)
             }
             FilesWriteOutput(sourcePath, bytesWritten, None)
         }

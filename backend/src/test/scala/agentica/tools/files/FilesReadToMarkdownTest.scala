@@ -7,7 +7,7 @@ import agentica.permissions.{GrantDecision, GrantTTL, PermissionCoordinator, Sco
 import agentica.observability.TokenAccounting
 import agentica.session.{MemoryStore, RunStore, Session, TokenUsage}
 import agentica.shell.{CommandRegistry, SessionScratchpad, VirtualShell}
-import agentica.tools.{ArgError, ErrorCode, ExecutionContext, FilesError, ToolStatus}
+import agentica.tools.{ArgError, DataServices, ErrorCode, ExecutionContext, FilesError, ModelProviders, PermissionServices, ToolStatus}
 import org.scalatest.funsuite.AnyFunSuite
 import java.nio.file.{Files, Path, Paths}
 import java.nio.file.attribute.FileTime
@@ -88,11 +88,6 @@ class FilesReadToMarkdownTest extends AnyFunSuite
         ExecutionContext(
             session         = Session("s1", "Test", "", "", "test-model", Some(root.toString)),
             traceId         = "read-to-md-test",
-            scopeStore      = scopeStore,
-            scratchpad      = SessionScratchpad(),
-            memoryStore     = MemoryStore.Empty,
-            llmProvider     = provider,
-            vlmProvider     = vlm,
             onEvent         = e =>
             {
                 events += e
@@ -103,9 +98,18 @@ class FilesReadToMarkdownTest extends AnyFunSuite
                     case _ => ()
                 }
             },
-            permissionCoordinator = coordinator,
-            debugMode       = false,
-            vlmParallelism  = 1
+            permissions     = PermissionServices(
+                scopeStore  = scopeStore,
+                coordinator = coordinator
+            ),
+            data            = DataServices(
+                scratchpad  = SessionScratchpad(),
+                memoryStore = MemoryStore.Empty
+            ),
+            models          = ModelProviders(
+                llm = provider,
+                vlm = vlm
+            )
         )
 
     /** Copies a classpath fixture into `ws` under `name` and returns the new path. */

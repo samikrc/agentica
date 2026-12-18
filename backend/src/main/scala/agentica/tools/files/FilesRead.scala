@@ -1,6 +1,6 @@
 package agentica.tools.files
 
-import agentica.doc.{DocumentProvenance, PageBoundary, PageVisionTranscriber}
+import agentica.doc.{DocumentProvenance, PageAttribution}
 import agentica.shell.{PathSandbox, ScratchEntry}
 import agentica.tools.{ArgError, ArgSpec, CommandSchema, ErrorCode, ExecutionContext, FilesError, ToolBody, ToolResult, ToolStatus}
 import agentica.tools.Tool
@@ -8,7 +8,6 @@ import agentica.shell.Presentation
 import java.nio.file.{Files, NoSuchFileException}
 import java.nio.file.attribute.BasicFileAttributes
 import scala.collection.immutable.ListMap
-import scala.collection.mutable.ListBuffer
 import scala.jdk.CollectionConverters.*
 
 
@@ -167,9 +166,9 @@ object FilesRead extends Tool[FilesReadInput, FilesReadOutput]
 
             // Check scratchpad for a fresh cached entry (no range requested)
             val fromCache: Option[FilesReadOutput] =
-                if (input.lineRange.isEmpty && !ctx.scratchpad.isStale(sourcePath, lastModified))
+                if (input.lineRange.isEmpty && !ctx.data.scratchpad.isStale(sourcePath, lastModified))
                 {
-                    ctx.scratchpad.get(s"$$scratch/$sourcePath").map { entry =>
+                    ctx.data.scratchpad.get(s"$$scratch/$sourcePath").map { entry =>
                         val cached = FilesReadOutput(
                             content      = entry.content,
                             sizeBytes    = entry.sizeBytes,
@@ -246,49 +245,13 @@ object FilesRead extends Tool[FilesReadInput, FilesReadOutput]
         {
             case Some(canonical) =>
                 val canonicalOutput = output.copy(citationPath = Some(canonical))
-                PageVisionTranscriber.pageBoundaries(lines.mkString("\n")) match
+                PageAttribution.annotate(lines.mkString("\n"), canonical, lineRange) match
                 {
-                    case Some(boundaries) if boundaries.nonEmpty =>
-                        canonicalOutput.copy(
-                            displayContent = Some(annotatePages(lines, lineRange, boundaries, canonical))
-                        )
-                    case _ => canonicalOutput
+                    case Some(display) => canonicalOutput.copy(displayContent = Some(display))
+                    case None          => canonicalOutput
                 }
             case None => output
         }
-    }
-
-    /**
-     *  Renders a full or ranged view of paginated Markdown. Canonical HTML-comment
-     *  markers are replaced one-for-one by visible `[Page N]` anchors, and a range
-     *  that starts after a page boundary is prefixed with a continuation indicator.
-     */
-    private def annotatePages(lines: IndexedSeq[String], lineRange: Option[(Int, Int)],
-                              boundaries: List[PageBoundary], citationPath: String): String =
-    {
-        if (lines.isEmpty) return ""
-        val total = lines.length
-        val start = lineRange.map(_._1).getOrElse(1)
-        val end   = lineRange.map { case (_, e) => math.min(e, total) }.getOrElse(total)
-        if (start > end) return ""
-
-        val boundaryStarts = boundaries.map(b => b.startLine -> b.pageNumber).toMap
-        val startsMidPage  = boundaries.exists(b => start > b.startLine && start <= b.endLine)
-        val rendered       = ListBuffer.empty[String]
-        if (startsMidPage)
-        {
-            val page = boundaries.find(b => start > b.startLine && start <= b.endLine).get.pageNumber
-            rendered += s"(-- continued from page $page · cite as: ($citationPath, page $page) --)"
-        }
-        for (lineNo <- start to end)
-        {
-            boundaryStarts.get(lineNo) match
-            {
-                case Some(page) => rendered += s"[Page $page · cite as: ($citationPath, page $page)]"
-                case None       => rendered += lines(lineNo - 1)
-            }
-        }
-        rendered.mkString("\n")
     }
 
     /**
@@ -350,7 +313,7 @@ object FilesRead extends Tool[FilesReadInput, FilesReadOutput]
                         lastModified = output.lastModified,
                         storedAt     = System.currentTimeMillis()
                     )
-                    val ref  = ctx.scratchpad.store(output.sourcePath, entry)
+                    val ref  = ctx.data.scratchpad.store(output.sourcePath, entry)
                     val body = if (visibleContent.length <= Presentation.BODY_BUDGET_CHARS)
                         ToolBody.Inline(visibleContent)
                     else

@@ -42,7 +42,8 @@ case class ScratchEntry(
  *  @param index      Optional chunk index; when present every stored entry is
  *                    indexed as a `stored` row and evictions purge its rows.
  *  @param sessionId  Owning session for index rows.
- *  @param runId      Owning run, applied to computed keys (`__result_N__`) only.
+ *  @param runId      Owning run, applied to computed keys (`__result_N__` and
+ *                    generated `web_search_<16 hex chars>.json` entries) only.
  */
 class SessionScratchpad(
     index:     Option[SearchIndex] = None,
@@ -147,8 +148,8 @@ class SessionScratchpad(
     /**
      *  Mirrors one stored entry into the chunk index.
      *
-     *  Computed keys (`__result_N__`) are run-qualified; file-backed keys are
-     *  session-scoped and durable. File-backed re-stores — cached reads,
+     *  Computed keys (`__result_N__` and generated web-search JSON keys) are
+     *  run-qualified; file-backed keys are session-scoped and durable. File-backed re-stores — cached reads,
      *  hydration — skip the write when the persisted row already matches the
      *  entry's `(lastModified, sizeBytes)`, so repeated stores of an unchanged
      *  file do not rewrite its chunks.
@@ -180,12 +181,14 @@ class SessionScratchpad(
 
     /**
      *  Run qualifier for a scratch key: computed keys are run-scoped, file-backed
-     *  keys are not.
+     *  keys are not. Web-search keys use a fixed digest shape so ordinary files
+     *  merely starting with `web_search_` remain file-backed.
      *  @param key  Scratch key.
-     *  @return     The owning run for `__result_N__` keys, otherwise `None`.
+     *  @return     The owning run for computed keys, otherwise `None`.
      */
     private def runFor(key: String): Option[String] =
     {
-        if (key.startsWith("__result_")) runId else None
+        val webSearchComputed = key.matches("web_search_[0-9a-f]{16}\\.json")
+        if (key.startsWith("__result_") || webSearchComputed) runId else None
     }
 }

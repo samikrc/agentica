@@ -45,12 +45,27 @@
             <version>4.4.3</version>
         </dependency>
 
-        <!-- requests-scala: HTTP client for Ollama calls -->
+        <!-- requests-scala: HTTP client for Ollama and web-search calls -->
         <!-- https://mvnrepository.com/artifact/com.lihaoyi/requests -->
         <dependency>
             <groupId>com.lihaoyi</groupId>
             <artifactId>requests_3</artifactId>
             <version>0.9.3</version>
+        </dependency>
+
+        <!-- scala-scraper: Jsoup-backed SERP extraction. HtmlUnit is excluded because
+             only the lightweight JsoupBrowser path is used. -->
+        <!-- https://mvnrepository.com/artifact/net.ruippeixotog/scala-scraper -->
+        <dependency>
+            <groupId>net.ruippeixotog</groupId>
+            <artifactId>scala-scraper_3</artifactId>
+            <version>3.3.0</version>
+            <exclusions>
+                <exclusion>
+                    <groupId>org.htmlunit</groupId>
+                    <artifactId>htmlunit</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
 
         <!-- Apache PDFBox: PDF page rendering (Stage B) + font registration (Stage A) -->

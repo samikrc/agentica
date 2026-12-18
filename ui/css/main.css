@@ -474,6 +474,102 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
 .agent-tool-result.error { color: #e74c3c; }
 .agent-tool-result.ok    { color: var(--text); }
 
+.agent-tool-result.web-tool-result {
+  font-family: var(--font, sans-serif);
+  white-space: normal;
+  max-height: 360px;
+}
+
+.web-results,
+.web-fetch-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.web-results-header,
+.web-fetch-facts {
+  color: var(--text-dim);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+}
+
+.web-result {
+  display: flex;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.web-result:last-child { border-bottom: 0; }
+
+.web-result-badge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  background: var(--code-bg, rgba(0,0,0,.06));
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.web-result-main { min-width: 0; }
+
+.web-result-title {
+  display: block;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+a.web-result-title:hover { text-decoration: underline; }
+
+.web-result-location {
+  margin-top: 1px;
+  color: var(--text-dim);
+  font-family: monospace;
+  font-size: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.web-result-snippet {
+  margin-top: 3px;
+  color: var(--text-dim);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.web-results-empty {
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+.web-fetch-content {
+  margin: 0;
+  padding: 8px;
+  max-height: 260px;
+  overflow: auto;
+  border-radius: 4px;
+  background: var(--code-bg, rgba(0,0,0,.05));
+  color: var(--text);
+  font-family: monospace;
+  font-size: 10px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 [data-theme="dark"] .agent-steps-header { background: rgba(255,255,255,0.06); }
 [data-theme="dark"] .agent-tool-cmd     { background: rgba(255,255,255,0.08); }
 
