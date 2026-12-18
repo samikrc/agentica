@@ -90,4 +90,82 @@ class SettingsStoreTest extends AnyFunSuite
         assert(java.nio.file.Files.exists(path))
         path.toFile.delete()
     }
+
+    test("SettingsStore persists and reloads web-search provider and keys explicitly") {
+        val path  = java.nio.file.Files.createTempFile("settings-test", ".json")
+        val store = SettingsStore(path)
+        store.save(AppSettings(
+            webSearchProvider = "tavily",
+            braveAPIKey = "brave-secret",
+            tavilyAPIKey = "tavily-secret",
+            youAPIKey = "you-secret",
+            serpAPIKey = "serpapi-secret"
+        ))
+        val raw = java.nio.file.Files.readString(path)
+        assert(raw.contains("webSearchProvider"))
+        assert(raw.contains("braveAPIKey"))
+        assert(raw.contains("tavilyAPIKey"))
+        assert(raw.contains("youAPIKey"))
+        assert(raw.contains("serpAPIKey"))
+
+        val loaded = store.load()
+        assert(loaded.webSearchProvider == "tavily")
+        assert(loaded.braveAPIKey == "brave-secret")
+        assert(loaded.tavilyAPIKey == "tavily-secret")
+        assert(loaded.youAPIKey == "you-secret")
+        assert(loaded.serpAPIKey == "serpapi-secret")
+        path.toFile.delete()
+    }
+
+    test("SettingsStore normalizes unknown web-search provider to auto and trims keys") {
+        val path  = java.nio.file.Files.createTempFile("settings-test", ".json")
+        val store = SettingsStore(path)
+        val saved = store.save(AppSettings(
+            webSearchProvider = "serper",
+            braveAPIKey = "  brave-secret  ",
+            serpAPIKey = "  serpapi-secret  "
+        ))
+        assert(saved.webSearchProvider == "auto")
+        assert(saved.braveAPIKey == "brave-secret")
+        assert(saved.serpAPIKey == "serpapi-secret")
+        path.toFile.delete()
+    }
+
+    test("SettingsStore accepts serpapi as an explicit web-search provider") {
+        val path  = java.nio.file.Files.createTempFile("settings-test", ".json")
+        val store = SettingsStore(path)
+        val saved = store.save(AppSettings(webSearchProvider = " SerpApi "))
+        assert(saved.webSearchProvider == "serpapi")
+        path.toFile.delete()
+    }
+
+    test("SettingsStore persists and reloads web-fetch PDF text fallback") {
+        val path  = java.nio.file.Files.createTempFile("settings-test", ".json")
+        val store = SettingsStore(path)
+        store.save(AppSettings(webFetchPdfTextFallback = false))
+        val raw = java.nio.file.Files.readString(path)
+        assert(raw.contains("webFetchPdfTextFallback"))
+        assert(!store.load().webFetchPdfTextFallback)
+        path.toFile.delete()
+    }
+
+    test("SettingsStore defaults web-fetch PDF text fallback to true for older files") {
+        val path = java.nio.file.Files.createTempFile("settings-test", ".json")
+        java.nio.file.Files.writeString(path, """{"theme":"dark","modelName":"legacy-model"}""")
+        val loaded = SettingsStore(path).load()
+        assert(loaded.webFetchPdfTextFallback)
+        path.toFile.delete()
+    }
+
+    test("SettingsStore preserves existing settings when serpAPIKey is absent from an older file") {
+        val path = java.nio.file.Files.createTempFile("settings-test", ".json")
+        java.nio.file.Files.writeString(path, """{"theme":"dark","modelName":"legacy-model","webSearchProvider":"brave","braveAPIKey":"legacy-brave"}""")
+        val loaded = SettingsStore(path).load()
+        assert(loaded.theme == "dark")
+        assert(loaded.modelName == "legacy-model")
+        assert(loaded.webSearchProvider == "brave")
+        assert(loaded.braveAPIKey == "legacy-brave")
+        assert(loaded.serpAPIKey.isEmpty)
+        path.toFile.delete()
+    }
 }

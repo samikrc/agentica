@@ -1,14 +1,14 @@
 package agentica.tools.files
 
 import agentica.agent.AgentEvent
-import agentica.doc.{PDFPageRenderer, PPTXSlideRenderer, PageVisionTranscriber}
-import agentica.llm.LLMProvider
-import agentica.observability.{LLMCallUsage, TraceLogger}
+import agentica.doc.{DocumentFormat, DocumentIngestion, DocumentIngestionContext, DocumentIngestionErrorKind, PageVisionTranscriber}
+import agentica.observability.TraceLogger
 import agentica.shell.{PathSandbox, Presentation}
 import agentica.tools.{ArgError, ArgSpec, CommandSchema, ErrorCode, ExecutionContext, FilesError, PermissionTarget, Tool, ToolBody, ToolResult, ToolStatus}
 import java.nio.file.{Files, Paths, Path}
 import java.nio.file.attribute.BasicFileAttributes
 import scala.collection.immutable.ListMap
+import scala.util.control.NonFatal
 
 /**
  *  Validated input for [[FilesReadPPTXToMarkdown]].
@@ -169,55 +169,48 @@ object FilesReadPPTXToMarkdown extends Tool[FilesReadPPTXToMarkdownInput, FilesR
                 }
                 catch
                 {
-                    case _: Throwable => 0
+                    case NonFatal(_) => 0
                 }
                 return FilesReadPPTXToMarkdownOutput(mdRelPath, slideCount, sizeBytes, sourcePath, false)
             }
 
-            // Get the effective vision provider
-            val visionProvider = ctx.vlmProvider.getOrElse(ctx.llmProvider)
-            TraceLogger.info(ctx.traceId, "files_read_pptx_vision_provider",
-                Map("provider" -> (if (ctx.vlmProvider.isDefined) "vlm" else "llm_fallback"),
-                    "model" -> visionProvider.modelName))
-
-            if (input.enrichImages && !visionProvider.supportsVision)
-            {
-                return FilesReadPPTXToMarkdownOutput(
-                    "", 0, sizeBytes, sourcePath, false,
-                    Some(FilesError.IoError(
-                        "Vision LLM required for PPTX ingestion. Configure a multimodal provider in Settings → VLM tab, or ensure the primary LLM supports vision."
-                    ))
-                )
-            }
-
             TraceLogger.info(ctx.traceId, "files_read_pptx_to_markdown_render", Map("path" -> sourcePath))
-            val slideCount = PPTXSlideRenderer.pageCount(resolved)
-
-            val debugDir  = if (ctx.debugMode) Some(resolved.getParent.resolve("debug")) else None
+            val debugDir  = if (ctx.runtimeSettings.document.debugMode) Some(resolved.getParent.resolve("debug")) else None
             val debugStem = if (sourceFileName.toLowerCase.endsWith(".pptx")) sourceFileName.dropRight(5) else sourceFileName
-
-            val markdown = if (input.enrichImages)
-            {
-                PageVisionTranscriber.transcribe(
-                    totalPages    = slideCount,
-                    renderBatch   = (from, to) => PPTXSlideRenderer.renderBatch(resolved, from, to)
-                        .map(PDFPageRenderer.resizeToMaxDimension(_, PDFPageRenderer.MaxImageDimension)),
-                    llmProvider   = visionProvider,
-                    traceId       = ctx.traceId,
-                    parallelism   = ctx.vlmParallelism,
-                    debugImageDir = debugDir,
-                    debugStem     = debugStem,
-                    onProgress    = (cur, total) =>
-                        ctx.onEvent(AgentEvent.ToolProgress(name, s"Transcribing slide $cur / $total", cur, total)),
-                    onPageResult  = (page, result) => ctx.tokenAccounting.foreach(_.record(
-                        ctx.traceId, ctx.session.id,
-                        LLMCallUsage.vision(name, visionProvider.modelName, page, result)))
+            val ingestion = DocumentIngestion.transcribe(
+                path                 = resolved,
+                format               = DocumentFormat.PPTX,
+                enrichImages         = input.enrichImages,
+                allowPdfTextFallback = false,
+                context              = DocumentIngestionContext(
+                    toolName        = name,
+                    llmProvider     = ctx.models.llm,
+                    vlmProvider     = ctx.models.vlm,
+                    traceId         = ctx.traceId,
+                    sessionId       = ctx.session.id,
+                    parallelism     = ctx.runtimeSettings.document.vlmParallelism,
+                    debugImageDir   = debugDir,
+                    debugStem       = debugStem,
+                    tokenAccounting = ctx.tokenAccounting,
+                    onProgress      = (cur, total) =>
+                        ctx.onEvent(AgentEvent.ToolProgress(name, s"Transcribing slide $cur / $total", cur, total))
                 )
-            }
-            else
+            )
+            val document = ingestion match
             {
-                PageVisionTranscriber.stubMarkdown(slideCount)
+                case Left(error) =>
+                    val message = error.kind match
+                    {
+                        case DocumentIngestionErrorKind.VisionUnavailable =>
+                            "Vision LLM required for PPTX ingestion. Configure a multimodal provider in Settings → VLM tab, " +
+                                "or ensure the primary LLM supports vision."
+                        case _ => s"PPTX conversion failed: ${error.message}"
+                    }
+                    return FilesReadPPTXToMarkdownOutput("", 0, sizeBytes, sourcePath, false, Some(FilesError.IoError(message)))
+                case Right(value) => value
             }
+            val slideCount = document.pageCount
+            val markdown   = document.markdown
 
             // Write assembled Markdown to file
             try
@@ -226,7 +219,7 @@ object FilesReadPPTXToMarkdown extends Tool[FilesReadPPTXToMarkdownInput, FilesR
             }
             catch
             {
-                case t: Throwable =>
+                case NonFatal(t) =>
                     TraceLogger.error(ctx.traceId, "files_read_pptx_to_markdown_write_error",
                         Map("path" -> mdPath.toString, "error" -> t.getMessage))
                     return FilesReadPPTXToMarkdownOutput(
@@ -237,13 +230,13 @@ object FilesReadPPTXToMarkdown extends Tool[FilesReadPPTXToMarkdownInput, FilesR
 
             // Consume any `Once`-scoped grant covering the write directory.
             val grantDir = Option(Paths.get(mdRelPath).getParent).map(_.toString).getOrElse(".")
-            ctx.scopeStore.consumeOnce(ctx.session.id, name, grantDir)
+            ctx.permissions.scopeStore.consumeOnce(ctx.session.id, name, grantDir)
 
             FilesReadPPTXToMarkdownOutput(mdRelPath, slideCount, sizeBytes, sourcePath, true)
         }
         catch
         {
-            case t: Throwable =>
+            case NonFatal(t) =>
                 val msg = Option(t.getMessage).getOrElse(t.getClass.getName)
                 TraceLogger.error(ctx.traceId, "files_read_pptx_to_markdown_error", Map("error" -> msg))
 
@@ -261,7 +254,7 @@ object FilesReadPPTXToMarkdown extends Tool[FilesReadPPTXToMarkdownInput, FilesR
                             Some(FilesError.IoError("Cached Markdown file was corrupted and has been deleted. Please retry the conversion."))
                         )
                     }
-                    catch { case _: Throwable => }
+                    catch { case NonFatal(_) => }
                 }
 
                 FilesReadPPTXToMarkdownOutput("", 0, 0, sourcePath, false, Some(FilesError.IoError(msg)))

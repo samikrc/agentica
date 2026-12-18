@@ -41,6 +41,12 @@ object APIMode
  *  @param allowedRoots         Workspace roots permitted for session `rootPath`, joined by the OS
  *                              path separator (`:` on Linux/macOS, `;` on Windows). Empty means the
  *                              OS user home directory. `AGENTICA_ALLOWED_ROOTS` overrides this.
+ *  @param webSearchProvider    Keyed web-search provider selection: `auto`, `brave`, `tavily`, `you`, or `serpapi`.
+ *  @param braveAPIKey          Brave Search API key (empty means use `BRAVE_API_KEY` when present).
+ *  @param tavilyAPIKey         Tavily Search API key (empty means use `TAVILY_API_KEY` when present).
+ *  @param youAPIKey            You.com Search API key (empty means use `YDC_API_KEY`/`YOU_API_KEY` when present).
+ *  @param serpAPIKey           SerpApi API key (empty means use `SERPAPI_KEY`/`SERPAPI_API_KEY` when present).
+ *  @param webFetchPdfTextFallback  Allow PDFBox text-layer fallback when no vision-capable provider exists.
  */
 case class AppSettings(
     theme:                String  = "light",
@@ -56,7 +62,13 @@ case class AppSettings(
     vlmModel:             String  = "",
     debugMode:            Boolean = false,
     vlmParallelism:       Int     = 4,
-    allowedRoots:         String  = ""
+    allowedRoots:         String  = "",
+    webSearchProvider:    String  = "auto",
+    braveAPIKey:          String  = "",
+    tavilyAPIKey:         String  = "",
+    youAPIKey:            String  = "",
+    serpAPIKey:           String  = "",
+    webFetchPdfTextFallback: Boolean = true
 )
 
 object AppSettings:
@@ -130,7 +142,13 @@ class SettingsStore(path: Path)
                 "vlmModel"            -> ujson.Str(normalized.vlmModel),
                 "debugMode"           -> ujson.Bool(normalized.debugMode),
                 "vlmParallelism"      -> ujson.Num(normalized.vlmParallelism),
-                "allowedRoots"        -> ujson.Str(normalized.allowedRoots)
+                "allowedRoots"        -> ujson.Str(normalized.allowedRoots),
+                "webSearchProvider"   -> ujson.Str(normalized.webSearchProvider),
+                "braveAPIKey"         -> ujson.Str(normalized.braveAPIKey),
+                "tavilyAPIKey"        -> ujson.Str(normalized.tavilyAPIKey),
+                "youAPIKey"           -> ujson.Str(normalized.youAPIKey),
+                "serpAPIKey"          -> ujson.Str(normalized.serpAPIKey),
+                "webFetchPdfTextFallback" -> ujson.Bool(normalized.webFetchPdfTextFallback)
             )
             Files.createDirectories(path.getParent)
             Files.writeString(
@@ -154,6 +172,19 @@ class SettingsStore(path: Path)
             case _      => "light"
         }
         val vlmParallelism = settings.vlmParallelism.max(1).min(32)
-        settings.copy(theme = theme, vlmParallelism = vlmParallelism)
+        val webSearchProvider = settings.webSearchProvider.trim.toLowerCase match
+        {
+            case "brave" | "tavily" | "you" | "serpapi" => settings.webSearchProvider.trim.toLowerCase
+            case _                                      => "auto"
+        }
+        settings.copy(
+            theme = theme,
+            vlmParallelism = vlmParallelism,
+            webSearchProvider = webSearchProvider,
+            braveAPIKey = settings.braveAPIKey.trim,
+            tavilyAPIKey = settings.tavilyAPIKey.trim,
+            youAPIKey = settings.youAPIKey.trim,
+            serpAPIKey = settings.serpAPIKey.trim
+        )
     }
 }

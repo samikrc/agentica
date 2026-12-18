@@ -6,14 +6,17 @@ import java.nio.file.{Files, Path, Paths}
 import scala.collection.mutable.ListBuffer
 import scala.jdk.CollectionConverters.*
 
-/** Verifies contract-style Scaladoc, brace-style enums, and parenthesised `if` conditions without a redundant `then` in production and test sources. */
+/** Verifies contract-style Scaladoc, class opening-brace placement, brace-style enums, and parenthesised `if` conditions without a redundant `then` in production and test sources. */
 class ScalaStyleCoverageTest extends AnyFunSuite
 {
-    private val MethodDeclaration = """^\s*(?:override\s+)?(?:(?:private|protected)(?:\[[^]]+\])?\s+)?def\s+[A-Za-z_$][A-Za-z0-9_$]*.*""".r
-    private val EnumDeclaration   = """^\s*(?:(?:private|protected|sealed|open|transparent|final|abstract)\s+)*enum\s+[A-Za-z_$][A-Za-z0-9_$]*.*""".r
-    private val Parameter         = """\b([A-Za-z_$][A-Za-z0-9_$]*)\s*:""".r
-    private val ParamTag          = """(?m)^\s*\*\s*@param\s+([A-Za-z_$][A-Za-z0-9_$]*)\b""".r
-    private val TypeParamTag      = """(?m)^\s*\*\s*@tparam\s+([A-Za-z_$][A-Za-z0-9_$]*)\b""".r
+    private val MethodDeclaration     = """^\s*(?:override\s+)?(?:(?:private|protected)(?:\[[^]]+\])?\s+)?def\s+[A-Za-z_$][A-Za-z0-9_$]*.*""".r
+    private val EnumDeclaration       = """^\s*(?:(?:private|protected|sealed|open|transparent|final|abstract)\s+)*enum\s+[A-Za-z_$][A-Za-z0-9_$]*.*""".r
+    private val ClassDeclaration      = """^\s*(?:(?:(?:private|protected)(?:\[[^]]+\])?|final|sealed|abstract|open|case)\s+)*class\s+[A-Za-z_$][A-Za-z0-9_$]*.*""".r
+    private val AnyTypeDeclaration    = """^\s*(?:(?:(?:private|protected)(?:\[[^]]+\])?|final|sealed|abstract|open|case|transparent)\s+)*(?:class|trait|object|enum)\s+[A-Za-z_$][A-Za-z0-9_$]*.*""".r
+    private val BodyMemberDeclaration = """^\s*(?:(?:(?:private|protected)(?:\[[^]]+\])?|override|final|lazy|inline|implicit)\s+)*(?:def|val|var|type|given)\b.*""".r
+    private val Parameter             = """\b([A-Za-z_$][A-Za-z0-9_$]*)\s*:""".r
+    private val ParamTag              = """(?m)^\s*\*\s*@param\s+([A-Za-z_$][A-Za-z0-9_$]*)\b""".r
+    private val TypeParamTag          = """(?m)^\s*\*\s*@tparam\s+([A-Za-z_$][A-Za-z0-9_$]*)\b""".r
 
     /**
      *  Returns every Scala source file below a source root.
@@ -324,6 +327,110 @@ class ScalaStyleCoverageTest extends AnyFunSuite
     }
 
     /**
+     *  Determines whether a line appears to start a type-body member rather than
+     *  continuing a class declaration header. This is a conservative lexical scan,
+     *  not a complete Scala parser.
+     *  @param line  Code-only source line with comments and strings blanked.
+     *  @return      `true` when the line starts a member or enum-style case.
+     */
+    private def startsTypeBodyMember(line: String): Boolean =
+    {
+        val trimmed = line.trim
+        BodyMemberDeclaration.matches(line) || trimmed.startsWith("case ")
+    }
+
+    /**
+     *  Determines whether a line can still belong to a multi-line class header.
+     *  @param line  Code-only source line with comments and strings blanked.
+     *  @return      `true` for parenthesis continuations and inheritance/derivation clauses.
+     */
+    private def classHeaderContinuation(line: String): Boolean =
+    {
+        val trimmed = line.trim
+        trimmed.startsWith("{") || trimmed.startsWith(")") ||
+            trimmed.startsWith("extends") || trimmed.startsWith("with") || trimmed.startsWith("derives")
+    }
+
+    /**
+     *  Locates the first top-level curly brace belonging to a class declaration.
+     *  Braces inside parameter lists and type-parameter lists are ignored. Scanning
+     *  stops when the declaration appears to end without an explicit brace body.
+     *  @param lines             Code-only source lines with comments and strings blanked.
+     *  @param declarationIndex  Index of the class declaration line.
+     *  @return                  Opening-brace line and column when an explicit class body exists.
+     */
+    private def classOpeningBrace(lines: Vector[String], declarationIndex: Int): Option[(Int, Int)] =
+    {
+        val declarationIndentation = lines(declarationIndex).takeWhile(_ == ' ').length
+        var roundDepth  = 0
+        var squareDepth = 0
+        var index       = declarationIndex
+        var result      = Option.empty[(Int, Int)]
+        var stop        = false
+
+        while index < lines.length && result.isEmpty && !stop do
+        {
+            val text = lines(index)
+            if (index > declarationIndex && roundDepth == 0 && squareDepth == 0)
+            {
+                val trimmed     = text.trim
+                val indentation = text.takeWhile(_ == ' ').length
+                val continuation = classHeaderContinuation(text)
+                val outdented   = trimmed.nonEmpty && indentation <= declarationIndentation && !continuation
+                val ended       = trimmed.startsWith("}") || outdented ||
+                    AnyTypeDeclaration.matches(text) || startsTypeBodyMember(text)
+                if (ended) stop = true
+            }
+
+            if (!stop)
+            {
+                var column = 0
+                while column < text.length && result.isEmpty do
+                {
+                    text(column) match
+                    {
+                        case '(' => roundDepth += 1
+                        case ')' => roundDepth -= 1
+                        case '[' => squareDepth += 1
+                        case ']' => squareDepth -= 1
+                        case '{' if roundDepth == 0 && squareDepth == 0 => result = Some((index, column))
+                        case _ => ()
+                    }
+                    column += 1
+                }
+            }
+            index += 1
+        }
+        result
+    }
+
+    /**
+     *  Reports class declarations whose first body-opening brace does not start
+     *  a new line. Multi-line constructor parameter clauses and `extends` clauses
+     *  are supported; comments and string literals are ignored.
+     *  @param path  Scala source file to inspect.
+     *  @return      Violations including file and line number.
+     */
+    private def classBraceViolations(path: Path): List[String] =
+    {
+        val lines  = Files.readAllLines(path).asScala.toVector
+        val masked = codeOnly(lines)
+        masked.indices.flatMap { index =>
+            if (!ClassDeclaration.matches(masked(index))) Nil
+            else
+            {
+                classOpeningBrace(masked, index) match
+                {
+                    case Some((braceLine, braceColumn))
+                        if masked(braceLine).take(braceColumn).exists(c => !c.isWhitespace) =>
+                        List(s"${path.toString}:${braceLine + 1}: class opening brace must start on a new line: ${lines(braceLine).trim}")
+                    case _ => Nil
+                }
+            }
+        }.toList
+    }
+
+    /**
      *  Blanks comments, string literals, and character literals so style scans
      *  see only code, preserving line and column positions.
      *  @param lines  Raw source lines.
@@ -473,6 +580,45 @@ class ScalaStyleCoverageTest extends AnyFunSuite
             val lineNo = joined.take(match_.start).count(_ == '\n') + 1
             s"${path.toString}:$lineNo: redundant then after a parenthesised if condition: ${lines(lineNo - 1).trim}"
         }.toList
+    }
+
+    test("class brace detector catches same-line and multi-line-header violations") {
+        val path = Files.createTempFile("class-brace-violation", ".scala")
+        try
+        {
+            Files.writeString(path, """package probe
+
+class SameLineProbe {
+}
+
+class MultiLineProbe(
+    val value: Int
+) {
+}
+
+class ValidProbe
+{
+}
+
+class ValidMultiLineProbe(
+    val value: Int
+)
+{
+}
+""")
+            val violations = classBraceViolations(path)
+            assert(violations.size == 2)
+            assert(violations.exists(_.contains("class SameLineProbe {")))
+            assert(violations.exists(_.contains(") {")))
+        }
+        finally Files.deleteIfExists(path)
+    }
+
+    test("class opening braces start on a new line") {
+        val roots = List(Paths.get("src/main/scala"), Paths.get("src/test/scala"))
+        val violations = roots.flatMap(scalaFiles).flatMap(classBraceViolations).sorted
+        assert(violations.isEmpty,
+            s"${violations.size} class opening braces not starting a new line:\n${violations.mkString("\n")}")
     }
 
     test("every enum uses brace syntax") {

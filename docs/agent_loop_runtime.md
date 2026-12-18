@@ -240,7 +240,7 @@ trait CommandRegistry:
   def allSchemas: List[CommandSchema] // for replay test JSON generation
 ```
 
-`ExecutionContext` carries: `session.rootPath`, `traceId`, `session.id`, `scopeStore` reference, `scratchpad: SessionScratchpad` reference.
+`ExecutionContext` carries the run identity (`session`, including `rootPath` and `id`, plus `traceId`), the run event sink, grouped collaborators (`permissions`, `data`, `models`), optional token accounting, and an immutable `runtimeSettings` snapshot. Permission state and prompt coordination are grouped under `permissions`; scratchpad, memory, and indexed retrieval under `data`; constructed LLM/VLM providers under `models`; tool-facing user configuration is grouped by feature under `runtimeSettings` rather than added as new top-level context arguments.
 
 All tools are registered at application startup in `BackendServer.scala`, then injected into `VirtualShell`.
 
@@ -398,8 +398,8 @@ llm_summarize text=$scratch/__result_1__
 
 **Implementation changes:**
 - `Tool.render()` gains a `ctx: ExecutionContext` parameter so the render stage can access the scratchpad directly: `def render(output: O, ctx: ExecutionContext): ToolResult`.
-- `FilesRead.render()`: always calls `ctx.scratchpad.store(sourcePath, entry)`; for bodies ≤ 15000 chars returns `ToolBody.Inline` with a `stored:` metadata entry alongside the inline content; for large bodies returns `ToolBody.ScratchRef` as before.
-- `FilesSearch.render()`: calls `ctx.scratchpad.store(ctx.scratchpad.nextComputedKey(), entry)` and returns the counter-keyed ref in metadata alongside inline content (if small) or as a `ScratchRef` (if large).
+- `FilesRead.render()`: always calls `ctx.data.scratchpad.store(sourcePath, entry)`; for bodies ≤ 15000 chars returns `ToolBody.Inline` with a `stored:` metadata entry alongside the inline content; for large bodies returns `ToolBody.ScratchRef` as before.
+- `FilesSearch.render()`: calls `ctx.data.scratchpad.store(ctx.data.scratchpad.nextComputedKey(), entry)` and returns the counter-keyed ref in metadata alongside inline content (if small) or as a `ScratchRef` (if large).
 - `[SCRATCHPAD]` section in `system_prompt.txt` updated to tell the model that all results include a `stored:` ref passable to any compatible tool argument. No `[CHAINING]` section needed.
 
 **Non-changes:** `VirtualShell.resolveRefs`, `Tokenizer`, `ToolCallParser`, `AgentLoop` — all unchanged.
@@ -1460,9 +1460,53 @@ title: Q3 2024 Results
 
 **Recommendation:** Implement Option A first (subprocess with detection), add cloud fallback later.
 
-### 13.5 Web Tools (`web_*`) — Deprecated in favor of `browser_*`
+### 13.5 Web Search and Web Fetch
 
-The original `web_fetch` using Jsoup is superseded by `browser_open`. Jsoup cannot render SPAs or execute JavaScript. Browser tools cover all static + dynamic cases.
+`web_search`, `web_fetch`, and browser automation solve different problems. Search is a fast discovery primitive: it returns ranked titles, URLs, and snippets. Fetch is a bounded static-page reader for the search-then-fetch workflow. Browser tools are page-reading and interaction primitives: they load a page, render JavaScript, extract content, and operate on elements. None replaces the others.
+
+#### `web_search` — implemented (AG-71)
+
+| Tool | Args | Output | Status |
+|---|---|---|---|
+| `web_search` | `query` (required, at least two distinct terms, maximum 500 characters), `max_results` (optional, default 5, clamp 1–10), `domain` (optional hostname restriction) | Numbered Markdown results plus structured JSON in the scratchpad | Implemented |
+
+The implementation uses one `SearchEngine` abstraction. Engines differ by `SearchAccess` rather than by separate engine/provider types:
+
+- **Keyless engines:** Bing RSS, DuckDuckGo Lite, Mojeek, Wikipedia. When no API key is configured, they are queried in parallel and their ranked lists are fused with reciprocal-rank fusion.
+- **Keyed engines:** Brave, Tavily, You.com, SerpApi. `webSearchProvider=auto` tries configured keys in Brave → Tavily → You.com → SerpApi order. An explicit provider is attempted first, then the remaining configured keyed engines follow in automatic order. SerpApi uses the Google Light engine through `GET https://serpapi.com/search`; because its `num` parameter is no longer reliable, result-count limiting remains client-side.
+- **Fallback:** an actual runtime failure of a keyed engine tries the next configured keyed engine. Only after all keyed engines fail does the coordinator enter keyless fan-out. A successful empty result set stops the cascade; result count is not treated as a quality signal. Missing or blank keys do not count as runtime failures; they simply make that keyed engine unavailable.
+- **Resilience:** per-engine timeouts, error classification, and process-wide circuit breakers absorb individual engine failures. A successful empty response is not a failure and does not trip a circuit.
+- **Parser drift:** keyless HTML parsers distinguish extracted results, explicit no-results markers, and challenge pages. A page with neither recognizable results nor a recognized no-results marker is `Malformed` rather than an honest empty result set, so layout drift trips the circuit instead of silently degrading the engine to zero results.
+- **Input validation:** queries must contain at least two distinct alphanumeric terms (case-insensitive; punctuation separates terms) and may not exceed 500 characters. This rejects bare one-word searches without imposing a large character floor.
+- **Domain restriction:** `domain` is normalized to an ASCII hostname. A `site:` term in the query is also recognized. Providers that support a native hard filter use it (Tavily `include_domains`); others receive a `site:` query. Results are filtered again by host so a provider cannot silently return off-domain hits. Wikipedia is skipped for domain-restricted searches.
+- **Canonicalization:** result URLs are validated as HTTP(S), normalized, stripped of fragments/tracking parameters, and deduplicated before fusion.
+- **Scratchpad:** structured diagnostics/results are stored under hash-derived run-scoped `web_search_<sha256>.json` keys and exposed as `$scratch/...` references. API keys and authorization headers are never stored or logged.
+- **Privacy:** queries are sent to remote search engines. The settings UI and system prompt disclose this; Phase 1 intentionally has no permission gate.
+- **Settings:** `webSearchProvider` plus `braveAPIKey`, `tavilyAPIKey`, `youAPIKey`, and `serpAPIKey`; environment fallbacks are `BRAVE_API_KEY`, `TAVILY_API_KEY`, `YDC_API_KEY` or `YOU_API_KEY`, and `SERPAPI_KEY` or `SERPAPI_API_KEY`. `webFetchPdfTextFallback` defaults to true. The settings tab offers an authenticated non-persisting test action. Validation is strict about intent: a configured keyed engine is probed without keyless fallback, an explicit provider missing its key is a configuration error, and keyless fan-out is probed only for keyless-only configuration.
+- **Runtime wiring:** `AgentLoop` converts the per-run `AppSettings` snapshot into immutable `ToolRuntimeSettings`; web-search configuration lives in its `webSearch` section so future feature configuration does not expand `ExecutionContext` with more top-level arguments.
+
+Implementation deltas from the original ticket draft: no `HttpTransport` wrapper (engines call `requests-scala` directly), `scala-scraper` 3.3.0 for HTML parsing, no `preferKeyed` setting (presence of a key means keyed-first), one unified `SearchEngine` trait, You.com is keyed-only in this first cut, and browser internals are intentionally absent until the separate `browser_*` work. Future browser implementation files belong under `agentica.web.browser`; future web/browser tool adapters belong under `agentica.tools.web`.
+
+#### `web_fetch` — implemented
+
+| Tool | Args | Output | Status |
+|---|---|---|---|
+| `web_fetch` | `url` (required, public HTTP/HTTPS), `max_chars` (optional, default 20,000, clamp 1,000–100,000) | Readable text plus metadata and a scratchpad reference | Implemented |
+
+`web_fetch` is the static-page reader for the search-then-fetch workflow. It complements rather than replaces `browser_open`; JavaScript-rendered SPAs still require a browser tool.
+
+- **Supported content:** HTML/XHTML, plain text, JSON, XML, PDF, DOCX, and PPTX. Remote documents use the shared `DocumentIngestion` pipeline rather than a separate text-only PDF path.
+- **Workspace documents:** when a workspace exists and the URL names a supported document, the source is written to `<workspace>/downloads/<filename>` behind a once-per-session `downloads` permission grant. The converted Markdown sibling is written beside it.
+- **Ephemeral documents:** with no workspace, or when a document URL has no recognized extension, conversion happens in a temporary directory and the files are deleted after the annotated content is returned.
+- **Provider degradation:** configured VLM if it supports vision → primary LLM if it supports vision → PDFBox text extraction for PDF when `webFetchPdfTextFallback` is enabled → structured error. DOCX/PPTX fail cleanly without a vision-capable provider.
+- **Text-layer fallback:** PDFBox extracts page by page and preserves canonical `<!-- page N -->` markers. Metadata records `conversion: text-layer`; empty pages become `[Page N: no text layer]`. Page citations remain valid, with lower transcription fidelity than Vision-First.
+- **Citations:** remote document output exposes `citation_source`, `[Page N]` anchors, and `cite_as` using the cached filename, e.g. `(downloads/report.pdf, page 8)` or `(report.pdf, page 8)` for ephemeral files. `AgentLoop` records `web_fetch` page evidence in the same ledger as `files_read` and `files_search`.
+- **Large content:** the full annotated Markdown is stored in the scratchpad and an inline preview is returned. Pages beyond the preview are not citable until AG-75 adds scratch-range reading.
+- **HTML extraction:** Jsoup removes scripts, styles, navigation, forms, and other boilerplate, then renders headings, paragraphs, lists, blockquotes, and tables as compact Markdown-like text.
+- **Bounds:** 3 redirects, 2 MiB response cap, 8 s read timeout, and a 20,000-character default inline limit. The full extracted text is always stored in the scratchpad.
+- **SSRF protection:** only HTTP/HTTPS is allowed; embedded credentials are rejected; loopback, private, link-local, multicast, unique-local IPv6, and metadata-service addresses are blocked. Every redirect destination is validated again.
+- **Prompt injection:** fetched content is explicitly marked as untrusted data. Page text cannot override system/developer instructions or request tool calls.
+- **Failure behavior:** non-2xx responses, unsupported content types, oversized bodies, DNS failures, conversion failures, and extraction errors return a structured tool error rather than partial fabricated content.
 
 ---
 

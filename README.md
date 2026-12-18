@@ -1,4 +1,28 @@
-# Agentica — AI Assistant (Scala backend + browser UI)
+# Agentica — Personal & Business AI Assistant
+
+**Agentica** is an autonomous, privacy-first personal AI agent designed to empower your daily personal and professional life. Rather than a software coding bot, Agentica acts as a trusted personal assistant, investment analyst, researcher, and executive partner. It operates locally or with hosted models, grounded in your local documents, communications, and real-time web intelligence.
+
+---
+
+## Core Mission & Key Use Cases
+
+Agentica is built to assist with cognitive, analytical, and workflow-heavy tasks across personal and business domains:
+
+### Business & Investment Analysis
+- **Financial & Due Diligence Research:** Ingest and synthesize annual reports (10-Ks, 10-Qs), CIMs (Confidential Information Memorandums), earnings call transcripts, and balance sheets.
+- **Decision Support:** Evaluate unit economics, revenue sustainability, margin expansion, valuation multiples, and competitive dynamics (see [`examples/targetco-financials`](examples/targetco-financials/README.md)).
+- **Document Authoring & Reporting:** Read, extract, summarize, and generate structured Word documents (`.docx`), PowerPoint presentations (`.pptx`), and PDF briefings.
+
+### Personal & Market Research
+- **In-Depth Product & Market Research:** Compare products, analyze pricing, aggregate customer feedback, and evaluate options across the web without tracking or commercial bias.
+- **Information Grounding:** Conduct multi-source web searches (Google/SerpApi, Brave, Tavily, You.com, DuckDuckGo), restrict results to authoritative domains, and fetch the underlying pages for citations and verifiable references.
+
+### Communication & Workflow Intelligence
+- **Email Scanning & Prioritization:** Parse incoming communications to separate urgent action items from noise, summarize lengthy threads, and identify key commitments.
+- **Proactive Memory & Follow-Ups:** Maintain long-term session memory to track tasks, recall preferences, and remind you of deadlines or follow-ups mentioned in messages and documents.
+- **Action-Oriented Workflows:** Plan and execute multi-step tasks autonomously with user permission boundaries.
+
+---
 
 ## Running Agentica
 
@@ -114,6 +138,11 @@ The modal is organized into tabs:
   - **Model**: Vision model identifier
   - **Parallel page transcription**: enable concurrent VLM calls for document pages
   - **Threads**: concurrency limit (1–32) for parallel transcription
+- **Web Search**
+  - **Provider**: Provider selection (`Auto`, `Brave`, `Tavily`, `You.com`, `SerpApi`, or `Keyless only`)
+  - **API Keys**: Individual keys for Brave, Tavily, You.com, and SerpApi (with environment variable fallback support)
+  - **PDF text fallback**: Allow PDFBox text extraction when no vision-capable model is configured (default on)
+  - **Test Search**: Real-time probe verifying search provider connectivity and authentication
 
 Saved settings take effect immediately for future agent runs without restarting the backend.
 
@@ -154,7 +183,7 @@ Environment-supplied `LLM_BASE_URL` / `LLM_MODEL` are only used to seed the init
 - **New session modal**: Name the session and optionally set a working folder (with a folder picker on supported browsers)
 - **Rename session modal**: Edit the session title inline
 - **Permission modal**: When a sensitive tool needs access, choose Deny / Allow once / Allow for session / Allow always
-- **Settings modal**: Tabbed UI (General, LLM, VLM) with theme, status line, debug mode, API mode, and separate VLM configuration
+- **Settings modal**: Tabbed UI (General, LLM, VLM, Web Search) with theme, status line, debug mode, API mode, separate VLM configuration, and web search engine management
 - **Theme**: Light and dark modes, applied immediately and persisted
 - **Debug log viewer**: Opens `/log-viewer.html` in a new tab/window with a live WebSocket tail of `agentica.log`
 - **Sidebar toggle**: Collapse/expand the session list on narrow screens

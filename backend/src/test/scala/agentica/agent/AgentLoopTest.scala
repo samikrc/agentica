@@ -909,7 +909,7 @@ class AgentLoopTest extends AnyFunSuite
         {
             override def respond(command: String, ctx: ExecutionContext): agentica.tools.AgentResponse =
             {
-                capturedScratchpads.append(ctx.scratchpad)
+                capturedScratchpads.append(ctx.data.scratchpad)
                 super.respond(command, ctx)
             }
         }

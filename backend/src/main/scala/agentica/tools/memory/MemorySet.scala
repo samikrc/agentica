@@ -68,7 +68,7 @@ object MemorySet extends Tool[MemorySetInput, MemorySetOutput]
     {
         try
         {
-            ctx.memoryStore.set(ctx.session.id, input.key, input.value)
+            ctx.data.memoryStore.set(ctx.session.id, input.key, input.value)
             MemorySetOutput(input.key, None)
         }
         catch

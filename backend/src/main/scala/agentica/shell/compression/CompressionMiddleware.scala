@@ -53,7 +53,7 @@ class CompressionMiddleware(
         result.body match
         {
             case Some(ToolBody.ScratchRef(ref, _, _, _)) =>
-                call.ctx.scratchpad.get(ref) match
+                call.ctx.data.scratchpad.get(ref) match
                 {
                     case None => result
                     case Some(entry) if entry.content.length > MaxCompressChars => result
@@ -107,9 +107,9 @@ class CompressionMiddleware(
      */
     private def storeOriginal(call: ToolCall, text: String): String =
     {
-        val key = call.ctx.scratchpad.nextComputedKey()
+        val key = call.ctx.data.scratchpad.nextComputedKey()
         val now = System.currentTimeMillis()
-        call.ctx.scratchpad.store(key, ScratchEntry(
+        call.ctx.data.scratchpad.store(key, ScratchEntry(
             content      = text,
             sizeBytes    = text.length.toLong,
             lineCount    = text.count(_ == '\n') + 1,

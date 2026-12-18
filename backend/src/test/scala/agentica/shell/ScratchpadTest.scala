@@ -42,9 +42,13 @@ class ScratchpadTest extends AnyFunSuite with BeforeAndAfterEach
         /** Number of `index` invocations received. */
         var indexCalls: Int = 0
 
+        /** Most recent source key passed to `index`. */
+        var lastKey: Option[SourceKey] = None
+
         override def index(key: SourceKey, text: String, lastModified: Long, sizeBytes: Long): Unit =
         {
             indexCalls += 1
+            lastKey = Some(key)
             super.index(key, text, lastModified, sizeBytes)
         }
     }
@@ -102,5 +106,29 @@ class ScratchpadTest extends AnyFunSuite with BeforeAndAfterEach
         pad.store("data/a.md", entry("same content", "data/a.md", time + 1000))
         assert(spy.indexCalls == 2,
             "a changed file-backed re-store must re-index (control)")
+    }
+
+    test("generated web-search JSON keys are indexed as run-scoped computed entries") {
+        val spy = new SpyIndex(() => proxyConn)
+        spy.init()
+        val pad = SessionScratchpad(Some(spy), Some("s1"), Some("run-1"))
+        val key = "web_search_0123456789abcdef.json"
+
+        pad.store(key, entry("{}", key, 1L))
+
+        assert(spy.lastKey.exists(_.runId.contains("run-1")),
+            s"web-search computed key must carry the run id, got ${spy.lastKey}")
+    }
+
+    test("similarly named non-digest files remain session-scoped file-backed entries") {
+        val spy = new SpyIndex(() => proxyConn)
+        spy.init()
+        val pad = SessionScratchpad(Some(spy), Some("s1"), Some("run-1"))
+        val key = "web_search_notes.json"
+
+        pad.store(key, entry("{}", key, 1L))
+
+        assert(spy.lastKey.exists(_.runId.isEmpty),
+            s"ordinary file-backed key must not carry the run id, got ${spy.lastKey}")
     }
 }

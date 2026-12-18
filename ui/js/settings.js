@@ -11,7 +11,13 @@ const Settings = (() => {
     vlmModel: '',
     debugMode: false,
     vlmParallelism: 4,
-    allowedRoots: ''
+    allowedRoots: '',
+    webSearchProvider: 'auto',
+    braveAPIKey: '',
+    tavilyAPIKey: '',
+    youAPIKey: '',
+    serpAPIKey: '',
+    webFetchPdfTextFallback: true
   };
 
   const btnSettings = document.getElementById('btn-settings');
@@ -39,6 +45,16 @@ const Settings = (() => {
   const vlmModelInput        = document.getElementById('settings-vlm-model');
   const vlmParallelCheckbox  = document.getElementById('settings-vlm-parallel');
   const vlmParallelismInput  = document.getElementById('settings-vlm-parallelism');
+
+  // Web Search tab
+  const webSearchProviderSelect = document.getElementById('settings-web-search-provider');
+  const braveAPIKeyInput        = document.getElementById('settings-brave-api-key');
+  const tavilyAPIKeyInput       = document.getElementById('settings-tavily-api-key');
+  const youAPIKeyInput          = document.getElementById('settings-you-api-key');
+  const serpAPIKeyInput         = document.getElementById('settings-serpapi-api-key');
+  const webFetchPdfTextFallbackCheckbox = document.getElementById('settings-web-fetch-pdf-text-fallback');
+  const btnTestWebSearch        = document.getElementById('settings-test-web-search');
+  const webSearchTestResult     = document.getElementById('settings-web-search-test-result');
 
   // Debug tab
   const debugModeCheckbox = document.getElementById('settings-debug-mode');
@@ -68,7 +84,13 @@ const Settings = (() => {
       vlmModel: settings?.vlmModel ?? '',
       debugMode: !!settings?.debugMode,
       vlmParallelism: Math.max(1, Math.min(32, parseInt(settings?.vlmParallelism) || 4)),
-      allowedRoots: settings?.allowedRoots ?? ''
+      allowedRoots: settings?.allowedRoots ?? '',
+      webSearchProvider: ['auto', 'brave', 'tavily', 'you', 'serpapi'].includes(settings?.webSearchProvider) ? settings.webSearchProvider : 'auto',
+      braveAPIKey: settings?.braveAPIKey ?? '',
+      tavilyAPIKey: settings?.tavilyAPIKey ?? '',
+      youAPIKey: settings?.youAPIKey ?? '',
+      serpAPIKey: settings?.serpAPIKey ?? '',
+      webFetchPdfTextFallback: settings?.webFetchPdfTextFallback !== false
     };
     document.documentElement.dataset.theme = _settings.theme;
 
@@ -89,6 +111,14 @@ const Settings = (() => {
     if (vlmModelInput) vlmModelInput.value = _settings.vlmModel;
     if (vlmParallelCheckbox) vlmParallelCheckbox.checked = _settings.vlmParallelism > 1;
     if (vlmParallelismInput) vlmParallelismInput.value = _settings.vlmParallelism;
+
+    // Web Search
+    if (webSearchProviderSelect) webSearchProviderSelect.value = _settings.webSearchProvider;
+    if (braveAPIKeyInput) braveAPIKeyInput.value = _settings.braveAPIKey;
+    if (tavilyAPIKeyInput) tavilyAPIKeyInput.value = _settings.tavilyAPIKey;
+    if (youAPIKeyInput) youAPIKeyInput.value = _settings.youAPIKey;
+    if (serpAPIKeyInput) serpAPIKeyInput.value = _settings.serpAPIKey;
+    if (webFetchPdfTextFallbackCheckbox) webFetchPdfTextFallbackCheckbox.checked = _settings.webFetchPdfTextFallback;
 
     // Debug
     if (debugModeCheckbox) debugModeCheckbox.checked = _settings.debugMode;
@@ -134,6 +164,14 @@ const Settings = (() => {
     vlmModelInput.value = _settings.vlmModel;
     if (vlmParallelCheckbox) vlmParallelCheckbox.checked = _settings.vlmParallelism > 1;
     if (vlmParallelismInput) vlmParallelismInput.value = _settings.vlmParallelism;
+    // Web Search
+    if (webSearchProviderSelect) webSearchProviderSelect.value = _settings.webSearchProvider;
+    if (braveAPIKeyInput) braveAPIKeyInput.value = _settings.braveAPIKey;
+    if (tavilyAPIKeyInput) tavilyAPIKeyInput.value = _settings.tavilyAPIKey;
+    if (youAPIKeyInput) youAPIKeyInput.value = _settings.youAPIKey;
+    if (serpAPIKeyInput) serpAPIKeyInput.value = _settings.serpAPIKey;
+    if (webFetchPdfTextFallbackCheckbox) webFetchPdfTextFallbackCheckbox.checked = _settings.webFetchPdfTextFallback;
+    if (webSearchTestResult) webSearchTestResult.textContent = '';
     // Debug
     if (debugModeCheckbox) debugModeCheckbox.checked = _settings.debugMode;
 
@@ -182,35 +220,79 @@ const Settings = (() => {
     return errors;
   }
 
+  function collectSettings() {
+    return {
+      theme: themeSelect.value,
+      showStatusLine: showStatusLineCheckbox.checked,
+      serverURL: serverURLInput.value.trim(),
+      apiKey: apiKeyInput.value.trim(),
+      modelName: modelNameInput.value.trim(),
+      apiMode: apiModeSelect.value,
+      vlmServerURL: vlmServerURLInput.value.trim(),
+      vlmAPIKey: vlmAPIKeyInput.value.trim(),
+      vlmModel: vlmModelInput.value.trim(),
+      debugMode: debugModeCheckbox.checked,
+      vlmParallelism: vlmParallelCheckbox.checked ? Math.max(1, Math.min(32, parseInt(vlmParallelismInput.value) || 4)) : 1,
+      allowedRoots: allowedRootsInput ? allowedRootsInput.value.trim() : '',
+      webSearchProvider: webSearchProviderSelect ? webSearchProviderSelect.value : 'auto',
+      braveAPIKey: braveAPIKeyInput ? braveAPIKeyInput.value.trim() : '',
+      tavilyAPIKey: tavilyAPIKeyInput ? tavilyAPIKeyInput.value.trim() : '',
+      youAPIKey: youAPIKeyInput ? youAPIKeyInput.value.trim() : '',
+      serpAPIKey: serpAPIKeyInput ? serpAPIKeyInput.value.trim() : '',
+      webFetchPdfTextFallback: webFetchPdfTextFallbackCheckbox ? webFetchPdfTextFallbackCheckbox.checked : true
+    };
+  }
+
+  function showValidationErrors(errors) {
+    const first = errors[0];
+    switchTab(first.tab);
+    first.input.focus();
+    errors.forEach(err => { err.input.style.borderColor = 'var(--accent)'; });
+    alert(errors.map(err => err.msg).filter(Boolean).join('\n'));
+  }
+
   form.addEventListener('submit', async e => {
     e.preventDefault();
     const errors = validate();
     if (errors.length > 0) {
-      const first = errors[0];
-      switchTab(first.tab);
-      first.input.focus();
-      errors.forEach(err => { err.input.style.borderColor = 'var(--accent)'; });
-      alert(errors.map(err => err.msg).filter(Boolean).join('\n'));
+      showValidationErrors(errors);
       return;
     }
     try {
-      await save({
-        theme: themeSelect.value,
-        showStatusLine: showStatusLineCheckbox.checked,
-        serverURL: serverURLInput.value.trim(),
-        apiKey: apiKeyInput.value.trim(),
-        modelName: modelNameInput.value.trim(),
-        apiMode: apiModeSelect.value,
-        vlmServerURL: vlmServerURLInput.value.trim(),
-        vlmAPIKey: vlmAPIKeyInput.value.trim(),
-        vlmModel: vlmModelInput.value.trim(),
-        debugMode: debugModeCheckbox.checked,
-        vlmParallelism: vlmParallelCheckbox.checked ? Math.max(1, Math.min(32, parseInt(vlmParallelismInput.value) || 4)) : 1,
-        allowedRoots: allowedRootsInput ? allowedRootsInput.value.trim() : ''
-      });
+      await save(collectSettings());
       closeModal();
     } catch (err) {
       alert(`Failed to save settings: ${err.message}`);
+    }
+  });
+
+  btnTestWebSearch?.addEventListener('click', async () => {
+    const errors = validate();
+    if (errors.length > 0) {
+      showValidationErrors(errors);
+      return;
+    }
+
+    const draft = collectSettings();
+    btnTestWebSearch.disabled = true;
+    if (webSearchTestResult) webSearchTestResult.textContent = 'Testing web search…';
+    try {
+      const result = await Api.post('/settings/test-web-search', draft);
+      if (result.ok) {
+        await save(draft);
+        if (webSearchTestResult) {
+          const labels = { brave: 'Brave', tavily: 'Tavily', you: 'You.com', serpapi: 'SerpApi', 'keyless-scraper': 'keyless search' };
+          const engineLabel = labels[result.engine] || result.engine;
+          const action = result.mode === 'keyed' ? `Validated ${engineLabel}` : `Connected through ${engineLabel}`;
+          webSearchTestResult.textContent = `${action}: ${result.resultCount} results in ${result.latencyMs} ms. Settings saved.`;
+        }
+      } else if (webSearchTestResult) {
+        webSearchTestResult.textContent = `Web search test failed: ${result.error || 'unknown error'}. Settings were not saved.`;
+      }
+    } catch (err) {
+      if (webSearchTestResult) webSearchTestResult.textContent = `Web search test failed: ${err.message}. Settings were not saved.`;
+    } finally {
+      btnTestWebSearch.disabled = false;
     }
   });
 

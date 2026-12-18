@@ -126,36 +126,82 @@ case class PermissionTarget(grantKey: String, displayPath: Option[String])
 // ─── Execution context ────────────────────────────────────────────────────────
 
 /**
+ *  Permission collaborators used by middleware and sensitive tools.
+ *  @param scopeStore   Permission grant store checked before dispatch and consumed after successful use.
+ *  @param coordinator  Coordinates one-shot permission prompts with the UI.
+ */
+case class PermissionServices(
+    scopeStore:  ScopeStore,
+    coordinator: PermissionCoordinator
+)
+
+/**
+ *  Local persistence and retrieval services available to tools.
+ *  @param scratchpad   Session-scoped large-output cache.
+ *  @param memoryStore  Session-scoped key-value memory store.
+ *  @param searchIndex  FTS5 chunk index backing ranked retrieval; defaults to a disabled no-op.
+ */
+case class DataServices(
+    scratchpad:  SessionScratchpad,
+    memoryStore: MemoryStore,
+    searchIndex: agentica.search.SearchIndex = agentica.search.SearchIndexDisabled
+)
+
+/**
+ *  Constructed model providers available to tools.
+ *  @param llm  Primary LLM provider for chat completions.
+ *  @param vlm  Optional Vision LLM provider for document ingestion; callers fall back to `llm` when absent.
+ */
+case class ModelProviders(
+    llm: LLMProvider,
+    vlm: Option[LLMProvider]
+)
+
+/**
+ *  Runtime settings for document ingestion and vision transcription.
+ *  @param debugMode       When true, page images sent to the VLM are saved to a debug directory.
+ *  @param vlmParallelism  Number of concurrent VLM calls per batch when transcribing document pages.
+ */
+case class DocumentRuntimeSettings(
+    debugMode:      Boolean = false,
+    vlmParallelism: Int     = 1
+)
+
+/**
+ *  Immutable tool-facing settings snapshot for one agent run.
+ *  New feature configuration should be added as a cohesive section here rather
+ *  than as another top-level [[ExecutionContext]] parameter.
+ *  @param document   Document-ingestion and vision-transcription settings.
+ *  @param webSearch  Web-search settings snapshot.
+ *  @param webFetch   Web-fetch settings snapshot.
+ */
+case class ToolRuntimeSettings(
+    document:  DocumentRuntimeSettings = DocumentRuntimeSettings(),
+    webSearch: agentica.web.search.WebSearchConfig = agentica.web.search.WebSearchConfig(),
+    webFetch:  agentica.tools.web.WebFetchConfig = agentica.tools.web.WebFetchConfig()
+)
+
+/**
  *  Runtime context threaded through every tool call within a single agent run.
  *  @param session          The active session (carries `rootPath`, `id`, etc.).
  *  @param traceId          Trace identifier for this agent run, used in all log lines.
- *  @param scopeStore       Permission grant store; checked by [[agentica.permissions.PermissionMiddleware]] before dispatch.
- *  @param scratchpad       Session-scoped large-output cache.
- *  @param memoryStore      Session-scoped key-value memory store.
- *  @param llmProvider      Primary LLM provider for chat completions.
- *  @param vlmProvider      Optional Vision LLM provider for document ingestion (falls back to llmProvider if None).
  *  @param onEvent          Callback to emit structured [[AgentEvent]] SSE events from within a tool.
- *  @param permissionCoordinator Coordinates one-shot permission prompts with the UI.
- *  @param debugMode        When true, page images sent to the VLM are saved to a `<stem>_debug/` dir.
- *  @param vlmParallelism   Number of concurrent VLM calls per batch when transcribing document pages.
- *  @param searchIndex      FTS5 chunk index backing ranked retrieval; defaults to a disabled no-op.
+ *  @param permissions      Permission grant store and run-scoped prompt coordinator.
+ *  @param data             Local scratchpad, memory, and indexed-retrieval services.
+ *  @param models           Constructed primary and vision model providers.
  *  @param tokenAccounting  Optional accounting sink for VLM transcription calls; `None` in tests
  *                          and harnesses that do not persist usage.
+ *  @param runtimeSettings  Immutable tool-facing settings snapshot for the current run.
  */
 case class ExecutionContext(
     session:          Session,
     traceId:          String,
-    scopeStore:       ScopeStore,
-    scratchpad:       SessionScratchpad,
-    memoryStore:      MemoryStore,
-    llmProvider:      LLMProvider,
-    vlmProvider:      Option[LLMProvider],
     onEvent:          AgentEvent => Unit,
-    permissionCoordinator: PermissionCoordinator,
-    debugMode:        Boolean = false,
-    vlmParallelism:   Int     = 1,
-    searchIndex:      agentica.search.SearchIndex = agentica.search.SearchIndexDisabled,
-    tokenAccounting:  Option[agentica.observability.TokenAccounting] = None
+    permissions:      PermissionServices,
+    data:             DataServices,
+    models:           ModelProviders,
+    tokenAccounting:  Option[agentica.observability.TokenAccounting] = None,
+    runtimeSettings:  ToolRuntimeSettings = ToolRuntimeSettings()
 )
 
 // ─── Tool trait ───────────────────────────────────────────────────────────────

@@ -66,7 +66,7 @@ object MemoryGet extends Tool[MemoryGetInput, MemoryGetOutput]
     {
         try
         {
-            val entry = ctx.memoryStore.get(ctx.session.id, input.key)
+            val entry = ctx.data.memoryStore.get(ctx.session.id, input.key)
             MemoryGetOutput(input.key, entry.map(_.value), None)
         }
         catch

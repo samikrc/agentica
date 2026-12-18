@@ -5,7 +5,7 @@ import agentica.doc.PageVisionTranscriber
 import agentica.permissions.{GrantDecision, ScopeStore}
 import agentica.session.{MemoryStore, Session}
 import agentica.shell.{Presentation, SessionScratchpad}
-import agentica.tools.{ExecutionContext, ToolBody}
+import agentica.tools.{DataServices, ExecutionContext, ModelProviders, PermissionServices, ToolBody}
 import org.scalatest.funsuite.AnyFunSuite
 import java.nio.file.{Files, Paths}
 import agentica.permissions.PermissionCoordinator
@@ -33,14 +33,19 @@ class FilesReadScratchpadTest extends AnyFunSuite
         ExecutionContext(
             session         = Session("s1", "Test", "", "", "test-model", Some(rootPath)),
             traceId         = "scratchpad-bug-test",
-            scopeStore      = noGrants,
-            scratchpad      = scratchpad,
-            memoryStore     = MemoryStore.Empty,
-            llmProvider     = null,
-            vlmProvider     = None,
             onEvent         = _ => (),
-            permissionCoordinator = new PermissionCoordinator("test-run"),
-            debugMode       = false
+            permissions     = PermissionServices(
+                scopeStore  = noGrants,
+                coordinator = new PermissionCoordinator("test-run")
+            ),
+            data            = DataServices(
+                scratchpad  = scratchpad,
+                memoryStore = MemoryStore.Empty
+            ),
+            models          = ModelProviders(
+                llm = null,
+                vlm = None
+            )
         )
 
     /** Deletes a temporary test workspace recursively. */

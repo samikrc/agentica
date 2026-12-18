@@ -83,7 +83,7 @@ private[files] object PermissionTargets
                         val mdAttrs = Files.readAttributes(mdPath, classOf[BasicFileAttributes])
                         mdAttrs.lastModifiedTime().toMillis >= sourceMtime && mdAttrs.size() > 100
                     }
-                    val visionMissing = enrichImages && !ctx.vlmProvider.getOrElse(ctx.llmProvider).supportsVision
+                    val visionMissing = enrichImages && !ctx.models.vlm.getOrElse(ctx.models.llm).supportsVision
                     if (cacheFresh || visionMissing || !converterReady)
                     {
                         None

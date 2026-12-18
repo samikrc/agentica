@@ -4,7 +4,7 @@ import agentica.agent.AgentEvent
 import agentica.permissions.{GrantDecision, ScopeStore}
 import agentica.session.{MemoryStore, Session}
 import agentica.shell.{PathSandbox, SessionScratchpad}
-import agentica.tools.{ExecutionContext, ToolResult, ToolStatus, FilesError}
+import agentica.tools.{DataServices, ExecutionContext, FilesError, ModelProviders, PermissionServices, ToolResult, ToolStatus}
 import org.scalatest.funsuite.AnyFunSuite
 import agentica.permissions.PermissionCoordinator
 
@@ -41,14 +41,19 @@ class FilesToolSandboxTest extends AnyFunSuite
         ExecutionContext(
             session         = Session("s1", "Test", "", "", "test-model", Some(rootPath)),
             traceId         = "sandbox-test",
-            scopeStore      = noGrants,
-            scratchpad      = SessionScratchpad(),
-            memoryStore     = MemoryStore.Empty,
-            llmProvider     = null,
-            vlmProvider     = None,
             onEvent         = _ => (),
-            permissionCoordinator = new PermissionCoordinator("test-run"),
-            debugMode       = false
+            permissions     = PermissionServices(
+                scopeStore  = noGrants,
+                coordinator = new PermissionCoordinator("test-run")
+            ),
+            data            = DataServices(
+                scratchpad  = SessionScratchpad(),
+                memoryStore = MemoryStore.Empty
+            ),
+            models          = ModelProviders(
+                llm = null,
+                vlm = None
+            )
         )
 
     // ── files_stat ────────────────────────────────────────────────────────────

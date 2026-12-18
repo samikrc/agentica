@@ -159,6 +159,174 @@ const Chat = (() => {
     return { stepsEl: wrap, addIteration };
   }
 
+  // ── Web tool result cards ─────────────────────────────────────────────────
+
+  function parseToolEnvelope(output) {
+    const lines = String(output || '').split('\n');
+    const meta = {};
+    let bodyStart = -1;
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i] === '─────') { bodyStart = i + 1; break; }
+      const match = lines[i].match(/^─\s+([^:]+):\s*(.*)$/);
+      if (match) meta[match[1].trim()] = match[2].trim();
+    }
+    return { meta, body: bodyStart >= 0 ? lines.slice(bodyStart).join('\n') : '' };
+  }
+
+  function parseSearchResults(body) {
+    const results = [];
+    let current = null;
+    for (const line of String(body || '').split('\n')) {
+      const title = line.match(/^\d+\.\s+(.*)$/);
+      if (title) {
+        current = { title: title[1], url: '', snippet: '' };
+        results.push(current);
+        continue;
+      }
+      const url = line.match(/^\s+URL:\s+(.*)$/);
+      if (url && current) { current.url = url[1].trim(); continue; }
+      const snippet = line.match(/^\s+Snippet:\s+(.*)$/);
+      if (snippet && current) current.snippet = snippet[1].trim();
+    }
+    return results;
+  }
+
+  function safeHost(url) {
+    try { return new URL(url).hostname; } catch { return ''; }
+  }
+
+  function safePath(url) {
+    try {
+      const parsed = new URL(url);
+      return parsed.pathname === '/' ? '' : parsed.pathname;
+    } catch { return ''; }
+  }
+
+  function searchCard(meta, body) {
+    const wrap = document.createElement('div');
+    wrap.className = 'web-results';
+
+    const header = document.createElement('div');
+    header.className = 'web-results-header';
+    const count = Number(meta.results || 0);
+    header.textContent = `${count} result${count === 1 ? '' : 's'}` +
+      (meta.engine ? ` · ${meta.engine}` : '') +
+      (meta.domain ? ` · ${meta.domain}` : '');
+    wrap.appendChild(header);
+
+    const results = parseSearchResults(body);
+    if (!results.length) {
+      const empty = document.createElement('div');
+      empty.className = 'web-results-empty';
+      empty.textContent = body.trim() ||
+        (meta.stored ? `Full results stored at ${meta.stored}` : 'No web results found.');
+      wrap.appendChild(empty);
+      return wrap;
+    }
+
+    for (const result of results) {
+      const card = document.createElement('div');
+      card.className = 'web-result';
+
+      const badge = document.createElement('span');
+      badge.className = 'web-result-badge';
+      badge.textContent = (safeHost(result.url) || '?').charAt(0).toUpperCase();
+      card.appendChild(badge);
+
+      const main = document.createElement('div');
+      main.className = 'web-result-main';
+
+      const title = document.createElement(result.url ? 'a' : 'div');
+      title.className = 'web-result-title';
+      title.textContent = result.title;
+      if (result.url) {
+        title.href = result.url;
+        title.target = '_blank';
+        title.rel = 'noopener noreferrer';
+      }
+      main.appendChild(title);
+
+      const location = document.createElement('div');
+      location.className = 'web-result-location';
+      location.textContent = safeHost(result.url) + safePath(result.url);
+      main.appendChild(location);
+
+      if (result.snippet) {
+        const snippet = document.createElement('div');
+        snippet.className = 'web-result-snippet';
+        snippet.textContent = result.snippet;
+        main.appendChild(snippet);
+      }
+      card.appendChild(main);
+      wrap.appendChild(card);
+    }
+    return wrap;
+  }
+
+  function fetchCard(meta, body) {
+    const wrap = document.createElement('div');
+    wrap.className = 'web-fetch-card';
+
+    const title = document.createElement('a');
+    title.className = 'web-result-title';
+    title.textContent = meta.title || meta.finalUrl || meta.url || 'Fetched page';
+    if (meta.finalUrl || meta.url) {
+      title.href = meta.finalUrl || meta.url;
+      title.target = '_blank';
+      title.rel = 'noopener noreferrer';
+    }
+    wrap.appendChild(title);
+
+    const location = document.createElement('div');
+    location.className = 'web-result-location';
+    location.textContent = (safeHost(meta.finalUrl || meta.url) + safePath(meta.finalUrl || meta.url)) || (meta.finalUrl || meta.url || '');
+    wrap.appendChild(location);
+
+    const facts = [];
+    if (meta.contentType) facts.push(meta.contentType);
+    if (meta.conversion) facts.push(meta.conversion);
+    if (meta.chars) facts.push(`${meta.chars} chars`);
+    if (meta.pages) facts.push(`${meta.pages} pages`);
+    if (meta.truncated === 'true') facts.push('truncated');
+    if (facts.length) {
+      const factEl = document.createElement('div');
+      factEl.className = 'web-fetch-facts';
+      factEl.textContent = facts.join(' · ');
+      wrap.appendChild(factEl);
+    }
+
+    if (body.trim()) {
+      const pre = document.createElement('pre');
+      pre.className = 'web-fetch-content';
+      pre.textContent = body.trim();
+      wrap.appendChild(pre);
+    } else if (meta.stored) {
+      const stored = document.createElement('div');
+      stored.className = 'web-results-empty';
+      stored.textContent = `Full content stored at ${meta.stored}`;
+      wrap.appendChild(stored);
+    }
+    return wrap;
+  }
+
+  function renderToolResult(resultEl, command, output) {
+    const text = String(output || '');
+    const isSearch = /^\$\s+web_search\b/.test(command) || text.startsWith('$ web_search');
+    const isFetch  = /^\$\s+web_fetch\b/.test(command) || text.startsWith('$ web_fetch');
+    if (!isSearch && !isFetch) {
+      resultEl.textContent = text;
+      return;
+    }
+    const parsed = parseToolEnvelope(text);
+    if (/^error:/m.test(text) && !parsed.body.trim()) {
+      resultEl.textContent = text;
+      return;
+    }
+    while (resultEl.firstChild) resultEl.removeChild(resultEl.firstChild);
+    resultEl.appendChild(isSearch ? searchCard(parsed.meta, parsed.body) : fetchCard(parsed.meta, parsed.body));
+    resultEl.classList.add('web-tool-result');
+  }
+
   /**
    * Renders a complete AgentTurn (from history reload) as a steps block.
    * Groups steps by iteration and populates thinking/tool_call rows.
@@ -181,7 +349,7 @@ const Chat = (() => {
           thinkingEl.innerHTML = renderMarkdown(step.content);
         } else if (step.stepType === 'tool_call') {
           const resultEl = addToolChip(step.command);
-          resultEl.textContent = step.result;
+          renderToolResult(resultEl, step.command, step.result);
           resultEl.classList.add(step.result.includes('\nerror:') ? 'error' : 'ok');
           // Tool result starts collapsed; click chip header to expand
           const chip = resultEl.parentElement;
@@ -479,7 +647,8 @@ const Chat = (() => {
           const chip = currentToolResultEl.parentElement;
           chip.querySelector('.agent-tool-progress')?.classList.remove('active');
           chip.querySelector('.agent-tool-progress-pct').textContent = '';
-          currentToolResultEl.textContent = output;
+          const command = chip.querySelector('.agent-tool-cmd-text')?.textContent || tool;
+          renderToolResult(currentToolResultEl, command, output);
           currentToolResultEl.classList.add(output.includes('\nerror:') ? 'error' : 'ok');
           currentToolResultEl = null;
         }

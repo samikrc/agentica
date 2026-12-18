@@ -10,7 +10,8 @@ import agentica.search.{SearchIndex, SearchIndexDisabled}
 import agentica.session.{AgentTurn, AgentTurnStep, AgentTurnStore, MemoryStore, Message, MessageRole, MessageStore, RunStatus, RunStore, Session, SessionStore, ToolRun}
 import agentica.settings.{APIMode, AppSettings}
 import agentica.shell.{SessionScratchpad, VirtualShell}
-import agentica.tools.ExecutionContext
+import agentica.tools.{DataServices, DocumentRuntimeSettings, ExecutionContext, ModelProviders, PermissionServices, ToolRuntimeSettings}
+import agentica.web.search.WebSearchConfig
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -241,7 +242,7 @@ class AgentLoop(
         def recordCitationEvidence(toolName: String, renderedOutput: String): Unit =
         {
             val evidence =
-                if (toolName == "files_read" || toolName == "files_search")
+                if (toolName == "files_read" || toolName == "files_search" || toolName == "web_fetch")
                 {
                     CitationVerification.evidenceInToolOutput(renderedOutput)
                 }
@@ -266,7 +267,9 @@ class AgentLoop(
             val memoryEvidence = citationLedgers.get(session.id).map(_.keys.toSet).getOrElse(Set.empty)
             val persistedEvidence = history
                 .filter(message => message.role == MessageRole.Tool &&
-                    (message.content.startsWith("$ files_read") || message.content.startsWith("$ files_search")))
+                    (message.content.startsWith("$ files_read") ||
+                        message.content.startsWith("$ files_search") ||
+                        message.content.startsWith("$ web_fetch")))
                 .flatMap(message => CitationVerification.evidenceInToolOutput(message.content))
                 .toSet
             memoryEvidence ++ persistedEvidence
@@ -277,17 +280,37 @@ class AgentLoop(
         val sharedCtx = ExecutionContext(
             session         = session,
             traceId         = traceId,
-            scopeStore      = scopeStore,
-            scratchpad      = sharedScratchpad,
-            memoryStore     = memoryStore,
-            llmProvider     = llmProvider,
-            vlmProvider     = vlmProvider,
             onEvent         = emitEvent,
-            permissionCoordinator = permissionCoordinator,
-            debugMode       = settings.debugMode,
-            vlmParallelism  = settings.vlmParallelism,
-            searchIndex     = searchIndex,
-            tokenAccounting = Some(tokenAccounting)
+            permissions     = PermissionServices(
+                scopeStore  = scopeStore,
+                coordinator = permissionCoordinator
+            ),
+            data            = DataServices(
+                scratchpad  = sharedScratchpad,
+                memoryStore = memoryStore,
+                searchIndex = searchIndex
+            ),
+            models          = ModelProviders(
+                llm = llmProvider,
+                vlm = vlmProvider
+            ),
+            tokenAccounting = Some(tokenAccounting),
+            runtimeSettings = ToolRuntimeSettings(
+                document = DocumentRuntimeSettings(
+                    debugMode      = settings.debugMode,
+                    vlmParallelism = settings.vlmParallelism
+                ),
+                webSearch = WebSearchConfig.fromSettings(
+                    selectedEngine = settings.webSearchProvider,
+                    braveAPIKey    = settings.braveAPIKey,
+                    tavilyAPIKey   = settings.tavilyAPIKey,
+                    youAPIKey      = settings.youAPIKey,
+                    serpAPIKey     = settings.serpAPIKey
+                ),
+                webFetch = agentica.tools.web.WebFetchConfig(
+                    allowPdfTextFallback = settings.webFetchPdfTextFallback
+                )
+            )
         )
         var iteration = 1
         // Tracks the last Responses API response ID across all iterations in this run.
