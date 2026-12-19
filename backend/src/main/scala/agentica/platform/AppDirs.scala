@@ -116,4 +116,14 @@ object AppDirs
         Files.createDirectories(path)
         path
     }
+
+    /** Directory containing user-installed Agent Skills. */
+    val skillsDir: Path =
+    {
+        val path = sys.env.get("AGENTICA_SKILLS_DIR")
+            .map(Paths.get(_))
+            .getOrElse(dataDir.resolve("skills"))
+        Files.createDirectories(path)
+        path
+    }
 }

@@ -96,6 +96,18 @@ class ContextManagerTest extends AnyFunSuite
             "the model-visible prompt must suppress retry preamble")
     }
 
+    test("skill index is substituted into the system prompt") {
+        try
+        {
+            ContextManager.applySkillIndex("- meeting-notes: Summarize meetings")
+            val result = ContextManager.assemble(Nil, userMsg, session,
+                contextBudgetTokens = 1000, traceId = traceId)
+            assert(result.head.content.contains("- meeting-notes: Summarize meetings"))
+            assert(!result.head.content.contains("{{SKILL_INDEX}}"))
+        }
+        finally ContextManager.applySkillIndex("No skills installed.")
+    }
+
     test("history kept in chronological order after windowing") {
         val h1 = msg(MessageRole.User,      "first")
         val h2 = msg(MessageRole.Assistant, "second")

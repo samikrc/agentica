@@ -10,10 +10,12 @@ import agentica.server.Routes
 import agentica.session.{AgentTurnStore, MemoryStoreImpl, MessageStore, RunStore, SessionStore}
 import agentica.settings.{AppSettings, SettingsStore}
 import agentica.shell.{CommandRegistry, SessionScratchpad, VirtualShell}
+import agentica.skills.{ClasspathSkillSource, FilesystemSkillSource, SkillStore}
 import agentica.doc.{DocFontLoader, DocToolDetector}
 import agentica.tools.deps.DepsCheck
 import agentica.tools.files.{FilesList, FilesRead, FilesReadDOCXToMarkdown, FilesReadPDFToMarkdown, FilesReadPPTXToMarkdown, FilesSearch, FilesStat, FilesWrite}
 import agentica.tools.memory.{MemoryGet, MemoryList, MemorySet}
+import agentica.tools.skills.{SkillsList, SkillsRead}
 import agentica.tools.web.{WebFetch, WebSearch}
 import agentica.workspace.{EphemeralWorkspaceCleanupTask, EphemeralWorkspaceStore}
 import java.net.ServerSocket
@@ -82,6 +84,10 @@ object BackendServer extends cask.Main
     val scopeStore     = ScopeStoreImpl(dbm)
     val searchIndex    = SearchIndexImpl(conn)
     val ephemeralWorkspaces = new EphemeralWorkspaceStore()
+    val skillStore     = new SkillStore(List(
+        new FilesystemSkillSource(AppDirs.skillsDir, "user"),
+        new ClasspathSkillSource("skills", "skills/index.txt", "bundled")
+    ))
 
     sessionStore.init()
     messageStore.init()
@@ -176,8 +182,11 @@ object BackendServer extends cask.Main
     commandRegistry.register(FilesReadPPTXToMarkdown)
     commandRegistry.register(new WebSearch())
     commandRegistry.register(new WebFetch())
+    commandRegistry.register(SkillsList)
+    commandRegistry.register(SkillsRead)
 
     ContextManager.applyToolIndex(commandRegistry.helpIndex)
+    ContextManager.applySkillIndex(skillStore.index())
 
     val virtualShell = VirtualShell(commandRegistry)
     val agentEngine  = AgentLoop(
@@ -192,7 +201,8 @@ object BackendServer extends cask.Main
         scopeStore,
         memoryStore,
         sessionStore,
-        searchIndex
+        searchIndex,
+        skillStore
     )
 
     // UI root: AGENTICA_UI_ROOT env var, or ../ui relative to the working directory

@@ -879,6 +879,14 @@ Embeddings over the same chunk corpus via a configurable OpenAI-compatible endpo
 - **Benchmark (recorded):** on this machine — FTS5 insert ~3–4 MB/s (6.8 MB / 1,700 chunks in ~1.6–2.2 s); a top-10 BM25 query over that corpus in 67–182 ms including a fresh SQLite connection (pooled in production); PDFBox text extraction ~150–200 ms/page (a 2-page fixture takes ~0.3–0.5 s warm, independent of `sortByPosition`). A 50-page PDF therefore costs ~8–10 s of extraction, so a PDF-heavy workspace converges over several searches rather than one pass. Mitigation shipped: the refresh orders cheap text files before raw documents (stale-first within each class) and reports `index: partial` so the model can narrow with `path=`. Reproduce with `agentica.misctests.SearchBenchmark`.
 - **Evaluation:** doc-eval before/after on the QAT Gemma retrieval config; compare tool-call counts and `llmUsage` (AG-42) per sweep; the success metric is fewer iterations and fewer futile retries, not just answer quality.
 
+### 7.6 Agent Skills
+
+Skills are spec-compliant `SKILL.md` directories discovered from two ordered sources: user-installed skills under `<AppDirs.dataDir>/skills` and bundled classpath resources listed by `skills/index.txt`. User skills take precedence by name. Only the skill name and description are included in the system prompt through `{{SKILL_INDEX}}`. When a task matches a description, the model calls `skills_read`, which returns the skill body as a normal tool observation; the existing plan→act→observe loop then follows those instructions using ordinary tools.
+
+Skills are not a second executor or nested agent loop. They cannot grant permissions, bypass system rules, or execute bundled scripts. `scripts/` and `assets/` are readable resources only. Invalid skills are logged and skipped without failing startup.
+
+See `docs/skills.md` for the format, installation path, and trust model.
+
 ---
 
 ## 8. System Prompt Design

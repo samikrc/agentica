@@ -8,6 +8,7 @@ import io.opentelemetry.context.Context
 import agentica.permissions.{PermissionCoordinator, ScopeStore}
 import agentica.search.{SearchIndex, SearchIndexDisabled}
 import agentica.session.{AgentTurn, AgentTurnStep, AgentTurnStore, MemoryStore, Message, MessageRole, MessageStore, RunStatus, RunStore, Session, SessionStore, ToolRun}
+import agentica.skills.SkillStore
 import agentica.settings.{APIMode, AppSettings}
 import agentica.shell.{SessionScratchpad, VirtualShell}
 import agentica.tools.{DataServices, DocumentRuntimeSettings, ExecutionContext, ModelProviders, PermissionServices, ToolRuntimeSettings}
@@ -36,6 +37,7 @@ import scala.collection.concurrent.TrieMap
  *  @param memoryStore              Session-scoped key-value memory store.
  *  @param sessionStore             Persistence layer for session records; used to persist response IDs.
  *  @param searchIndex              Optional hybrid search index for workspace indexing.
+ *  @param skillStore               Installed Agent Skills store.
  *  @param otelTracer               Optional OpenTelemetry tracer for dev-time span export.
  */
 object AgentLoop
@@ -66,6 +68,7 @@ class AgentLoop(
     memoryStore:        MemoryStore,
     sessionStore:       SessionStore,
     searchIndex:        SearchIndex = SearchIndexDisabled,
+    skillStore:         SkillStore  = SkillStore.empty,
     otelTracer:         Tracer      = OTelService.tracer
 ) extends AgentEngine
 {
@@ -288,7 +291,8 @@ class AgentLoop(
             data            = DataServices(
                 scratchpad  = sharedScratchpad,
                 memoryStore = memoryStore,
-                searchIndex = searchIndex
+                searchIndex = searchIndex,
+                skills      = skillStore
             ),
             models          = ModelProviders(
                 llm = llmProvider,

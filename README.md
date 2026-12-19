@@ -184,6 +184,7 @@ Environment-supplied `LLM_BASE_URL` / `LLM_MODEL` are only used to seed the init
 - **Rename session modal**: Edit the session title inline
 - **Permission modal**: When a sensitive tool needs access, choose Deny / Allow once / Allow for session / Allow always
 - **Settings modal**: Tabbed UI (General, LLM, VLM, Web Search) with theme, status line, debug mode, API mode, separate VLM configuration, and web search engine management
+- **Agent Skills**: Bundled spec-compliant `SKILL.md` skills, including `skill-creator`, plus user-installed skills under the app-data `skills/` folder; see `docs/skills.md`
 - **Theme**: Light and dark modes, applied immediately and persisted
 - **Debug log viewer**: Opens `/log-viewer.html` in a new tab/window with a live WebSocket tail of `agentica.log`
 - **Sidebar toggle**: Collapse/expand the session list on narrow screens
