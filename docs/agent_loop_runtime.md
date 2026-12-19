@@ -244,6 +244,20 @@ trait CommandRegistry:
 
 All tools are registered at application startup in `BackendServer.scala`, then injected into `VirtualShell`.
 
+### Startup maintenance
+
+`BackendServer` runs `StartupMaintenance` after all stores are initialized and before the HTTP server starts. Tasks run in registration order, each under a per-task timeout. A task failure or timeout is logged and does not prevent later tasks or backend startup.
+
+The first registered task is `EphemeralWorkspaceCleanupTask`:
+
+- removes ephemeral workspaces older than 7 days of inactivity, using `max(workspace.lastUsedAt, session.updatedAt)`;
+- removes orphaned workspaces whose session no longer exists;
+- removes workspace directories for sessions that are no longer ephemeral;
+- tolerates a workspace without `downloads/`;
+- never prevents startup when one workspace cannot be deleted.
+
+Cleanup runs only at startup. It does not schedule background work or perform network checks. If an expired workspace belongs to a session that is used again, `Routes.ensureWorkspace` recreates it on demand.
+
 ### 4.4 `VirtualShell`
 
 Entry point called by `AgentLoop`:

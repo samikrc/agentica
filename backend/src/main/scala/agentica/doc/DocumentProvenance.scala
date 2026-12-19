@@ -3,7 +3,7 @@ package agentica.doc
 import agentica.search.TextExtractor
 import java.nio.file.{Files, Path, Paths}
 import scala.jdk.CollectionConverters.*
-import scala.util.Try
+import scala.util.{Try, Using}
 
 /**
  *  Naming-convention helpers for vision-converted office documents and their
@@ -110,9 +110,8 @@ object DocumentProvenance
             val stem   = name.substring(0, name.length - 3)
             val parent = Option(markdownPath.getParent).getOrElse(Paths.get(""))
             val candidates = Try {
-                val stream = Files.list(parent)
-                try
-                    stream.iterator().asScala.filter { candidate =>
+                Using.resource(Files.newDirectoryStream(parent)) { entries =>
+                    entries.asScala.filter { candidate =>
                         val candidateName = candidate.getFileName.toString
                         val dot = candidateName.lastIndexOf('.')
                         val candidateStem = if (dot >= 0) candidateName.substring(0, dot) else candidateName
@@ -120,9 +119,6 @@ object DocumentProvenance
                         Files.isRegularFile(candidate) && !Files.isSymbolicLink(candidate) &&
                             candidateStem == stem && SourceExtensions.contains(candidateExt)
                     }.toList
-                finally
-                {
-                    stream.close()
                 }
             }.getOrElse(Nil)
             candidates match
