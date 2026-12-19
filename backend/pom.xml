@@ -45,6 +45,14 @@
             <version>4.4.3</version>
         </dependency>
 
+        <!-- SnakeYAML: YAML parsing -->
+        <!-- https://mvnrepository.com/artifact/org.yaml/snakeyaml -->
+        <dependency>
+            <groupId>org.yaml</groupId>
+            <artifactId>snakeyaml</artifactId>
+            <version>2.3</version>
+        </dependency>
+
         <!-- requests-scala: HTTP client for Ollama and web-search calls -->
         <!-- https://mvnrepository.com/artifact/com.lihaoyi/requests -->
         <dependency>

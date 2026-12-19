@@ -140,11 +140,13 @@ case class PermissionServices(
  *  @param scratchpad   Session-scoped large-output cache.
  *  @param memoryStore  Session-scoped key-value memory store.
  *  @param searchIndex  FTS5 chunk index backing ranked retrieval; defaults to a disabled no-op.
+ *  @param skills       Installed Agent Skills store; defaults to an empty store.
  */
 case class DataServices(
     scratchpad:  SessionScratchpad,
     memoryStore: MemoryStore,
-    searchIndex: agentica.search.SearchIndex = agentica.search.SearchIndexDisabled
+    searchIndex: agentica.search.SearchIndex = agentica.search.SearchIndexDisabled,
+    skills:      agentica.skills.SkillStore = agentica.skills.SkillStore.empty
 )
 
 /**

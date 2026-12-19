@@ -24,6 +24,9 @@ object ContextManager
      */
     private var templateWithIndex: String = loadTemplate()
 
+    /** Skill index substituted into `{{SKILL_INDEX}}`. */
+    private var skillIndex: String = "No skills installed."
+
     /**
      *  Loads the system prompt template from the classpath resource.
      *  Falls back to a minimal inline prompt if the file is missing.
@@ -67,6 +70,16 @@ object ContextManager
     }
 
     /**
+     *  Substitutes the installed-skill index into `{{SKILL_INDEX}}`.
+     *  Must be called after the skill store has discovered installed skills.
+     *  @param index  Rendered skill index.
+     */
+    def applySkillIndex(index: String): Unit =
+    {
+        skillIndex = Option(index).map(_.trim).filter(_.nonEmpty).getOrElse("No skills installed.")
+    }
+
+    /**
      *  Estimates the token count of a message using the `length / 4` approximation.
      *  @param msg  Message to estimate.
      *  @return     Approximate token count.
@@ -102,6 +115,7 @@ object ContextManager
         val promptText = templateWithIndex
             .replace("{{ROOT_PATH}}", rootPath)
             .replace("{{TODAY}}", today)
+            .replace("{{SKILL_INDEX}}", skillIndex)
 
         val systemMsg = Message(
             id        = "system-0",
@@ -129,7 +143,8 @@ object ContextManager
             role      = MessageRole.System,
             content   = templateWithIndex
                 .replace("{{ROOT_PATH}}", "(no workspace)")
-                .replace("{{TODAY}}", LocalDate.now().toString),
+                .replace("{{TODAY}}", LocalDate.now().toString)
+                .replace("{{SKILL_INDEX}}", skillIndex),
             timestamp = ""
         )
         systemMsg +: history

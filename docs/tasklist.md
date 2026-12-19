@@ -346,7 +346,7 @@ Goal: persistent memory across sessions, implementing epic AG-5 — episodic rec
 
 ### Step 6 — Procedural memory: skill files and evolved skills (AG-26, AG-53)
 
-- [ ] Skill file support (AG-26): discovery and loading of reusable skill definitions.
+- [x] *(Landed, branch `sr-AG-26-skill-files`)* Skill file support (AG-26): spec-compliant `SKILL.md` discovery from user skills and bundled classpath resources, prompt index, `skills_list` / `skills_read`, path/size validation, bundled `skill-creator` / `meeting-notes`, fixtures, and docs.
 - [ ] WikiSkill loop (AG-53): maintainer compiles run traces into a pattern wiki (AG-49 fact store, `pattern` fact type with provenance); proposer patches SKILL.md; eval harness validates; keep/rollback per patch — wiki never resets.
 - [ ] Rejection memory: rejected edits recorded as `rejected_pattern` facts, injected into the proposer's context as negative constraints.
 - [ ] Pilot on PDF Q&A: deterministic citation verification plus the existing doc-eval harness as the validation gate; per-task-type score slices so a patch helping one type and regressing another is detected.
