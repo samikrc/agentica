@@ -4,7 +4,7 @@ import agentica.agent.{AgentLoop, ContextManager}
 import agentica.llm.{LLMProvider, OllamaProvider, OpenAIProvider}
 import agentica.observability.{TokenAccounting, TraceLogger}
 import agentica.permissions.ScopeStoreImpl
-import agentica.platform.AppDirs
+import agentica.platform.{AppDirs, StartupMaintenance}
 import agentica.search.SearchIndexImpl
 import agentica.server.Routes
 import agentica.session.{AgentTurnStore, MemoryStoreImpl, MessageStore, RunStore, SessionStore}
@@ -15,7 +15,7 @@ import agentica.tools.deps.DepsCheck
 import agentica.tools.files.{FilesList, FilesRead, FilesReadDOCXToMarkdown, FilesReadPDFToMarkdown, FilesReadPPTXToMarkdown, FilesSearch, FilesStat, FilesWrite}
 import agentica.tools.memory.{MemoryGet, MemoryList, MemorySet}
 import agentica.tools.web.{WebFetch, WebSearch}
-import agentica.workspace.EphemeralWorkspaceStore
+import agentica.workspace.{EphemeralWorkspaceCleanupTask, EphemeralWorkspaceStore}
 import java.net.ServerSocket
 import java.nio.file.{Path, Paths}
 
@@ -49,7 +49,7 @@ object BackendServer extends cask.Main
     }
     catch
     {
-        case t: Throwable =>
+        case t @ (_: Exception | _: LinkageError) =>
             System.err.println(s"[startup] warning: log4j initialisation failed — PDF/DOCX conversion may be unavailable: $t")
     }
 
@@ -90,6 +90,12 @@ object BackendServer extends cask.Main
     memoryStore.init()
     scopeStore.init()
     searchIndex.init()
+
+    // --- Startup maintenance ---
+    val startupMaintenance = new StartupMaintenance(Seq(
+        new EphemeralWorkspaceCleanupTask(sessionStore, ephemeralWorkspaces)
+    ))
+    startupMaintenance.run()
 
     // --- Document tool detection + font registration ---
     DocToolDetector.status   // eagerly trigger detection; result is cached

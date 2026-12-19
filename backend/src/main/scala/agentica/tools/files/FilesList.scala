@@ -8,6 +8,7 @@ import java.nio.file.attribute.BasicFileAttributes
 import java.time.Instant
 import scala.collection.immutable.ListMap
 import scala.jdk.CollectionConverters.*
+import scala.util.Using
 
 /**
  *  Validated input for [[FilesList]].
@@ -121,14 +122,16 @@ object FilesList extends Tool[FilesListInput, FilesListOutput]
                     def walk(dir: Path, indent: Int): Unit =
                     {
                         if (indent > maxDepth) return
-                        val entries = Files.list(dir).iterator().asScala.toList
-                            .filter(p => input.all || !p.getFileName.toString.startsWith("."))
-                            .sortWith { (a, b) =>
-                                val aDir = Files.isDirectory(a)
-                                val bDir = Files.isDirectory(b)
-                                if (aDir == bDir) a.getFileName.toString < b.getFileName.toString
-                                else aDir
-                            }
+                        val entries = Using.resource(Files.newDirectoryStream(dir)) { stream =>
+                            stream.asScala.toList
+                                .filter(p => input.all || !p.getFileName.toString.startsWith("."))
+                                .sortWith { (a, b) =>
+                                    val aDir = Files.isDirectory(a)
+                                    val bDir = Files.isDirectory(b)
+                                    if (aDir == bDir) a.getFileName.toString < b.getFileName.toString
+                                    else aDir
+                                }
+                        }
                         entries.foreach { entry =>
                             val name = entry.getFileName.toString
                             val isDir = Files.isDirectory(entry)

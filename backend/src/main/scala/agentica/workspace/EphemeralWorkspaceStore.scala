@@ -6,6 +6,8 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.attribute.PosixFilePermissions
 import java.nio.file.{Files, Path}
 import java.time.Instant
+import scala.jdk.CollectionConverters.*
+import scala.util.Using
 import scala.util.control.NonFatal
 
 /**
@@ -26,6 +28,45 @@ class EphemeralWorkspaceStore(root: Path = AppDirs.ephemeralWorkspacesDir)
      */
     def workspacePath(sessionId: String): Path =
         root.resolve(sessionId).toAbsolutePath.normalize()
+
+    /**
+     *  Lists workspace session IDs in deterministic order.
+     *  @return  Directory names under the ephemeral workspace root.
+     */
+    def listSessionIds(): List[String] =
+    {
+        if (!Files.isDirectory(root)) Nil
+        else Using.resource(Files.newDirectoryStream(root)) { entries =>
+            entries.asScala
+                .filter(path => Files.isDirectory(path))
+                .map(path => path.getFileName.toString)
+                .toList
+                .sorted
+        }
+    }
+
+    /**
+     *  Reads the workspace last-used timestamp.
+     *  @param sessionId  Session identifier.
+     *  @return           Parsed timestamp when the marker exists and is valid.
+     */
+    def lastUsedAt(sessionId: String): Option[Instant] =
+    {
+        val marker = workspacePath(sessionId).resolve(MarkerFile)
+        if (!Files.exists(marker)) None
+        else
+        {
+            try
+            {
+                val json = ujson.read(Files.readString(marker, StandardCharsets.UTF_8))
+                json.obj.get("lastUsedAt").flatMap(_.strOpt).flatMap { value =>
+                    try Some(Instant.parse(value))
+                    catch case NonFatal(_) => None
+                }
+            }
+            catch case NonFatal(_) => None
+        }
+    }
 
     /**
      *  Creates or refreshes one session workspace.

@@ -6,6 +6,7 @@ import agentica.util.ProcessUtils
 import java.nio.file.{Files, Path, Paths}
 import java.util.Comparator
 import scala.jdk.CollectionConverters.*
+import scala.util.Using
 
 /**
  *  Renders DOCX pages to PNG images using LibreOffice headless.
@@ -68,12 +69,12 @@ object DOCXPageRenderer extends PageRenderer
             }
 
             // Find all PNG files in temp directory, sorted by name (page order)
-            val pngFiles = Files.list(tempDir)
-                .filter(p => p.toString.toLowerCase.endsWith(".png"))
-                .sorted(Comparator.naturalOrder())
-                .toList
-                .asScala
-                .toList
+            val pngFiles = Using.resource(Files.newDirectoryStream(tempDir)) { entries =>
+                entries.asScala
+                    .filter(p => p.toString.toLowerCase.endsWith(".png"))
+                    .toList
+                    .sortBy(p => p.getFileName.toString)
+            }
 
             if (pngFiles.isEmpty)
             {
