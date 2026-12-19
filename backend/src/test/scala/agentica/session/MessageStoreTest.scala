@@ -24,22 +24,6 @@ class MessageStoreTest extends AnyFunSuite with BeforeAndAfterEach
     {
         Class.forName("org.sqlite.JDBC")
         val realConn = DriverManager.getConnection("jdbc:sqlite::memory:")
-        // Initialise the messages table schema.
-        val st = realConn.createStatement()
-        st.execute("""
-            CREATE TABLE messages (
-                id          TEXT PRIMARY KEY,
-                session_id  TEXT NOT NULL,
-                role        TEXT NOT NULL,
-                content     TEXT NOT NULL,
-                timestamp   TEXT NOT NULL,
-                attachments  TEXT NOT NULL DEFAULT '[]',
-                tool_call_id TEXT,
-                tool_calls   TEXT,
-                FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
-            )
-        """)
-        st.close()
         // Proxy that ignores close() calls so the in-memory DB stays alive
         // for the duration of the test across multiple store method calls.
         val proxy = java.lang.reflect.Proxy.newProxyInstance(
@@ -50,7 +34,9 @@ class MessageStoreTest extends AnyFunSuite with BeforeAndAfterEach
                 else if (args == null) method.invoke(realConn)
                 else method.invoke(realConn, args*)
         ).asInstanceOf[Connection]
+        SessionStore(() => proxy).init()
         store = MessageStore(() => proxy)
+        store.init()
     }
 
     // ── tests ─────────────────────────────────────────────────────────────────

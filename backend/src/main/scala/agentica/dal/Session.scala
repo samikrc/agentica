@@ -16,6 +16,7 @@ import upickle.default.*
  *  @param rootPath        Optional filesystem path set as the session working directory.
  *  @param lastResponseId  ID of the last Responses API response, used to thread
  *                         stateful multi-turn conversations within the session.
+ *  @param workspaceKind   Workspace ownership kind: `user` or `ephemeral`.
  *  @tparam T  Column type constructor: [[scalasql.core.Sc]] for rows, `Expr` for queries.
  */
 case class Session[T[_]](
@@ -25,7 +26,8 @@ case class Session[T[_]](
     updatedAt:      T[String],
     model:          T[String],
     rootPath:       T[Option[String]],
-    lastResponseId: T[Option[String]]
+    lastResponseId: T[Option[String]],
+    workspaceKind:  T[String]
 )
 
 /**
@@ -44,6 +46,7 @@ object Session extends Table[Session]
      *  @param model           LLM model name used for this session.
      *  @param rootPath        Optional session working-directory path.
      *  @param lastResponseId  Optional Responses API response id.
+     *  @param workspaceKind   Workspace ownership kind.
      *  @return                The constructed [[Session]] row.
      */
     def apply(
@@ -53,8 +56,9 @@ object Session extends Table[Session]
         updatedAt:      String,
         model:          String,
         rootPath:       Option[String],
-        lastResponseId: Option[String] = None
-    ): Session[Sc] = new Session[Sc](id, title, createdAt, updatedAt, model, rootPath, lastResponseId)
+        lastResponseId: Option[String] = None,
+        workspaceKind:  String = agentica.workspace.WorkspaceKind.User.value
+    ): Session[Sc] = new Session[Sc](id, title, createdAt, updatedAt, model, rootPath, lastResponseId, workspaceKind)
 
     /**
      *  upickle codec preserving the historical camelCase JSON field names.
@@ -69,7 +73,8 @@ object Session extends Table[Session]
             "updatedAt"      -> s.updatedAt,
             "model"          -> s.model,
             "rootPath"       -> s.rootPath.map(ujson.Str(_)).getOrElse(ujson.Null),
-            "lastResponseId" -> s.lastResponseId.map(ujson.Str(_)).getOrElse(ujson.Null)
+            "lastResponseId" -> s.lastResponseId.map(ujson.Str(_)).getOrElse(ujson.Null),
+            "workspaceKind"  -> s.workspaceKind
         ),
         json => Session(
             id             = json("id").str,
@@ -78,7 +83,10 @@ object Session extends Table[Session]
             updatedAt      = json("updatedAt").str,
             model          = json("model").str,
             rootPath       = json.obj.get("rootPath").flatMap(_.strOpt),
-            lastResponseId = json.obj.get("lastResponseId").flatMap(_.strOpt)
+            lastResponseId = json.obj.get("lastResponseId").flatMap(_.strOpt),
+            workspaceKind  = json.obj.get("workspaceKind").flatMap(_.strOpt)
+                .map(agentica.workspace.WorkspaceKind.normalize)
+                .getOrElse(agentica.workspace.WorkspaceKind.User.value)
         )
     )
 }

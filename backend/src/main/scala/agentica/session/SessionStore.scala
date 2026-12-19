@@ -2,6 +2,7 @@ package agentica.session
 
 import agentica.dal.DBManager
 import agentica.dal.Session as SessionRow
+import agentica.workspace.WorkspaceKind
 import java.sql.Connection
 import java.time.Instant
 import java.util.UUID
@@ -40,27 +41,35 @@ class SessionStore(private val dbm: DBManager)
                     updated_at       TEXT NOT NULL,
                     model            TEXT NOT NULL,
                     root_path        TEXT,
-                    last_response_id TEXT
+                    last_response_id TEXT,
+                    workspace_kind   TEXT NOT NULL DEFAULT 'user'
                 )
             """)
         }
     }
 
     /** Inserts a new session row and returns the created [[Session]].
-     *  @param title     Display title for the session.
-     *  @param model     LLM model name to associate with the session.
-     *  @param rootPath  Optional working-directory path for the session.
-     *  @return          The persisted [[Session]] with its generated UUID and timestamps.
+     *  @param title         Display title for the session.
+     *  @param model         LLM model name to associate with the session.
+     *  @param rootPath      Optional working-directory path for the session.
+     *  @param workspaceKind Workspace ownership kind.
+     *  @return              The persisted [[Session]] with its generated UUID and timestamps.
      */
-    def create(title: String, model: String, rootPath: Option[String]): Session =
+    def create(
+        title: String,
+        model: String,
+        rootPath: Option[String],
+        workspaceKind: String = WorkspaceKind.User.value
+    ): Session =
     {
         val session = Session(
-            id        = UUID.randomUUID().toString,
-            title     = title,
-            createdAt = Instant.now().toString,
-            updatedAt = Instant.now().toString,
-            model     = model,
-            rootPath  = rootPath
+            id            = UUID.randomUUID().toString,
+            title         = title,
+            createdAt     = Instant.now().toString,
+            updatedAt     = Instant.now().toString,
+            model         = model,
+            rootPath      = rootPath,
+            workspaceKind = WorkspaceKind.normalize(workspaceKind)
         )
         dbm.withDb { db =>
             db.run(SessionRow.insert.columns(
@@ -70,11 +79,27 @@ class SessionStore(private val dbm: DBManager)
                 _.updatedAt      := session.updatedAt,
                 _.model          := session.model,
                 _.rootPath       := session.rootPath,
-                _.lastResponseId := session.lastResponseId
+                _.lastResponseId := session.lastResponseId,
+                _.workspaceKind  := session.workspaceKind
             ))
         }
         session
     }
+
+    /**
+     *  Updates the workspace path and ownership kind for a session.
+     *  @param id            Session identifier.
+     *  @param rootPath      New workspace root path.
+     *  @param workspaceKind New workspace ownership kind.
+     */
+    def updateWorkspace(id: String, rootPath: Option[String], workspaceKind: String): Unit =
+        dbm.withDb { db =>
+            db.run(SessionRow.update(_.id === id).set(
+                _.rootPath      := rootPath,
+                _.workspaceKind := WorkspaceKind.normalize(workspaceKind),
+                _.updatedAt     := Instant.now().toString
+            ))
+        }
 
     /** Returns all sessions ordered by `updated_at` descending (most recent first).
      *  @return  All [[Session]] records, most recently updated first.

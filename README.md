@@ -180,7 +180,7 @@ Environment-supplied `LLM_BASE_URL` / `LLM_MODEL` are only used to seed the init
   - **Message actions**:
     - **Copy**: Copy message text to clipboard
     - **Restart**: Restart conversation from any user message (deletes all subsequent messages and data)
-- **New session modal**: Name the session and optionally set a working folder (with a folder picker on supported browsers)
+- **New session modal**: Name the session and optionally set a working folder. Leaving the folder blank creates a temporary workspace that expires after 7 days; fetched documents persist under its `downloads/` folder across turns.
 - **Rename session modal**: Edit the session title inline
 - **Permission modal**: When a sensitive tool needs access, choose Deny / Allow once / Allow for session / Allow always
 - **Settings modal**: Tabbed UI (General, LLM, VLM, Web Search) with theme, status line, debug mode, API mode, separate VLM configuration, and web search engine management
@@ -271,6 +271,12 @@ Settings changes via `POST /settings` take effect immediately: `BackendServer` r
 ## Data Storage
 
 SQLite database and `settings.json` are stored in the OS-appropriate app data directory (see `AppDirs.scala`).
+
+Existing databases created before `sessions.workspace_kind` need a one-time external migration. New databases get the column from `SessionStore.init()`:
+
+```bash
+backend/bin/migrateSessionWorkspaceKind
+```
 
 ---
 

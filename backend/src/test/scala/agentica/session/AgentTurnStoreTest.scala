@@ -25,32 +25,6 @@ class AgentTurnStoreTest extends AnyFunSuite with BeforeAndAfterEach
     {
         Class.forName("org.sqlite.JDBC")
         realConn = DriverManager.getConnection("jdbc:sqlite::memory:")
-        // Create minimal sessions table so the FK constraint is satisfied.
-        val st = realConn.createStatement()
-        st.execute("""
-            CREATE TABLE sessions (
-                id         TEXT PRIMARY KEY,
-                title      TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL DEFAULT '',
-                updated_at TEXT NOT NULL DEFAULT '',
-                model      TEXT NOT NULL DEFAULT '',
-                root_path  TEXT
-            )
-        """)
-        st.execute("""
-            CREATE TABLE messages (
-                id          TEXT PRIMARY KEY,
-                session_id  TEXT NOT NULL,
-                role        TEXT NOT NULL,
-                content     TEXT NOT NULL,
-                timestamp   TEXT NOT NULL,
-                attachments TEXT NOT NULL DEFAULT '[]',
-                FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
-            )
-        """)
-        st.execute("INSERT INTO sessions (id) VALUES ('sess-1')")
-        st.execute("INSERT INTO sessions (id) VALUES ('sess-2')")
-        st.close()
         // Proxy that ignores close() calls so the in-memory DB stays alive
         // for the duration of the test across multiple store method calls.
         val proxy = java.lang.reflect.Proxy.newProxyInstance(
@@ -61,8 +35,20 @@ class AgentTurnStoreTest extends AnyFunSuite with BeforeAndAfterEach
                 else if (args == null) method.invoke(realConn)
                 else method.invoke(realConn, args*)
         ).asInstanceOf[Connection]
+        SessionStore(() => proxy).init()
+        MessageStore(() => proxy).init()
         store = new AgentTurnStore(() => proxy)
         store.init()
+        val st = realConn.createStatement()
+        st.execute("""
+            INSERT INTO sessions (id, title, created_at, updated_at, model, workspace_kind)
+            VALUES ('sess-1', '', '', '', '', 'user')
+        """)
+        st.execute("""
+            INSERT INTO sessions (id, title, created_at, updated_at, model, workspace_kind)
+            VALUES ('sess-2', '', '', '', '', 'user')
+        """)
+        st.close()
     }
 
     // ── helpers ───────────────────────────────────────────────────────────────

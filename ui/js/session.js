@@ -39,7 +39,9 @@ const Sessions = (() => {
       const title = document.createElement('span');
       title.className   = 'session-title';
       title.textContent = s.title;
-      title.title       = s.rootPath ?? '';
+      title.title       = s.rootPath
+        ? `${s.workspaceKind === 'ephemeral' ? 'Temporary workspace' : 'Working folder'}: ${s.rootPath}`
+        : '';
 
       const del   = document.createElement('button');
       del.className   = 'session-delete';

@@ -82,12 +82,15 @@ class WebFetchTest extends AnyFunSuite
         root: String = "/tmp",
         llm: LLMProvider = nullProvider,
         webFetch: WebFetchConfig = WebFetchConfig(),
-        scopeStore: ScopeStore = allGrants
+        scopeStore: ScopeStore = allGrants,
+        workspaceKind: String = agentica.workspace.WorkspaceKind.User.value
     ): (ExecutionContext, SessionScratchpad) =
     {
         val scratchpad = SessionScratchpad()
         val context = ExecutionContext(
-            session         = Session("s1", "Test", "", "", "test-model", Some(root)),
+            session         = Session(
+                "s1", "Test", "", "", "test-model", Some(root), workspaceKind = workspaceKind
+            ),
             traceId         = "web-fetch-test",
             onEvent         = events += _,
             permissions     = PermissionServices(
@@ -316,6 +319,37 @@ class WebFetchTest extends AnyFunSuite
             assert(output.error.isEmpty)
             assert(output.citationPath.contains("download.pdf"))
             assert(!Files.exists(workspace.resolve("downloads")))
+            assert(tool.permissionTarget(input, context).isEmpty)
+        }
+        finally deleteRecursively(workspace)
+    }
+
+    test("ephemeral session persists an extensionless document under downloads") {
+        val workspace = Files.createTempDirectory("webfetch-ephemeral-session")
+        try
+        {
+            val pdf = Files.readAllBytes(Paths.get(getClass.getResource("/eval/IT Support Analyst - India.pdf").toURI))
+            val client = new FakeClient(Right(WebFetchResponse(
+                finalUrl    = URI.create("https://example.com/download"),
+                statusCode  = 200,
+                contentType = "application/pdf",
+                body        = pdf
+            )))
+            val tool = new WebFetch(client)
+            val (context, _) = ctx(
+                ListBuffer.empty,
+                workspace.toString,
+                new StubVisionProvider(),
+                scopeStore = noGrants,
+                workspaceKind = agentica.workspace.WorkspaceKind.Ephemeral.value
+            )
+            val input = tool.validate(Map("url" -> "https://example.com/download")).toOption.get
+            val output = tool.execute(input, context)
+
+            assert(output.error.isEmpty)
+            assert(output.citationPath.contains("downloads/download.pdf"))
+            assert(Files.exists(workspace.resolve("downloads/download.pdf")))
+            assert(Files.exists(workspace.resolve("downloads/download.md")))
             assert(tool.permissionTarget(input, context).isEmpty)
         }
         finally deleteRecursively(workspace)
