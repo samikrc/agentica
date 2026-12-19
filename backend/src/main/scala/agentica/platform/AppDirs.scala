@@ -106,4 +106,14 @@ object AppDirs
 
     /** Directory where evaluation runs and their artifacts are persisted. */
     val evalsDir: Path = Files.createDirectories(stateDir.resolve("evals"))
+
+    /** Directory holding Agentica-owned temporary session workspaces. */
+    val ephemeralWorkspacesDir: Path =
+    {
+        val path = sys.env.get("AGENTICA_EPHEMERAL_WORKSPACES_DIR")
+            .map(Paths.get(_))
+            .getOrElse(stateDir.resolve("ephemeral-workspaces"))
+        Files.createDirectories(path)
+        path
+    }
 }

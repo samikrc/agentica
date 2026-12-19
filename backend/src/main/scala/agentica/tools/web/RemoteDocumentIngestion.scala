@@ -3,6 +3,7 @@ package agentica.tools.web
 import agentica.agent.AgentEvent
 import agentica.doc.{DocumentFormat, DocumentIngestion, DocumentIngestionContext, DocumentIngestionErrorKind, PageAttribution, PageVisionTranscriber}
 import agentica.tools.{ExecutionContext, PermissionTarget}
+import agentica.workspace.WorkspaceKind
 
 import java.net.URI
 import java.nio.charset.StandardCharsets
@@ -78,7 +79,9 @@ object RemoteDocumentIngestion
      *  @return     `downloads` permission target when the URL names a document and a workspace exists.
      */
     def workspacePermissionTarget(url: URI, ctx: ExecutionContext): Option[PermissionTarget] =
-        if (ctx.session.rootPath.nonEmpty && hasDocumentExtension(url)) {
+        if (ctx.session.rootPath.nonEmpty &&
+            !WorkspaceKind.isEphemeral(ctx.session.workspaceKind) &&
+            hasDocumentExtension(url)) {
             Some(PermissionTarget(grantKey = "downloads", displayPath = Some("downloads")))
         }
         else None
@@ -100,8 +103,12 @@ object RemoteDocumentIngestion
         val hasDownloadsGrant =
             try ctx.permissions.scopeStore.hasGrant(ctx.session.id, "web_fetch", "downloads")
             catch case NonFatal(_) => false
+        val ephemeralSession = WorkspaceKind.isEphemeral(ctx.session.workspaceKind)
         val workspace = ctx.session.rootPath.flatMap { root =>
-            if (hasDocumentExtension(response.finalUrl, Some(format)) && hasDownloadsGrant) {
+            if (ephemeralSession) {
+                Some(Paths.get(root).resolve("downloads"))
+            }
+            else if (hasDocumentExtension(response.finalUrl, Some(format)) && hasDownloadsGrant) {
                 Some(Paths.get(root).resolve("downloads"))
             }
             else None
@@ -175,10 +182,10 @@ object RemoteDocumentIngestion
                             .relativize(sourcePath.toAbsolutePath.normalize()).toString.replace('\\', '/'))
                     val citationPath = workspacePath.getOrElse(filename)
                     val content = PageAttribution.annotate(markdown, citationPath).getOrElse(markdown)
-                    if (workspace.nonEmpty) {
+                    if (workspace.nonEmpty && !ephemeralSession) {
                         ctx.permissions.scopeStore.consumeOnce(ctx.session.id, "web_fetch", "downloads")
                     }
-                    else deleteRecursively(targetDir)
+                    if (ephemeral) deleteRecursively(targetDir)
                     Right(RemoteDocumentResult(
                         content       = content,
                         citationPath  = citationPath,

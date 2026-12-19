@@ -15,6 +15,7 @@ import agentica.tools.deps.DepsCheck
 import agentica.tools.files.{FilesList, FilesRead, FilesReadDOCXToMarkdown, FilesReadPDFToMarkdown, FilesReadPPTXToMarkdown, FilesSearch, FilesStat, FilesWrite}
 import agentica.tools.memory.{MemoryGet, MemoryList, MemorySet}
 import agentica.tools.web.{WebFetch, WebSearch}
+import agentica.workspace.EphemeralWorkspaceStore
 import java.net.ServerSocket
 import java.nio.file.{Path, Paths}
 
@@ -80,6 +81,7 @@ object BackendServer extends cask.Main
     val memoryStore    = MemoryStoreImpl(dbm)
     val scopeStore     = ScopeStoreImpl(dbm)
     val searchIndex    = SearchIndexImpl(conn)
+    val ephemeralWorkspaces = new EphemeralWorkspaceStore()
 
     sessionStore.init()
     messageStore.init()
@@ -215,6 +217,7 @@ object BackendServer extends cask.Main
         commandRegistry = commandRegistry,
         agentEngine     = agentEngine,
         uiRoot          = uiRoot,
+        ephemeralWorkspaces = ephemeralWorkspaces,
         onSettingsSaved = s => {
             agentEngine.updateProviders(buildLLMProvider(s), buildVLMProvider(s))
             agentEngine.updateSettings(s)

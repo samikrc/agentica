@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Add sessions.workspace_kind to an existing Agentica database.
+
+The application creates the new schema on a fresh database. This script is for
+pre-existing databases created before workspace_kind existed. It is idempotent
+and backs up the database through SQLite's backup API before altering it.
+
+Usage:
+    backend/bin/migrateSessionWorkspaceKind [--db PATH] [--no-backup]
+
+The default database path follows AGENTICA_DATA_DIR / the OS app-data location.
+Stop the Agentica backend before running this script.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sqlite3
+import sys
+from datetime import datetime
+from pathlib import Path
+
+
+def default_db_path() -> Path:
+    override = os.environ.get("AGENTICA_DATA_DIR")
+    if override:
+        base = Path(override)
+    else:
+        os_name = os.sys.platform
+        home = Path.home()
+        if os_name.startswith("win"):
+            base = Path(os.environ.get("APPDATA", home)) / "Agentica"
+        elif os_name == "darwin":
+            base = home / "Library" / "Application Support" / "Agentica"
+        else:
+            base = home / ".local" / "share" / "Agentica"
+    return base / "agentica.db"
+
+
+def backup_database(db_path: Path) -> Path:
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup_path = db_path.with_name(f"{db_path.name}.bak-{stamp}")
+    source = sqlite3.connect(db_path)
+    target = sqlite3.connect(backup_path)
+    try:
+        source.backup(target)
+    finally:
+        target.close()
+        source.close()
+    return backup_path
+
+
+def migrate(db_path: Path, make_backup: bool) -> int:
+    if not db_path.is_file():
+        print(f"error: database not found: {db_path}", file=sys.stderr)
+        return 1
+
+    con = sqlite3.connect(db_path)
+    try:
+        tables = {
+            row[0]
+            for row in con.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+        if "sessions" not in tables:
+            print(f"error: no sessions table in {db_path}", file=sys.stderr)
+            return 1
+
+        columns = {
+            row[1]
+            for row in con.execute("PRAGMA table_info(sessions)").fetchall()
+        }
+        if "workspace_kind" in columns:
+            count = con.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+            print(f"already migrated: workspace_kind exists ({count} sessions)")
+            return 0
+
+        backup_path = None
+        if make_backup:
+            backup_path = backup_database(db_path)
+            print(f"backup: {backup_path}")
+
+        con.execute(
+            "ALTER TABLE sessions "
+            "ADD COLUMN workspace_kind TEXT NOT NULL DEFAULT 'user'"
+        )
+        con.commit()
+        count = con.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+        print(f"migrated: added workspace_kind to {count} existing sessions")
+        return 0
+    finally:
+        con.close()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--db", type=Path, default=default_db_path())
+    parser.add_argument("--no-backup", action="store_true")
+    args = parser.parse_args()
+    return migrate(args.db, make_backup=not args.no_backup)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

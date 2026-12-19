@@ -24,20 +24,6 @@ class SessionStoreTest extends AnyFunSuite with BeforeAndAfterEach
     {
         Class.forName("org.sqlite.JDBC")
         val realConn = DriverManager.getConnection("jdbc:sqlite::memory:")
-        // Initialise the sessions table schema.
-        val st = realConn.createStatement()
-        st.execute("""
-            CREATE TABLE sessions (
-                id               TEXT PRIMARY KEY,
-                title            TEXT NOT NULL DEFAULT '',
-                created_at       TEXT NOT NULL DEFAULT '',
-                updated_at       TEXT NOT NULL DEFAULT '',
-                model            TEXT NOT NULL DEFAULT '',
-                root_path        TEXT,
-                last_response_id TEXT
-            )
-        """)
-        st.close()
         // Proxy that ignores close() calls so the in-memory DB stays alive
         // for the duration of the test across multiple store method calls.
         val proxy = java.lang.reflect.Proxy.newProxyInstance(
@@ -49,6 +35,7 @@ class SessionStoreTest extends AnyFunSuite with BeforeAndAfterEach
                 else method.invoke(realConn, args*)
         ).asInstanceOf[Connection]
         store = SessionStore(() => proxy)
+        store.init()
     }
 
     // ── tests ─────────────────────────────────────────────────────────────────
@@ -64,6 +51,24 @@ class SessionStoreTest extends AnyFunSuite with BeforeAndAfterEach
         assert(results.head.id == session.id)
         assert(results.head.title == "Test Session")
         assert(results.head.rootPath == Some("/tmp/workspace"))
+    }
+
+    test("create defaults workspace kind to user") {
+        val session = store.create("Test Session", "test-model", Some("/tmp/workspace"))
+        assert(session.workspaceKind == agentica.workspace.WorkspaceKind.User.value)
+        assert(store.get(session.id).exists(_.workspaceKind == agentica.workspace.WorkspaceKind.User.value))
+    }
+
+    test("create and update an ephemeral workspace") {
+        val session = store.create("Temporary", "test-model", None)
+        store.updateWorkspace(
+            session.id,
+            Some("/tmp/ephemeral/session"),
+            agentica.workspace.WorkspaceKind.Ephemeral.value
+        )
+        val updated = store.get(session.id).get
+        assert(updated.rootPath.contains("/tmp/ephemeral/session"))
+        assert(updated.workspaceKind == agentica.workspace.WorkspaceKind.Ephemeral.value)
     }
 
     test("get returns None for non-existent session") {

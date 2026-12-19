@@ -26,7 +26,8 @@ CREATE TABLE sessions (
     updated_at       TEXT NOT NULL,
     model            TEXT NOT NULL,
     root_path        TEXT,
-    last_response_id TEXT
+    last_response_id TEXT,
+    workspace_kind   TEXT NOT NULL DEFAULT 'user'
 );
 
 -- Conversation messages. attachments and tool_calls are JSON arrays;

@@ -27,7 +27,8 @@ const Chat = (() => {
   function updateHeader(session) {
     titleEl.textContent  = session ? session.title : 'Select or create a session';
     titleEl.disabled     = !session;
-    pathEl.textContent   = session?.rootPath ? `Working folder: ${session.rootPath}` : '';
+    const workspaceLabel = session?.workspaceKind === 'ephemeral' ? 'Temporary workspace' : 'Working folder';
+    pathEl.textContent   = session?.rootPath ? `${workspaceLabel}: ${session.rootPath}` : '';
     createdEl.textContent = session ? `Created: ${formatSessionTime(session.createdAt)}` : '';
   }
 

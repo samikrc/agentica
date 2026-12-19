@@ -7,6 +7,7 @@ import agentica.session.{AgentTurn, AgentTurnStore, MemoryStore, MessageRole, Me
 import agentica.settings.{AppSettings, SettingsStore}
 import agentica.shell.CommandRegistry
 import agentica.web.search.{SearchEngineOutcome, WebSearchConfig, WebSearchProbe, WebSearchProbeResult}
+import agentica.workspace.{EphemeralWorkspaceStore, WorkspaceKind}
 import cask.*
 import upickle.default.*
 import java.util.UUID
@@ -14,6 +15,7 @@ import java.util.concurrent.Executors
 import java.nio.file.{Files, Paths}
 import scala.collection.concurrent.TrieMap
 import scala.jdk.CollectionConverters.*
+import scala.util.control.NonFatal
 
 /**
  *  All HTTP, static-file, and SSE routes for the Agentica backend.
@@ -28,6 +30,7 @@ import scala.jdk.CollectionConverters.*
  *  @param commandRegistry   Registry of all registered tools; used for dispatch and help.
  *  @param agentEngine       Agent execution engine used to process user messages.
  *  @param uiRoot            Root directory containing static UI files.
+ *  @param ephemeralWorkspaces Store for Agentica-owned temporary session workspaces.
  *  @param onSettingsSaved   Called with the newly persisted [[AppSettings]] after a successful POST /settings.
  *                           Allows callers (e.g. [[agentica.BackendServer]]) to rebuild providers in place.
  */
@@ -42,6 +45,7 @@ class Routes(
     commandRegistry: CommandRegistry,
     agentEngine:     AgentEngine,
     uiRoot:          java.nio.file.Path,
+    ephemeralWorkspaces: EphemeralWorkspaceStore = new EphemeralWorkspaceStore(),
     onSettingsSaved: AppSettings => Unit = _ => (),
     searchIndex:     agentica.search.SearchIndex = agentica.search.SearchIndexDisabled
 ) extends MainRoutes
@@ -58,6 +62,30 @@ class Routes(
     private val permissionCoordinators = TrieMap.empty[String, PermissionCoordinator]
 
     private val virtualThreadPool = Executors.newVirtualThreadPerTaskExecutor()
+
+    /**
+     *  Ensures a folderless or ephemeral session has a usable temporary workspace.
+     *  @param session  Persisted session.
+     *  @return         Session with a current workspace path and kind.
+     */
+    private def ensureWorkspace(session: Session): Session =
+    {
+        if (WorkspaceKind.isEphemeral(session.workspaceKind) || session.rootPath.isEmpty)
+        {
+            val path = ephemeralWorkspaces.ensure(session.id)
+            val updated = session.copy[scalasql.core.Sc](
+                rootPath      = Some(path.toString),
+                workspaceKind = WorkspaceKind.Ephemeral.value
+            )
+            if (session.rootPath.contains(path.toString) && WorkspaceKind.isEphemeral(session.workspaceKind)) session
+            else
+            {
+                sessionStore.updateWorkspace(session.id, updated.rootPath, updated.workspaceKind)
+                updated
+            }
+        }
+        else session
+    }
 
     /**
      *  Determines the HTTP content type for a static asset.
@@ -329,7 +357,8 @@ class Routes(
                     Response("""{"error":"rootPath outside allowed roots"}""", statusCode = 403,
                         headers = Seq("Content-Type" -> "application/json"))
                 case _ =>
-                    val session = sessionStore.create(title, model, rootPath)
+                    val created = sessionStore.create(title, model, rootPath)
+                    val session = ensureWorkspace(created)
                     TraceLogger.info("-", "session_created", Map("sessionId" -> session.id))
                     Response(write(session), statusCode = 201, headers = Seq("Content-Type" -> "application/json"))
             }
@@ -346,7 +375,8 @@ class Routes(
             sessionStore.get(id) match
             {
                 case Some(s) =>
-                    Response(write(s), headers = Seq("Content-Type" -> "application/json"))
+                    val session = ensureWorkspace(s)
+                    Response(write(session), headers = Seq("Content-Type" -> "application/json"))
                 case None    =>
                     Response("""{"error":"not found"}""", statusCode = 404,
                                 headers = Seq("Content-Type" -> "application/json"))
@@ -393,10 +423,22 @@ class Routes(
     def deleteSession(id: String, request: Request): Response[Response.Data] =
     {
         withAuth(request) {
+            val session = sessionStore.get(id)
             messageStore.deleteForSession(id)
             searchIndex.deleteSession(id)
             agentEngine.discardSessionState(id)
             sessionStore.delete(id)
+            session.filter(stored => WorkspaceKind.isEphemeral(stored.workspaceKind)).foreach { stored =>
+                try ephemeralWorkspaces.delete(stored.id)
+                catch
+                {
+                    case NonFatal(error) =>
+                        TraceLogger.warn("-", "ephemeral_workspace_delete_failed", Map(
+                            "sessionId" -> stored.id,
+                            "error"     -> Option(error.getMessage).getOrElse(error.getClass.getSimpleName)
+                        ))
+                }
+            }
             Response("", statusCode = 204)
         }
     }
@@ -453,7 +495,8 @@ class Routes(
                 case None =>
                     Response("""{"error":"session not found"}""", statusCode = 404,
                         headers = Seq("Content-Type" -> "application/json"))
-                case Some(session) =>
+                case Some(storedSession) =>
+                    val session   = ensureWorkspace(storedSession)
                     val body      = ujson.read(request.text())
                     val content   = body("content").str
                     val traceId   = UUID.randomUUID().toString
@@ -833,7 +876,7 @@ class Routes(
                     cask.WsActor(
                     {
                         case cask.Ws.Close(_, _)  => tailThread.interrupt()
-                        case cask.Ws.ChannelClosed => tailThread.interrupt()
+                        case cask.Ws.ChannelClosed() => tailThread.interrupt()
                         case _: cask.Ws.Event      => ()
                     }: PartialFunction[cask.Ws.Event, Unit]
                     )
