@@ -3,13 +3,14 @@ package agentica.tools.files
 import agentica.agent.AgentEvent
 import agentica.doc.{DocumentProvenance, PageBoundary, PageVisionTranscriber}
 import agentica.search.{IndexKind, IndexScope, WorkspaceIndexer}
-import agentica.shell.{PathSandbox, Presentation, ScratchEntry}
-import agentica.tools.{ArgError, ArgSpec, CommandSchema, ErrorCode, ExecutionContext, FilesError, ToolBody, ToolResult, ToolStatus}
+import agentica.shell.{PathSandbox, Presentation, ScratchEntry, ScratchProvenance}
+import agentica.tools.{ArgError, ArgSpec, CommandSchema, ErrorCode, ExecutionContext, FilesError, ToolBody, ToolResult, ToolStatus, UntrustedContent}
 import agentica.tools.Tool
 import java.nio.file.{Files, NoSuchFileException, Path}
 import scala.collection.immutable.ListMap
 import scala.collection.mutable.ListBuffer
 import scala.jdk.CollectionConverters.*
+import scala.util.control.NonFatal
 import scala.util.matching.Regex
 
 /**
@@ -48,6 +49,7 @@ case class FilesSearchInput(
  *  @param origin      Which arms contributed: `exact`, `ranked`, or `exact+ranked`.
  *  @param pageRange   Inclusive source-document page span when the hit has trustworthy
  *                     paginated provenance; `None` for non-paginated or scratch content.
+ *  @param untrusted   Whether the hit came from web-derived content.
  */
 case class SearchHitView(
     sourcePath: String,
@@ -56,7 +58,8 @@ case class SearchHitView(
     score:      Double,
     snippet:    String,
     origin:     String,
-    pageRange:  Option[(Int, Int)] = None
+    pageRange:  Option[(Int, Int)] = None,
+    untrusted:  Boolean = false
 )
 
 /**
@@ -304,13 +307,15 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
             case Some(error) =>
                 ToolResult(status = ToolStatus.Err(code = error.toErrorCode, message = s"File search failed: ${error.toErrorCode.value}"))
             case None =>
-                val bodyText = buildBody(output)
+                val untrusted = output.hits.exists(_.untrusted)
+                val bodyText  = buildBody(output)
                 val metadata = ListMap(
                     "Displaying" -> s"${output.hits.size} of ${output.total}${if (output.totalCapped) "+" else ""}",
                     "cursor"     -> output.cursor.toString,
                     "scope"      -> output.scope,
                     "mode"       -> output.mode
-                ) ++ output.indexNote.map("index" -> _)
+                ) ++ output.indexNote.map("index" -> _) ++
+                    Option.when(untrusted)(UntrustedContent.MetadataKey -> "true")
 
                 if (bodyText.length <= Presentation.BODY_BUDGET_CHARS)
                 {
@@ -330,7 +335,8 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
                         lineCount    = bodyText.count(_ == '\n') + 1,
                         sourcePath   = key,
                         lastModified = now,
-                        storedAt     = now
+                        storedAt     = now,
+                        provenance   = if (untrusted) ScratchProvenance.UntrustedWeb else ScratchProvenance.Trusted
                     )
                     val ref = ctx.data.scratchpad.store(key, entry)
                     ToolResult(
@@ -432,7 +438,7 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
                 val exactFiltered  = exactHits.filter(h => passesFilters(h, rootAbs, scopeAbs, input))
                 val rankedFiltered = rankedHits.filter(h => passesFilters(h, rootAbs, scopeAbs, input))
                 val fused          = fuse(exactFiltered, rankedFiltered)
-                buildOutput(input, attributeWorkspaceHits(fused, rootAbs, workspaceLines), indexNote)
+                buildOutput(input, attributeWorkspaceHits(fused, rootAbs, workspaceLines), indexNote, ctx)
                     .copy(mode = effectiveMode(input, ctx))
         }
     }
@@ -462,7 +468,7 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
                 DocumentProvenance.isUsableConversionFor(mdPath, path)
         catch
         {
-            case _: Throwable => false
+            case NonFatal(_) => false
         }
         if (usable) mdPath else path
     }
@@ -512,7 +518,7 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
                                          "stored_ranked_failed", Map("error" -> String.valueOf(ex.getMessage)))
                                      Nil
                              }
-        buildOutput(input, fuse(exactHits, rankedHits), None)
+        buildOutput(input, fuse(exactHits, rankedHits), None, ctx)
             .copy(mode = effectiveMode(input, ctx))
     }
 
@@ -591,7 +597,7 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
                 if (isScannable(rootAbs, file) &&
                     includeMatcher.forall(_.matches(file.getFileName)))
                 {
-                    val size = try Files.size(file) catch { case _: Throwable => 0L }
+                    val size = try Files.size(file) catch { case NonFatal(_) => 0L }
                     files += 1
                     bytes += size
                     val rel = rootAbs.relativize(file).toString.replace('\\', '/')
@@ -1008,7 +1014,7 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
      *  @return           Paged output including the continuation command.
      */
     private def buildOutput(input: FilesSearchInput, fused: (List[(RawHit, Double)], Boolean),
-                            indexNote: Option[String]): FilesSearchOutput =
+                            indexNote: Option[String], ctx: ExecutionContext): FilesSearchOutput =
     {
         val (hits, capped) = fused
         val total          = hits.size
@@ -1032,7 +1038,7 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
         while (it.hasNext && selected.size < input.limit && scanning)
         {
             val (h, score) = it.next()
-            val rendered = renderHit(input.cursor + selected.size + 1, hitView(input, h, score)).length
+            val rendered = renderHit(input.cursor + selected.size + 1, hitView(input, h, score, ctx)).length
             if (selected.isEmpty || used + rendered <= budget)
             {
                 selected += h -> score
@@ -1041,7 +1047,7 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
             else scanning = false
         }
 
-        val views = selected.map { case (h, score) => hitView(input, h, score) }.toList
+        val views = selected.map { case (h, score) => hitView(input, h, score, ctx) }.toList
 
         val consumedCount = views.size
         val more = if (input.cursor + consumedCount < total)
@@ -1077,14 +1083,42 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
      *  @param score Fused score.
      *  @return      Display view.
      */
-    private def hitView(input: FilesSearchInput, h: RawHit, score: Double): SearchHitView =
+    private def hitView(input: FilesSearchInput, h: RawHit, score: Double,
+                        ctx: ExecutionContext): SearchHitView =
     {
         val origin =
             if (h.exact && h.ranked) "exact+ranked"
             else if (h.exact) "exact"
             else "ranked"
         SearchHitView(h.sourcePath, h.startLine, h.endLine, score, boundSnippetLines(input, h.snippet), origin,
-            h.pageRange)
+            h.pageRange, isUntrustedSource(h.sourcePath, ctx))
+    }
+
+    /**
+     *  Determines whether a hit came from web-derived content.
+     *  @param sourcePath  Workspace path or `$scratch/` ref.
+     *  @param ctx         Runtime execution context.
+     *  @return            `true` for untrusted scratch entries or marked remote Markdown.
+     */
+    private def isUntrustedSource(sourcePath: String, ctx: ExecutionContext): Boolean =
+    {
+        if (sourcePath.startsWith("$scratch/")) {
+            ctx.data.scratchpad.get(sourcePath).exists(_.provenance == ScratchProvenance.UntrustedWeb)
+        }
+        else
+        {
+            PathSandbox.resolve(ctx.session.rootPath.getOrElse(""), sourcePath).toOption.exists { path =>
+                DocumentProvenance.isUntrusted(path) || {
+                    try
+                    {
+                        val reader = Files.newBufferedReader(path)
+                        try Option(reader.readLine()).exists(UntrustedContent.isMarked)
+                        finally reader.close()
+                    }
+                    catch case _: Exception => false
+                }
+            }
+        }
     }
 
     /**
@@ -1176,7 +1210,7 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
         }
         val blocks = output.hits.zipWithIndex.map { case (v, i) => renderHit(output.cursor + i + 1, v) }
         val body   = blocks.mkString("\n")
-        output.moreCommand match
+        val rendered = output.moreCommand match
         {
             case None => body
             case Some(cmd) =>
@@ -1189,6 +1223,7 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
                         s"$count more lower-relevance matches — page further only if the hits below are insufficient: $cmd"
                 s"$header\n\n$body"
         }
+        if (output.hits.exists(_.untrusted)) UntrustedContent.mark(rendered, "files_search") else rendered
     }
 
     // ── Query preparation ────────────────────────────────────────────────────

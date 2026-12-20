@@ -1,9 +1,11 @@
 package agentica.doc
 
 import agentica.search.TextExtractor
+import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path, Paths}
 import scala.jdk.CollectionConverters.*
 import scala.util.{Try, Using}
+import scala.util.control.NonFatal
 
 /**
  *  Naming-convention helpers for vision-converted office documents and their
@@ -89,6 +91,51 @@ object DocumentProvenance
         {
             case _: Exception => false
         }
+
+    /**
+     *  Returns the sidecar carrying web provenance for one converted Markdown file.
+     *  @param markdownPath  Converted Markdown path.
+     *  @return              Sidecar path beside the Markdown file.
+     */
+    def provenanceSidecar(markdownPath: Path): Path =
+    {
+        val name = "." + markdownPath.getFileName.toString + ".provenance.json"
+        Option(markdownPath.getParent).getOrElse(Paths.get("")).resolve(name)
+    }
+
+    /**
+     *  Records that a converted Markdown file came from untrusted web content.
+     *  @param markdownPath  Converted Markdown path.
+     *  @param sourceUrl     Remote source URL.
+     */
+    def markUntrusted(markdownPath: Path, sourceUrl: String): Unit =
+    {
+        val json = ujson.Obj(
+            "untrusted" -> true,
+            "sourceUrl" -> sourceUrl
+        )
+        Files.writeString(provenanceSidecar(markdownPath), ujson.write(json, 2), StandardCharsets.UTF_8)
+    }
+
+    /**
+     *  Reports whether a converted Markdown file came from untrusted web content.
+     *  @param markdownPath  Converted Markdown path.
+     *  @return              `true` when the provenance sidecar marks it untrusted.
+     */
+    def isUntrusted(markdownPath: Path): Boolean =
+    {
+        val sidecar = provenanceSidecar(markdownPath)
+        if (!Files.isRegularFile(sidecar)) false
+        else
+        {
+            try
+            {
+                val json = ujson.read(Files.readString(sidecar, StandardCharsets.UTF_8))
+                json.obj.get("untrusted").flatMap(_.boolOpt).getOrElse(false)
+            }
+            catch case NonFatal(_) => false
+        }
+    }
 
     /**
      *  Resolves the unique office source document for a Markdown sibling. The

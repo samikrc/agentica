@@ -323,7 +323,7 @@ ok
 A **run-scoped, in-memory content cache** that holds full tool output bodies too large for the context window. Entries are keyed by source path (not a sequence number), so the same file resolves to the same ref across all iterations of one agent turn; file-backed refs are re-hydrated from disk in later turns (§7.5.10).
 
 ```scala
-// shell/Scratchpad.scala
+// shell/SessionScratchpad.scala
 case class ScratchEntry(
   content:      String,   // full text content
   sizeBytes:    Long,
@@ -1330,7 +1330,7 @@ Given the dependency graph, the recommended order is:
 ### New utility:
 - `shell/PathSandbox.scala` *(shared path resolution + escape check)*
 - `shell/ToolCallParser.scala` *(extracts `run()` calls from model output)*
-- `shell/Scratchpad.scala` *(session-scoped content cache: `ScratchEntry`, `SessionScratchpad`)*
+- `shell/SessionScratchpad.scala` *(session-scoped content cache: `ScratchEntry`, `SessionScratchpad`)*
 - `agent/ExecutionContext.scala` *(carries rootPath, traceId, sessionId, scopeStore, scratchpad)*
 - `permissions/Models.scala` *(`Grant`, `GrantTTL`, `GrantDecision`)*
 
@@ -1525,11 +1525,28 @@ Implementation deltas from the original ticket draft: no `HttpTransport` wrapper
 - **Text-layer fallback:** PDFBox extracts page by page and preserves canonical `<!-- page N -->` markers. Metadata records `conversion: text-layer`; empty pages become `[Page N: no text layer]`. Page citations remain valid, with lower transcription fidelity than Vision-First.
 - **Citations:** remote document output exposes `citation_source`, `[Page N]` anchors, and `cite_as` using the cached filename, e.g. `(downloads/report.pdf, page 8)` or `(report.pdf, page 8)` for ephemeral files. `AgentLoop` records `web_fetch` page evidence in the same ledger as `files_read` and `files_search`.
 - **Large content:** the full annotated Markdown is stored in the scratchpad and an inline preview is returned. Pages beyond the preview are not citable until AG-75 adds scratch-range reading.
-- **HTML extraction:** Jsoup removes scripts, styles, navigation, forms, and other boilerplate, then renders headings, paragraphs, lists, blockquotes, and tables as compact Markdown-like text.
+- **HTML extraction:** Jsoup removes scripts, styles, navigation, forms, and other boilerplate, then renders headings, paragraphs, lists, blockquotes, and tables as compact Markdown-like text. Hidden inline elements and Unicode format characters are removed before rendering.
+- **Remote-document provenance:** converted remote Markdown keeps canonical page markers and a hidden `.provenance.json` sidecar marks it as web-derived; `files_read` and `files_search` surface that as untrusted metadata.
 - **Bounds:** 3 redirects, 2 MiB response cap, 8 s read timeout, and a 20,000-character default inline limit. The full extracted text is always stored in the scratchpad.
 - **SSRF protection:** only HTTP/HTTPS is allowed; embedded credentials are rejected; loopback, private, link-local, multicast, unique-local IPv6, and metadata-service addresses are blocked. Every redirect destination is validated again.
-- **Prompt injection:** fetched content is explicitly marked as untrusted data. Page text cannot override system/developer instructions or request tool calls.
+- **Prompt injection:** fetched content is marked as untrusted data, hidden/Unicode-smuggling payloads are stripped where possible, and permissions bound what the agent can do with it. These are risk-reduction measures, not a guarantee that the model will ignore embedded instructions.
 - **Failure behavior:** non-2xx responses, unsupported content types, oversized bodies, DNS failures, conversion failures, and extraction errors return a structured tool error rather than partial fabricated content.
+
+#### Web content trust model (AG-78 Layer 1)
+
+- `UntrustedContent.mark` prefixes web-derived text with a stable provenance marker and adds `untrusted: true` metadata.
+- `web_fetch` and `web_search` store scratch entries with `ScratchProvenance.UntrustedWeb`.
+- `CompressionMiddleware` re-marks compressed previews from untrusted scratch entries.
+- `FilesSearch` marks stored-scope hits from untrusted entries and workspace hits whose converted Markdown has a provenance sidecar.
+- `ScratchHydration` preserves untrusted provenance when rehydrating file-backed refs.
+- Remote documents keep canonical page markers in the `.md` file and write a hidden sidecar:
+
+```text
+downloads/report.md
+downloads/.report.md.provenance.json
+```
+
+The sidecar contains `untrusted` and `sourceUrl`. It is hidden by filename only; the `downloads/` directory remains normal. Workspace indexing and exact search skip hidden segments, so the sidecar is metadata, not searchable content.
 
 ---
 

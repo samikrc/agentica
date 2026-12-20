@@ -1,8 +1,8 @@
 package agentica.tools.files
 
 import agentica.doc.{DocumentProvenance, PageAttribution}
-import agentica.shell.{PathSandbox, ScratchEntry}
-import agentica.tools.{ArgError, ArgSpec, CommandSchema, ErrorCode, ExecutionContext, FilesError, ToolBody, ToolResult, ToolStatus}
+import agentica.shell.{PathSandbox, ScratchEntry, ScratchProvenance}
+import agentica.tools.{ArgError, ArgSpec, CommandSchema, ErrorCode, ExecutionContext, FilesError, ToolBody, ToolResult, ToolStatus, UntrustedContent}
 import agentica.tools.Tool
 import agentica.shell.Presentation
 import java.nio.file.{Files, NoSuchFileException}
@@ -40,7 +40,8 @@ case class FilesReadOutput(
     lastModified:   Long,
     error:          Option[FilesError] = None,
     displayContent: Option[String]     = None,
-    citationPath:   Option[String]     = None
+    citationPath:   Option[String]     = None,
+    untrusted:      Boolean            = false
 )
 
 /**
@@ -175,7 +176,8 @@ object FilesRead extends Tool[FilesReadInput, FilesReadOutput]
                             totalLines   = entry.lineCount,
                             truncated    = false,
                             sourcePath   = sourcePath,
-                            lastModified = lastModified
+                            lastModified = lastModified,
+                            untrusted    = entry.provenance == ScratchProvenance.UntrustedWeb
                         )
                         withAttribution(cached, entry.content.split("\n", -1).toIndexedSeq, None, citationPath)
                     }
@@ -208,7 +210,9 @@ object FilesRead extends Tool[FilesReadInput, FilesReadOutput]
                         totalLines   = totalLines,
                         truncated    = truncated,
                         sourcePath   = sourcePath,
-                        lastModified = lastModified
+                        lastModified = lastModified,
+                        untrusted    = allLines.asScala.headOption.exists(UntrustedContent.isMarked) ||
+                                       DocumentProvenance.isUntrusted(resolved)
                     )
                     withAttribution(output, allLines.asScala.toIndexedSeq, input.lineRange, citationPath)
             }
@@ -299,7 +303,10 @@ object FilesRead extends Tool[FilesReadInput, FilesReadOutput]
                 ToolResult(status = ToolStatus.Err(code = error.toErrorCode, message = s"File read failed: ${error.toErrorCode.value}"))
             case None =>
                 val rangeNote      = if (output.truncated) " · partial" else ""
-                val visibleContent = output.displayContent.getOrElse(output.content)
+                val rawContent     = output.displayContent.getOrElse(output.content)
+                val visibleContent =
+                    if (output.untrusted) UntrustedContent.mark(rawContent, output.citationPath.getOrElse(output.sourcePath))
+                    else rawContent
                 val citationMeta   = output.citationPath.map("citation_source" -> _).toList
                 if (!output.truncated)
                 {
@@ -311,7 +318,8 @@ object FilesRead extends Tool[FilesReadInput, FilesReadOutput]
                         lineCount    = output.totalLines,
                         sourcePath   = output.sourcePath,
                         lastModified = output.lastModified,
-                        storedAt     = System.currentTimeMillis()
+                        storedAt     = System.currentTimeMillis(),
+                        provenance   = if (output.untrusted) ScratchProvenance.UntrustedWeb else ScratchProvenance.Trusted
                     )
                     val ref  = ctx.data.scratchpad.store(output.sourcePath, entry)
                     val body = if (visibleContent.length <= Presentation.BODY_BUDGET_CHARS)
@@ -328,7 +336,8 @@ object FilesRead extends Tool[FilesReadInput, FilesReadOutput]
                         "size"   -> f"${output.sizeBytes / 1024.0}%.1f KB",
                         "lines"  -> s"${output.totalLines}",
                         "stored" -> ref
-                    ) ++ citationMeta ++ citationGuidance(output, inlineBody)
+                    ) ++ citationMeta ++ citationGuidance(output, inlineBody) ++
+                        Option.when(output.untrusted)(UntrustedContent.MetadataKey -> "true")
                     val fullMeta = body match
                         case ToolBody.Inline(_) =>
                             meta + ("hint" -> "complete file returned — answer from content above before searching")
@@ -348,7 +357,8 @@ object FilesRead extends Tool[FilesReadInput, FilesReadOutput]
                         metadata = ListMap(
                             "size"  -> f"${output.sizeBytes / 1024.0}%.1f KB",
                             "lines" -> s"${output.totalLines}$rangeNote"
-                        ) ++ citationMeta ++ citationGuidance(output, inlineBody = true),
+                        ) ++ citationMeta ++ citationGuidance(output, inlineBody = true) ++
+                            Option.when(output.untrusted)(UntrustedContent.MetadataKey -> "true"),
                         body = Some(ToolBody.Inline(visibleContent))
                     )
                 }

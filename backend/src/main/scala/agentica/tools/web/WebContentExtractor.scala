@@ -30,6 +30,10 @@ object WebContentExtractor
     /** Parent tags whose nested block elements are rendered by their container. */
     private val ContainerTags = Set("li", "td", "th", "blockquote", "table")
 
+    /** Inline styles that hide content without JavaScript or CSS computation. */
+    private val HiddenStyle =
+        "(?i)(display\\s*:\\s*none|visibility\\s*:\\s*hidden|opacity\\s*:\\s*0(?:\\.0*)?\\s*(?:!important)?\\s*(?:;|$)|text-indent\\s*:\\s*-\\d{3,}px|left\\s*:\\s*-\\d{3,}px|top\\s*:\\s*-\\d{3,}px)".r
+
     /**
      *  Extracts readable content from one fetched response.
      *  @param response  Bounded HTTP response.
@@ -103,12 +107,27 @@ object WebContentExtractor
     {
         val body = Option(document.body()).getOrElse(document)
         body.select(RemovedTags).remove()
+        removeHiddenElements(body)
         val blocks = body.select(BlockSelector).asScala.toList
             .filterNot(element => element.parents().asScala.exists(parent => ContainerTags.contains(parent.tagName())))
             .flatMap(renderBlock)
             .filter(_.nonEmpty)
         val rendered = if (blocks.nonEmpty) blocks.mkString("\n\n") else body.text()
         normalize(rendered)
+    }
+
+    /**
+     *  Removes elements hidden by attributes or common inline styles.
+     *  Jsoup does not compute CSS, so this only covers static HTML declarations.
+     *  @param body  Parsed body element.
+     */
+    private def removeHiddenElements(body: Element): Unit =
+    {
+        body.select("[hidden], [style], input[type=hidden]").asScala.toList.foreach { element =>
+            if (element.hasAttr("hidden") || HiddenStyle.findFirstIn(element.attr("style")).nonEmpty) {
+                element.remove()
+            }
+        }
     }
 
     /**
@@ -171,6 +190,7 @@ object WebContentExtractor
             .replace("\r\n", "\n")
             .replace('\r', '\n')
             .replaceAll("[\\p{Cntrl}&&[^\\n\\t]]+", " ")
+            .replaceAll("\\p{Cf}+", "")
             .replaceAll("[ \\t]+\\n", "\n")
             .replaceAll("\\n{3,}", "\n\n")
             .trim

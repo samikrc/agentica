@@ -4,8 +4,8 @@ import agentica.agent.AgentEvent
 import agentica.llm.{LLMProvider, LLMResponse, ToolSpec, VisionResult}
 import agentica.permissions.{GrantDecision, PermissionCoordinator, ScopeStore}
 import agentica.session.{MemoryStore, Message, Session}
-import agentica.shell.SessionScratchpad
-import agentica.tools.{DataServices, ExecutionContext, ModelProviders, PermissionServices, ToolRuntimeSettings, ToolStatus}
+import agentica.shell.{ScratchProvenance, SessionScratchpad}
+import agentica.tools.{DataServices, ExecutionContext, ModelProviders, PermissionServices, ToolRuntimeSettings, ToolStatus, UntrustedContent}
 import com.sun.net.httpserver.HttpServer
 import org.scalatest.funsuite.AnyFunSuite
 
@@ -156,6 +156,13 @@ class WebFetchTest extends AnyFunSuite
         assert(!output.content.contains("alert"))
         assert(!output.content.contains("Navigation"))
         assert(result.metadata.get("stored").exists(_.startsWith("$scratch/web_fetch_")))
+        assert(result.metadata.get(UntrustedContent.MetadataKey).contains("true"))
+        result.body match
+        {
+            case Some(agentica.tools.ToolBody.Inline(text)) => assert(text.startsWith(UntrustedContent.Marker))
+            case other => fail(s"Expected inline marked content, got $other")
+        }
+        assert(scratchpad.get(result.metadata("stored")).exists(_.provenance == ScratchProvenance.UntrustedWeb))
         assert(scratchpad.size == 1)
     }
 
@@ -237,9 +244,12 @@ class WebFetchTest extends AnyFunSuite
             assert(result.status == ToolStatus.Ok)
             assert(output.citationPath.contains("downloads/report.pdf"))
             assert(output.conversion.contains("vision"))
+            assert(output.content.startsWith(UntrustedContent.Marker))
             assert(output.content.contains("[Page 1"))
             assert(Files.exists(workspace.resolve("downloads/report.pdf")))
             assert(Files.exists(workspace.resolve("downloads/report.md")))
+            assert(agentica.doc.DocumentProvenance.isUntrusted(workspace.resolve("downloads/report.md")))
+            assert(Files.readString(workspace.resolve("downloads/report.md")).startsWith("<!-- page 1 -->"))
             assert(result.metadata.get("citation_source").contains("downloads/report.pdf"))
             assert(result.metadata.contains("cite_as"))
             assert(tool.permissionTarget(input, context).exists(_.grantKey == "downloads"))

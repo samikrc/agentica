@@ -4,8 +4,8 @@ import agentica.agent.AgentEvent
 import agentica.llm.{LLMProvider, LLMResponse, ToolSpec}
 import agentica.permissions.{GrantDecision, PermissionCoordinator, ScopeStore}
 import agentica.session.{MemoryStore, Message, Session}
-import agentica.shell.SessionScratchpad
-import agentica.tools.{DataServices, ExecutionContext, ModelProviders, PermissionServices, ToolRuntimeSettings, ToolStatus}
+import agentica.shell.{ScratchProvenance, SessionScratchpad}
+import agentica.tools.{DataServices, ExecutionContext, ModelProviders, PermissionServices, ToolRuntimeSettings, ToolStatus, UntrustedContent}
 import agentica.web.search.{SearchAccess, SearchAttempt, SearchCoordinator, SearchEngineOutcome, SearchFailure, SearchFailureKind, SearchResponse, SearchResult, WebSearchConfig}
 import org.scalatest.funsuite.AnyFunSuite
 
@@ -147,11 +147,15 @@ class WebSearchTest extends AnyFunSuite
         val result = tool.render(WebSearchOutput(response, 5), context)
         assert(result.status == ToolStatus.Ok)
         assert(result.metadata.get("stored").exists(_.startsWith("$scratch/web_search_")))
+        assert(result.metadata.get(UntrustedContent.MetadataKey).contains("true"))
         assert(result.body.exists { body =>
             body match
             {
                 case agentica.tools.ToolBody.Inline(text) =>
-                    text.contains("1. Example") && text.contains("URL: https://example.com/page") && text.contains("Snippet: Useful snippet")
+                    text.startsWith(UntrustedContent.Marker) &&
+                        text.contains("1. Example") &&
+                        text.contains("URL: https://example.com/page") &&
+                        text.contains("Snippet: Useful snippet")
                 case _ => false
             }
         })
@@ -159,8 +163,10 @@ class WebSearchTest extends AnyFunSuite
         val storedRef = result.metadata("stored")
         val stored = scratchpad.get(storedRef).get
         assert(stored.sourcePath.matches("web_search_[0-9a-f]{16}\\.json"))
+        assert(stored.provenance == ScratchProvenance.UntrustedWeb)
         assert(stored.content.contains("\"servingEngine\""))
         assert(stored.content.contains("\"resultCount\""))
+        assert(stored.content.contains("\"untrusted\": true"))
         assert(!stored.content.contains("secret-key"))
     }
 
