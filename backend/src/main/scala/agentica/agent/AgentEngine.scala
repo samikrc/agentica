@@ -1,7 +1,7 @@
 package agentica.agent
 
 import agentica.llm.LLMProvider
-import agentica.permissions.PermissionCoordinator
+import agentica.permissions.{PermissionCoordinator, PermissionPromptTarget}
 import agentica.session.{Session, Message}
 import agentica.settings.AppSettings
 import java.util.concurrent.atomic.AtomicBoolean
@@ -124,10 +124,17 @@ enum AgentEvent
      *  The agent run is suspended until the UI modal posts a decision.
      *  @param requestId Unique identifier for this permission prompt within the run.
      *  @param tool      Canonical tool name, e.g. `"files_write"`.
-     *  @param path      Absolute resolved path the tool intends to access, if applicable.
+     *  @param path      Compact target label or combined target labels shown by legacy clients.
      *  @param options   Human-readable TTL option labels presented to the user.
+     *  @param targets   UI-facing descriptions of every missing target.
      */
-    case PermissionRequired(requestId: String, tool: String, path: Option[String], options: List[String])
+    case PermissionRequired(
+        requestId: String,
+        tool:      String,
+        path:      Option[String],
+        options:   List[String],
+        targets:   List[PermissionPromptTarget]
+    )
 
     /**
      *  Emitted by long-running tools to report incremental progress.

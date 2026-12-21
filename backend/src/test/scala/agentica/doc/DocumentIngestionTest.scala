@@ -81,7 +81,7 @@ class DocumentIngestionTest extends AnyFunSuite
                 pdf,
                 DocumentFormat.PDF,
                 enrichImages = true,
-                allowPdfTextFallback = false,
+                allowPDFTextFallback = false,
                 context(primary, Some(configuredVlm))
             )
 
@@ -103,7 +103,7 @@ class DocumentIngestionTest extends AnyFunSuite
                 pdf,
                 DocumentFormat.PDF,
                 enrichImages = true,
-                allowPdfTextFallback = true,
+                allowPDFTextFallback = true,
                 context(textProvider)
             )
 
@@ -126,7 +126,7 @@ class DocumentIngestionTest extends AnyFunSuite
                 pdf,
                 DocumentFormat.PDF,
                 enrichImages = true,
-                allowPdfTextFallback = false,
+                allowPDFTextFallback = false,
                 context(textProvider)
             )
 
@@ -141,7 +141,7 @@ class DocumentIngestionTest extends AnyFunSuite
             Paths.get("/tmp/nonexistent.docx"),
             DocumentFormat.DOCX,
             enrichImages = true,
-            allowPdfTextFallback = true,
+            allowPDFTextFallback = true,
             context(textProvider)
         )
 
@@ -160,7 +160,7 @@ class DocumentIngestionTest extends AnyFunSuite
                 pdf,
                 DocumentFormat.PDF,
                 enrichImages = false,
-                allowPdfTextFallback = false,
+                allowPDFTextFallback = false,
                 context(provider)
             )
 

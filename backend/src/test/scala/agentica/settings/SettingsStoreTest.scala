@@ -142,10 +142,32 @@ class SettingsStoreTest extends AnyFunSuite
     test("SettingsStore persists and reloads web-fetch PDF text fallback") {
         val path  = java.nio.file.Files.createTempFile("settings-test", ".json")
         val store = SettingsStore(path)
-        store.save(AppSettings(webFetchPdfTextFallback = false))
+        store.save(AppSettings(webFetchPDFTextFallback = false))
         val raw = java.nio.file.Files.readString(path)
-        assert(raw.contains("webFetchPdfTextFallback"))
-        assert(!store.load().webFetchPdfTextFallback)
+        assert(raw.contains("webFetchPDFTextFallback"))
+        assert(!store.load().webFetchPDFTextFallback)
+        path.toFile.delete()
+    }
+
+    test("SettingsStore persists trusted web domains and popular-domain trust") {
+        val path  = java.nio.file.Files.createTempFile("settings-test", ".json")
+        val store = SettingsStore(path)
+        store.save(AppSettings(
+            webTrustedDomains = List(" Sec.Gov ", "arxiv.org", "sec.gov", ""),
+            webTrustPopularDomains = false
+        ))
+        val loaded = store.load()
+        assert(loaded.webTrustedDomains == List("sec.gov", "arxiv.org"))
+        assert(!loaded.webTrustPopularDomains)
+        path.toFile.delete()
+    }
+
+    test("SettingsStore defaults popular-domain trust on for older files") {
+        val path = java.nio.file.Files.createTempFile("settings-test", ".json")
+        java.nio.file.Files.writeString(path, """{"theme":"dark","modelName":"legacy-model"}""")
+        val loaded = SettingsStore(path).load()
+        assert(loaded.webTrustPopularDomains)
+        assert(loaded.webTrustedDomains.isEmpty)
         path.toFile.delete()
     }
 
@@ -153,7 +175,7 @@ class SettingsStoreTest extends AnyFunSuite
         val path = java.nio.file.Files.createTempFile("settings-test", ".json")
         java.nio.file.Files.writeString(path, """{"theme":"dark","modelName":"legacy-model"}""")
         val loaded = SettingsStore(path).load()
-        assert(loaded.webFetchPdfTextFallback)
+        assert(loaded.webFetchPDFTextFallback)
         path.toFile.delete()
     }
 

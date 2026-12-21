@@ -12,11 +12,13 @@ import agentica.skills.SkillStore
 import agentica.settings.{APIMode, AppSettings}
 import agentica.shell.{SessionScratchpad, VirtualShell}
 import agentica.tools.{DataServices, DocumentRuntimeSettings, ExecutionContext, ModelProviders, PermissionServices, ToolRuntimeSettings}
+import agentica.tools.web.DomainTrust
 import agentica.web.search.WebSearchConfig
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import scala.collection.concurrent.TrieMap
+import scala.util.control.NonFatal
 
 /**
  *  Full Phase 2 plan→act→observe agent loop.
@@ -179,7 +181,7 @@ class AgentLoop(
         }
         catch
         {
-            case t: Throwable =>
+            case NonFatal(t) =>
                 runSpan.recordException(t)
                 runSpan.setStatus(StatusCode.ERROR, Option(t.getMessage).getOrElse(t.getClass.getName))
                 throw t
@@ -312,7 +314,13 @@ class AgentLoop(
                     serpAPIKey     = settings.serpAPIKey
                 ),
                 webFetch = agentica.tools.web.WebFetchConfig(
-                    allowPdfTextFallback = settings.webFetchPdfTextFallback
+                    allowPDFTextFallback = settings.webFetchPDFTextFallback,
+                    trustedDomains = settings.webTrustedDomains
+                        .flatMap(DomainTrust.normalizeEntry).toSet,
+                    trustPopularDomains = settings.webTrustPopularDomains,
+                    researchMode = session.researchMode != 0,
+                    userNamedDomains = (history.filter(_.role == MessageRole.User).map(_.content) :+ userMsg.content)
+                        .flatMap(DomainTrust.domainsInText).toSet
                 )
             )
         )

@@ -22,3 +22,5 @@ Following are codebases that should be compared for features:
 - https://github.com/nousresearch/hermes-agent
 - https://github.com/andrewyng/openworker
 - https://github.com/khoj-ai/khoj
+- https://github.com/open-jarvis/OpenJarvis
+- https://github.com/langchain-ai/deepagents

@@ -2,6 +2,7 @@ package agentica.shell
 
 import agentica.llm.ToolSpec
 import agentica.tools.{ArgError, CommandSchema, ErrorCode, ExecutionContext, Tool, ToolResult, ToolStatus}
+import scala.util.control.NonFatal
 
 /**
  *  Central registry mapping `(family, verb)` → [[Tool]] instances.
@@ -234,7 +235,7 @@ class CommandRegistry
         }
         catch
         {
-            case t: Throwable => Left(s"malformed arguments JSON: ${t.getMessage}")
+            case NonFatal(t) => Left(s"malformed arguments JSON: ${t.getMessage}")
         }
     }
 }

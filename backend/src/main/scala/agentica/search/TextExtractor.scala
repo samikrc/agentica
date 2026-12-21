@@ -9,6 +9,7 @@ import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path}
 import scala.jdk.CollectionConverters.*
+import scala.util.control.NonFatal
 
 /**
  *  Extracts plain text from workspace files for lexical indexing.
@@ -146,7 +147,7 @@ object TextExtractor
         }
         catch
         {
-            case _: Throwable => true
+            case NonFatal(_) => true
         }
     }
 
@@ -200,7 +201,7 @@ object TextExtractor
         }
         catch
         {
-            case _: Throwable => None
+            case NonFatal(_) => None
         }
     }
 

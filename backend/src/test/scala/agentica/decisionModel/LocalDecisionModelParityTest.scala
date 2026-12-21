@@ -262,7 +262,7 @@ class LocalDecisionModelParityTest extends AnyFunSuite with BeforeAndAfterAll
                 assertCommonInvariants(f.name, f.qtypeName, result, ids)
 
                 val referenceWinner = f.logits.zipWithIndex.maxBy(_._1)._2
-                val margin = f.logits.sorted(Ordering[Double].reverse).take(2) match
+                val margin = f.logits.sorted.reverse.take(2) match
                 {
                     case Array(a, b) => a - b
                     case _           => Double.MaxValue

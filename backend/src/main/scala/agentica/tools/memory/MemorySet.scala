@@ -1,7 +1,9 @@
 package agentica.tools.memory
 
-import agentica.tools.{ArgError, ArgSpec, CommandSchema, ErrorCode, ExecutionContext, ToolResult, ToolStatus}
+import agentica.permissions.PermissionTargetKind
+import agentica.tools.{ArgError, ArgSpec, CommandSchema, ErrorCode, ExecutionContext, PermissionTarget, ToolResult, ToolStatus}
 import agentica.tools.Tool
+import java.security.MessageDigest
 import scala.collection.immutable.ListMap
 
 /**
@@ -59,6 +61,21 @@ object MemorySet extends Tool[MemorySetInput, MemorySetOutput]
     }
 
     /**
+     *  Requires a per-key grant before persisting session memory.
+     *  @param input  Validated input.
+     *  @param ctx    Runtime execution context.
+     *  @return       Permission target for this memory key.
+     */
+    override def permissionTarget(input: MemorySetInput, ctx: ExecutionContext): Option[PermissionTarget] =
+        val key = grantKey(input.key)
+        Some(PermissionTarget(
+            grantKey      = key,
+            displayPath   = Some(s"session memory key '${input.key}'"),
+            defaultPrefix = Some(key),
+            kind          = PermissionTargetKind.MemoryKey
+        ))
+
+    /**
      *  Upserts the key-value entry via [[agentica.session.MemoryStore]].
      *  @param input  Validated input.
      *  @param ctx    Runtime execution context.
@@ -69,12 +86,25 @@ object MemorySet extends Tool[MemorySetInput, MemorySetOutput]
         try
         {
             ctx.data.memoryStore.set(ctx.session.id, input.key, input.value)
+            ctx.permissions.scopeStore.consumeOnce(ctx.session.id, name, grantKey(input.key))
             MemorySetOutput(input.key, None)
         }
         catch
         {
             case ex: Exception => MemorySetOutput(input.key, Some(ex.getMessage))
         }
+    }
+
+    /**
+     *  Builds a collision-resistant grant key for one memory key.
+     *  @param key  Memory key.
+     *  @return     Hash-based grant key.
+     */
+    private def grantKey(key: String): String =
+    {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(key.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+        "memory:" + digest.map(byte => "%02x".format(byte & 0xff)).mkString
     }
 
     /**

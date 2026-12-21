@@ -195,7 +195,7 @@ object FilesReadDOCXToMarkdown extends Tool[FilesReadDOCXToMarkdownInput, FilesR
                 path                 = resolved,
                 format               = DocumentFormat.DOCX,
                 enrichImages         = input.enrichImages,
-                allowPdfTextFallback = false,
+                allowPDFTextFallback = false,
                 context              = DocumentIngestionContext(
                     toolName        = name,
                     llmProvider     = ctx.models.llm,

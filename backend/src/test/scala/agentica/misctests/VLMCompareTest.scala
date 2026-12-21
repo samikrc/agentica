@@ -5,6 +5,7 @@ import agentica.doc.PageVisionTranscriber.PageTimeoutException
 import agentica.llm.OpenAIProvider
 import agentica.testutil.{LMStudioClient, LocalConf}
 import java.nio.file.{Files, Path, StandardCopyOption}
+import scala.util.control.NonFatal
 
 /**
  *  Standalone comparison test: renders a PDF and runs each configured VLM
@@ -288,7 +289,7 @@ object VLMCompareTest
             }
             catch
             {
-                case t: Throwable =>
+                case NonFatal(t) =>
                     println(s"  ERROR creating provider: ${t.getClass.getSimpleName}: ${t.getMessage}")
                     for ((_, stem, _, _, _, _) <- pdfInfos; dpi <- dpiValues; maxDim <- maxDimValues)
                     {
@@ -476,7 +477,7 @@ object VLMCompareTest
                                             .withUsage(pageUsages.toSeq, totalPages)
                                         modelTimedOut = true
 
-                                    case t: Throwable =>
+                                    case NonFatal(t) =>
                                         println(s"      ERROR: ${t.getClass.getSimpleName}: ${t.getMessage}")
                                         allResults += SweepResult(stem, label, dpi, maxDim, timedOut = false,
                                             NotApplicable, NotApplicable, NotApplicable, NotApplicable,

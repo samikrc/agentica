@@ -2,6 +2,7 @@ package agentica.tools.web
 
 import agentica.agent.AgentEvent
 import agentica.doc.{DocumentFormat, DocumentIngestion, DocumentIngestionContext, DocumentIngestionErrorKind, DocumentProvenance, PageAttribution, PageVisionTranscriber}
+import agentica.permissions.PermissionTargetKind
 import agentica.tools.{ExecutionContext, PermissionTarget, UntrustedContent}
 import agentica.workspace.WorkspaceKind
 
@@ -82,7 +83,13 @@ object RemoteDocumentIngestion
         if (ctx.session.rootPath.nonEmpty &&
             !WorkspaceKind.isEphemeral(ctx.session.workspaceKind) &&
             hasDocumentExtension(url)) {
-            Some(PermissionTarget(grantKey = "downloads", displayPath = Some("downloads")))
+            Some(PermissionTarget(
+                grantKey      = "downloads",
+                displayPath   = Some("downloads"),
+                defaultPrefix = Some("downloads"),
+                kind          = PermissionTargetKind.Download,
+                fullURL       = Some(url.toString)
+            ))
         }
         else None
 
@@ -148,7 +155,7 @@ object RemoteDocumentIngestion
                         path                 = sourcePath,
                         format               = format,
                         enrichImages         = true,
-                        allowPdfTextFallback = ctx.runtimeSettings.webFetch.allowPdfTextFallback,
+                        allowPDFTextFallback = ctx.runtimeSettings.webFetch.allowPDFTextFallback,
                         context              = DocumentIngestionContext(
                             toolName        = "web_fetch",
                             llmProvider     = ctx.models.llm,

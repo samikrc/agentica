@@ -2,7 +2,7 @@ package agentica.server
 
 import agentica.agent.{AgentEngine, AgentEvent, ContextManager}
 import agentica.observability.TraceLogger
-import agentica.permissions.{GrantDecision, GrantTTL, PermissionCoordinator, ScopeStore}
+import agentica.permissions.{GrantDecision, GrantTTL, PermissionCoordinator, PermissionPromptTarget, PermissionTargetDecision, ScopeStore}
 import agentica.session.{AgentTurn, AgentTurnStore, MemoryStore, MessageRole, MessageStore, RunStore, Session, SessionStore}
 import agentica.settings.{AppSettings, SettingsStore}
 import agentica.shell.CommandRegistry
@@ -417,6 +417,42 @@ class Routes(
     }
 
     /**
+     *  Toggles per-session research mode from a JSON body `{enabled}`.
+     *  @param id       Session identifier.
+     *  @param request  Authenticated HTTP request containing the JSON flag.
+     *  @return         Updated session JSON or an error response.
+     */
+    @cask.route("/sessions/:id/research-mode", methods = Seq("post", "options"))
+    def setResearchMode(id: String, request: Request): Response[Response.Data] =
+    {
+        withAuth(request) {
+            sessionStore.get(id) match
+            {
+                case None =>
+                    Response("""{"error":"not found"}""", statusCode = 404,
+                        headers = Seq("Content-Type" -> "application/json"))
+                case Some(_) =>
+                    ResearchModeRequestCodec.parse(request.text()) match
+                    {
+                        case None =>
+                            Response("""{"error":"enabled boolean required"}""", statusCode = 400,
+                                headers = Seq("Content-Type" -> "application/json"))
+                        case Some(enabled) =>
+                            sessionStore.updateResearchMode(id, enabled)
+                            sessionStore.get(id) match
+                            {
+                                case Some(updated) =>
+                                    Response(write(updated), headers = Seq("Content-Type" -> "application/json"))
+                                case None =>
+                                    Response("""{"error":"not found"}""", statusCode = 404,
+                                        headers = Seq("Content-Type" -> "application/json"))
+                            }
+                    }
+            }
+        }
+    }
+
+    /**
      *  Deletes a session and all its messages. Returns 204 on success.
      */
     @cask.route("/sessions/:id", methods = Seq("delete", "options"))
@@ -553,12 +589,13 @@ class Routes(
                                             case AgentEvent.AgentError(msg) =>
                                                 val msgJson = ujson.Str(msg).render()
                                                 sseEvent("error", s"""{"message":$msgJson}""")
-                                            case AgentEvent.PermissionRequired(requestId, tool, path, opts) =>
+                                            case AgentEvent.PermissionRequired(requestId, tool, path, opts, targets) =>
                                                 val requestJson = ujson.Str(requestId).render()
                                                 val toolJson    = ujson.Str(tool).render()
                                                 val pathStr     = path.map(p => ",\"path\":" + ujson.Str(p).render()).getOrElse("")
                                                 val optsJson    = opts.map(o => ujson.Str(o).render()).mkString("[", ",", "]")
-                                                sseEvent("permission_required", s"""{"requestId":$requestJson,"tool":$toolJson$pathStr,"options":$optsJson,"runId":"$runId"}""")
+                                                val targetsJSON = targets.map(permissionTargetJSON).mkString("[", ",", "]")
+                                                sseEvent("permission_required", s"""{"requestId":$requestJson,"tool":$toolJson$pathStr,"options":$optsJson,"targets":$targetsJSON,"runId":"$runId"}""")
                                             case AgentEvent.ToolProgress(tool, msg, cur, total) =>
                                                 val toolJson = ujson.Str(tool).render()
                                                 val msgJson  = ujson.Str(msg).render()
@@ -573,7 +610,7 @@ class Routes(
                                         {
                                             case AgentEvent.Final(_, _) | AgentEvent.Cancelled | AgentEvent.AgentError(_) =>
                                                 queue.offerControl(sseEvent("done", "{}"))
-                                            case AgentEvent.PermissionRequired(_, _, _, _) => ()
+                                            case AgentEvent.PermissionRequired(_, _, _, _, _) => ()
                                             case _ => ()
                                         }
                                     },
@@ -582,7 +619,7 @@ class Routes(
                             }
                             catch
                             {
-                                case t: Throwable =>
+                                case NonFatal(t) =>
                                     val msg = Option(t.getMessage).getOrElse(t.getClass.getName)
                                     TraceLogger.error(traceId, "run_error", Map("error" -> msg, "type" -> t.getClass.getName))
                                     queue.offerControl(sseEvent("error", s"""{"message":${ujson.Str(msg).render()}}"""))
@@ -604,6 +641,23 @@ class Routes(
                     )
             }
         }
+    }
+
+    /**
+     *  Serializes one UI-facing permission target with explicit string escaping.
+     *  @param target  Target metadata emitted in a permission event.
+     *  @return        JSON object suitable for the SSE payload.
+     */
+    private def permissionTargetJSON(target: PermissionPromptTarget): String =
+    {
+        val obj = ujson.Obj(
+            "key"   -> ujson.Str(target.key),
+            "label" -> ujson.Str(target.label),
+            "kind"  -> ujson.Str(target.kind.wire)
+        )
+        target.fullURL.foreach(value => obj("fullURL") = ujson.Str(value))
+        target.reason.foreach(value => obj("reason") = ujson.Str(value))
+        obj.render()
     }
 
     // --- SSE stream ---
@@ -690,7 +744,9 @@ class Routes(
 
     /**
      *  Receives a permission decision from the UI modal and unblocks the suspended agent run.
-     *  Request body JSON: `{"requestId":"...", "decision":"granted"|"denied", "ttl":"Once"|"ForSession"|"Always", "pathPrefix":"..."|null}`.
+     *  Legacy body JSON: `{"requestId":"...", "decision":"granted"|"denied", "ttl":"Once"|"ForSession"|"Always", "pathPrefix":"..."|null}`.
+     *  Per-target body JSON additionally carries `targets:[{"key":"...","ttl":"Once"|"ForSession"|"Always"|null}]`.
+     *  An explicit top-level `denied` wins even when `targets` is present.
      *  Returns 204 on success, 404 for an unknown request, or 409 if already completed.
      */
     @cask.route("/permissions/:runId", methods = Seq("post", "options"))
@@ -699,21 +755,7 @@ class Routes(
         withAuth(request) {
             val body      = ujson.read(request.text())
             val requestId = body.obj.get("requestId").map(_.str).getOrElse("")
-            val decision  = body.obj.get("decision").map(_.str).getOrElse("denied") match
-            {
-                case "granted" =>
-                    val ttl = body.obj.get("ttl").map(_.str).getOrElse("Once") match
-                    {
-                        case "ForSession" => GrantTTL.ForSession
-                        case "Always"     => GrantTTL.Always
-                        case _            => GrantTTL.Once
-                    }
-                    val pathPrefix = body.obj.get("pathPrefix").flatMap(v =>
-                        if (v.isNull) None else Some(v.str)
-                    )
-                    GrantDecision.Granted(ttl = ttl, pathPrefix = pathPrefix)
-                case _ => GrantDecision.Denied
-            }
+            val decision  = PermissionDecisionCodec.parse(body)
             PermissionCoordinator.resolve(runId, requestId, decision) match
             {
                 case PermissionCoordinator.ResolveResult.Completed =>
@@ -904,4 +946,94 @@ class Routes(
     }
 
     initialize()
+}
+
+/**
+ *  Parses research-mode request bodies for the HTTP adapter.
+ *  Kept separate from [[Routes]] so malformed-input behavior can be tested
+ *  without starting a server or constructing the full route dependency graph.
+ */
+private[server] object ResearchModeRequestCodec
+{
+    /**
+     *  Parses a request body of the form `{"enabled": true}`.
+     *  The field is required and must be a JSON boolean; malformed JSON,
+     *  non-object bodies, missing fields, and non-boolean values are rejected.
+     *  @param text  Raw request body.
+     *  @return      `Some(enabled)` for a valid body, otherwise `None`.
+     */
+    def parse(text: String): Option[Boolean] =
+        try
+        {
+            ujson.read(text).objOpt.flatMap(_.get("enabled")).flatMap(_.boolOpt)
+        }
+        catch
+        {
+            case NonFatal(_) => None
+        }
+}
+
+/**
+ *  Parses permission-decision request bodies for the HTTP adapter.
+ *  Kept separate from [[Routes]] so the wire contract can be tested without
+ *  starting a server or constructing the full route dependency graph.
+ */
+private[server] object PermissionDecisionCodec
+{
+    /**
+     *  Parses one permission-decision body.
+     *  A top-level `denied` decision always wins; otherwise a `targets` array
+     *  selects independent per-target decisions, and legacy bodies use the
+     *  single `granted`/`denied` decision.
+     *  @param body  Parsed JSON request body.
+     *  @return      User decision suitable for [[PermissionCoordinator.resolve]].
+     */
+    def parse(body: ujson.Value): GrantDecision =
+        body.objOpt match
+        {
+            case None => GrantDecision.Denied
+            case Some(fields) =>
+                val topLevel = fields.get("decision").flatMap(_.strOpt).getOrElse("")
+                if (topLevel == "denied") GrantDecision.Denied
+                else if (fields.contains("targets"))
+                    GrantDecision.PerTarget(parseTargets(fields.get("targets")))
+                else if (topLevel == "granted")
+                {
+                    val ttl = fields.get("ttl").flatMap(_.strOpt).flatMap(ttlFromWire).getOrElse(GrantTTL.Once)
+                    val pathPrefix = fields.get("pathPrefix").flatMap(value =>
+                        if (value.isNull) None else value.strOpt
+                    )
+                    GrantDecision.Granted(ttl = ttl, pathPrefix = pathPrefix)
+                }
+                else GrantDecision.Denied
+        }
+
+    /**
+     *  Parses the per-target decision array, dropping malformed entries.
+     *  Missing or invalid TTLs become `None`, which the middleware treats as denial.
+     *  @param value  Raw `targets` value, when present.
+     *  @return       Valid target decisions in wire order.
+     */
+    private def parseTargets(value: Option[ujson.Value]): List[PermissionTargetDecision] =
+        value.flatMap(_.arrOpt).map(_.toList).getOrElse(Nil).flatMap { item =>
+            item.objOpt.flatMap { fields =>
+                fields.get("key").flatMap(_.strOpt).map { key =>
+                    PermissionTargetDecision(key, fields.get("ttl").flatMap(_.strOpt).flatMap(ttlFromWire))
+                }
+            }
+        }
+
+    /**
+     *  Maps a wire TTL string to its grant duration.
+     *  @param value  Wire value.
+     *  @return       Matching duration, or `None` for malformed input.
+     */
+    private def ttlFromWire(value: String): Option[GrantTTL] =
+        value match
+        {
+            case "Once"       => Some(GrantTTL.Once)
+            case "ForSession" => Some(GrantTTL.ForSession)
+            case "Always"     => Some(GrantTTL.Always)
+            case _            => None
+        }
 }

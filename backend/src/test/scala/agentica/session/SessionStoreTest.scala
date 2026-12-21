@@ -71,6 +71,26 @@ class SessionStoreTest extends AnyFunSuite with BeforeAndAfterEach
         assert(updated.workspaceKind == agentica.workspace.WorkspaceKind.Ephemeral.value)
     }
 
+    test("init is idempotent") {
+        store.init()
+        val session = store.create("Research", "test-model", None)
+        assert(store.get(session.id).exists(_.researchMode == 0))
+    }
+
+    test("research mode defaults off and persists when toggled") {
+        val session = store.create("Research", "test-model", None)
+        assert(session.researchMode == 0)
+        assert(store.get(session.id).exists(_.researchMode == 0))
+
+        store.updateResearchMode(session.id, enabled = true)
+        val enabled = store.get(session.id).get
+        assert(enabled.researchMode == 1)
+        assert(upickle.default.write(enabled).contains("\"researchMode\":true"))
+
+        store.updateResearchMode(session.id, enabled = false)
+        assert(store.get(session.id).exists(_.researchMode == 0))
+    }
+
     test("get returns None for non-existent session") {
         assert(store.get("nonexistent").isEmpty)
     }

@@ -6,6 +6,7 @@ import java.nio.file.Path
 import java.util.Base64
 import java.util.concurrent.{Executors, Future => JFuture, TimeUnit, TimeoutException}
 import scala.util.{Try, Success, Failure}
+import scala.util.control.NonFatal
 
 /**
  *  One inclusive line span of canonical paginated Markdown belonging to a page.
@@ -281,7 +282,7 @@ object PageVisionTranscriber
             try { java.nio.file.Files.createDirectories(dir) }
             catch
             {
-                case t: Throwable =>
+                case NonFatal(t) =>
                     TraceLogger.warn(traceId, "page_vision_transcriber_debug_dir_failed",
                         Map("error" -> t.getMessage))
             }
@@ -443,7 +444,7 @@ object PageVisionTranscriber
             }
             catch
             {
-                case t: Throwable =>
+                case NonFatal(t) =>
                     TraceLogger.warn(traceId, "page_vision_transcriber_debug_image_failed",
                         Map("page" -> pageNum.toString, "error" -> t.getMessage))
             }

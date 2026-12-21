@@ -181,7 +181,7 @@ object FilesReadPPTXToMarkdown extends Tool[FilesReadPPTXToMarkdownInput, FilesR
                 path                 = resolved,
                 format               = DocumentFormat.PPTX,
                 enrichImages         = input.enrichImages,
-                allowPdfTextFallback = false,
+                allowPDFTextFallback = false,
                 context              = DocumentIngestionContext(
                     toolName        = name,
                     llmProvider     = ctx.models.llm,

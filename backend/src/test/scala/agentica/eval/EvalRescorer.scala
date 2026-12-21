@@ -8,6 +8,7 @@ import java.net.URI
 import java.nio.file.{Files, Path, Paths, StandardCopyOption}
 import java.time.Instant
 import scala.jdk.CollectionConverters.*
+import scala.util.control.NonFatal
 
 /**
  *  Re-scores persisted eval answers with an LLM judge, without re-running answer
@@ -247,7 +248,7 @@ object EvalRescorer
                 usage(s"judge model '$model' not served by $url — available: ${ids.mkString(", ")}")
             println(s"Pre-flight OK: $model served by $baseURL")
         }
-        catch { case t: Throwable => usage(s"judge endpoint unreachable: $url (${t.getMessage})") }
+        catch { case NonFatal(t) => usage(s"judge endpoint unreachable: $url (${t.getMessage})") }
     }
 
     /**

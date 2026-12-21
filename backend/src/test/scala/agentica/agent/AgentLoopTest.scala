@@ -17,6 +17,7 @@ import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter
 import io.opentelemetry.sdk.trace.SdkTracerProvider
 import io.opentelemetry.sdk.trace.`export`.SimpleSpanProcessor
 import scala.jdk.CollectionConverters.*
+import scala.util.control.NonFatal
 
 /**
  *  Unit tests for [[AgentLoop]].
@@ -132,7 +133,7 @@ class AgentLoopTest extends AnyFunSuite
             }
             catch
             {
-                case _: Throwable => super.executeNative(name, argumentsJson, ctx, extra)
+                case NonFatal(_) => super.executeNative(name, argumentsJson, ctx, extra)
             }
         }
     }

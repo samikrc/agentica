@@ -5,6 +5,7 @@ import agentica.observability.TraceLogger
 import java.nio.file.{Files, Path}
 import scala.collection.mutable.ListBuffer
 import scala.jdk.CollectionConverters.*
+import scala.util.control.NonFatal
 
 /**
  *  Outcome of one incremental refresh pass.
@@ -286,7 +287,7 @@ class WorkspaceIndexer(index: SearchIndex)
                 isCandidate(rootAbs, scopeAbs, path)
         catch
         {
-            case _: Throwable => false
+            case NonFatal(_) => false
         }
 
     /**

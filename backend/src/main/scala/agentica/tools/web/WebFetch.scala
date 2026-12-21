@@ -1,15 +1,16 @@
 package agentica.tools.web
 
+import agentica.permissions.PermissionTargetKind
 import agentica.shell.{Presentation, ScratchEntry, ScratchProvenance}
 import agentica.tools.{ArgError, ArgSpec, CommandSchema, ErrorCode, ExecutionContext, PermissionTarget, Tool, ToolBody, ToolResult, ToolStatus, UntrustedContent}
 
 import java.net.URI
 import java.nio.charset.StandardCharsets
+import java.nio.file.Paths
 import java.security.MessageDigest
 import scala.collection.immutable.ListMap
 import scala.collection.mutable.ListBuffer
 import scala.util.Try
-import scala.util.control.NonFatal
 
 /**
  *  Validated input for [[WebFetch]].
@@ -91,32 +92,19 @@ class WebFetch(client: WebFetchClient = new HttpWebFetchClient()) extends Tool[W
         }
         else
         {
-            val parsed =
-                try Some(URI.create(rawUrl.get))
-                catch case NonFatal(_) => None
-            parsed match
+            WebFetchClient.canonicalTarget(rawUrl.get) match
             {
-                case None => Left(ArgError("url must be a valid absolute URL", Some("url")))
-                case Some(uri) =>
-                    val scheme = Option(uri.getScheme).map(_.toLowerCase).getOrElse("")
-                    if (scheme != "http" && scheme != "https") {
-                        Left(ArgError("url must use http or https", Some("url")))
-                    }
-                    else if (uri.getHost == null || uri.getHost.isEmpty) {
-                        Left(ArgError("url must include a hostname", Some("url")))
-                    }
-                    else
+                case Left(failure) => Left(ArgError(failure.message, Some("url")))
+                case Right(uri) =>
+                    args.get("max_chars") match
                     {
-                        args.get("max_chars") match
-                        {
-                            case None => Right(WebFetchInput(rawUrl.get, DefaultMaxChars))
-                            case Some(raw) =>
-                                raw.trim.toIntOption match
-                                {
-                                    case Some(value) => Right(WebFetchInput(rawUrl.get, value.max(1000).min(MaxCharsLimit)))
-                                    case None        => Left(ArgError("max_chars must be an integer between 1000 and 100000", Some("max_chars")))
-                                }
-                        }
+                        case None => Right(WebFetchInput(uri.toString, DefaultMaxChars))
+                        case Some(raw) =>
+                            raw.trim.toIntOption match
+                            {
+                                case Some(value) => Right(WebFetchInput(uri.toString, value.max(1000).min(MaxCharsLimit)))
+                                case None        => Left(ArgError("max_chars must be an integer between 1000 and 100000", Some("max_chars")))
+                            }
                     }
             }
         }
@@ -131,10 +119,13 @@ class WebFetch(client: WebFetchClient = new HttpWebFetchClient()) extends Tool[W
     def execute(input: WebFetchInput, ctx: ExecutionContext): WebFetchOutput =
     {
         val parsed = URI.create(input.url)
-        client.fetch(parsed) match
+        val allowedHost   = Option(parsed.getHost).map(DomainTrust.canonicalHost)
+        val allowedScheme = Option(parsed.getScheme).map(_.toLowerCase)
+        client.fetch(parsed, allowedHost, allowedScheme) match
         {
             case Left(failure) => emptyOutput(input.url, input.url, "", Some(failure.message))
             case Right(response) =>
+                consumeFetchGrants(input, ctx)
                 RemoteDocumentIngestion.detect(response.finalUrl, response.contentType) match
                 {
                     case Some(format) =>
@@ -216,6 +207,92 @@ class WebFetch(client: WebFetchClient = new HttpWebFetchClient()) extends Tool[W
     override def permissionTarget(input: WebFetchInput, ctx: ExecutionContext): Option[PermissionTarget] =
         Try(URI.create(input.url)).toOption
             .flatMap(uri => RemoteDocumentIngestion.workspacePermissionTarget(uri, ctx))
+
+    /**
+     *  Declares domain, downloads, and suspicious-URL targets for a fetch.
+     *  @param input  Validated fetch input.
+     *  @param ctx    Runtime execution context.
+     *  @return       Ordered permission targets.
+     */
+    override def permissionTargets(input: WebFetchInput, ctx: ExecutionContext): List[PermissionTarget] =
+        Try(URI.create(input.url)).toOption.toList.flatMap { uri =>
+            val targets = ListBuffer.empty[PermissionTarget]
+            if (!isDomainTrusted(uri, ctx)) targets += domainTarget(uri)
+            permissionTarget(input, ctx).foreach(targets += _)
+            URLRisk.assess(uri, workspaceRoot(ctx)).foreach { risk =>
+                val host = DomainTrust.canonicalHost(Option(uri.getHost).getOrElse("unknown"))
+                val key  = s"web_fetch:suspicious:$host"
+                targets += PermissionTarget(
+                    grantKey      = key,
+                    displayPath   = Some(s"Suspicious outbound URL: $host"),
+                    defaultPrefix = Some(key),
+                    kind          = PermissionTargetKind.SuspiciousURL,
+                    fullURL       = Some(uri.toString),
+                    reason        = Some(risk.reason)
+                )
+            }
+            targets.toList
+        }
+
+    /**
+     *  Resolves the workspace root used for exfiltration checks.
+     *  @param ctx  Runtime execution context.
+     *  @return     Workspace root when the session has one.
+     */
+    private def workspaceRoot(ctx: ExecutionContext): Option[java.nio.file.Path] =
+        ctx.session.rootPath.filter(_.nonEmpty).map(Paths.get(_))
+
+    /**
+     *  Reports whether this session already trusts the fetch destination.
+     *  @param uri  Requested URL.
+     *  @param ctx  Runtime execution context.
+     *  @return     `true` when the domain prompt may be skipped.
+     */
+    private def isDomainTrusted(uri: URI, ctx: ExecutionContext): Boolean =
+    {
+        val config = ctx.runtimeSettings.webFetch
+        val host   = DomainTrust.canonicalHost(Option(uri.getHost).getOrElse(""))
+        config.researchMode ||
+            config.userNamedDomains.contains(host) ||
+            DomainTrust.matchesConfigured(host, config.trustedDomains) ||
+            (config.trustPopularDomains && TrancoPopularDomains.isPopular(host))
+    }
+
+    /**
+     *  Builds the first-seen-domain permission target.
+     *  @param uri  Requested URL.
+     *  @return     Domain target with a scheme/host boundary.
+     */
+    private def domainTarget(uri: URI): PermissionTarget =
+    {
+        val scheme = Option(uri.getScheme).map(_.toLowerCase).getOrElse("https")
+        val host   = DomainTrust.canonicalHost(Option(uri.getHost).getOrElse("unknown"))
+        val key    = s"$scheme://$host/"
+        PermissionTarget(
+            grantKey      = key,
+            displayPath   = Some(host),
+            defaultPrefix = Some(key),
+            kind          = PermissionTargetKind.Domain,
+            fullURL       = Some(uri.toString)
+        )
+    }
+
+    /**
+     *  Consumes once-scoped fetch grants after a successful request.
+     *  @param input  Validated fetch input.
+     *  @param ctx    Runtime execution context.
+     */
+    private def consumeFetchGrants(input: WebFetchInput, ctx: ExecutionContext): Unit =
+    {
+        Try(URI.create(input.url)).toOption.foreach { uri =>
+            val domain = domainTarget(uri).grantKey
+            ctx.permissions.scopeStore.consumeOnce(ctx.session.id, name, domain)
+            URLRisk.assess(uri, workspaceRoot(ctx)).foreach { _ =>
+                val host = DomainTrust.canonicalHost(Option(uri.getHost).getOrElse("unknown"))
+                ctx.permissions.scopeStore.consumeOnce(ctx.session.id, name, s"web_fetch:suspicious:$host")
+            }
+        }
+    }
 
     /**
      *  Stores the full extracted text and renders the bounded inline body.

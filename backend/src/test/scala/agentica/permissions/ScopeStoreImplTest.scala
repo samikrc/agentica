@@ -69,6 +69,13 @@ class ScopeStoreImplTest extends AnyFunSuite with BeforeAndAfterEach
         assert(!store.hasGrant("s1", "files_write", "/tm"))
     }
 
+    test("domain grant covers only its scheme and host boundary") {
+        grant("s1", "web_fetch", GrantTTL.ForSession, Some("https://example.com/"))
+        assert(store.hasGrant("s1", "web_fetch", "https://example.com/"))
+        assert(!store.hasGrant("s1", "web_fetch", "https://example.com.evil/"))
+        assert(!store.hasGrant("s1", "web_fetch", "https://other.example.com/"))
+    }
+
     test("grant without a path prefix covers any path") {
         grant("s1", "files_write", GrantTTL.ForSession, None)
         assert(store.hasGrant("s1", "files_write", "/anywhere/at/all"))

@@ -13,7 +13,7 @@ class PermissionCoordinatorTest extends AnyFunSuite
         val coordinator = new PermissionCoordinator("one-shot")
         var result: PermissionCoordinator.ResolveResult = PermissionCoordinator.ResolveResult.Unknown
         val decision = coordinator.request("files_write", None, Nil, {
-            case AgentEvent.PermissionRequired(requestId, _, _, _) =>
+            case AgentEvent.PermissionRequired(requestId, _, _, _, _) =>
                 result = coordinator.resolve(requestId, granted)
             case _ => ()
         })
@@ -22,7 +22,7 @@ class PermissionCoordinatorTest extends AnyFunSuite
 
         var duplicate = PermissionCoordinator.ResolveResult.Unknown
         coordinator.request("files_write", None, Nil, {
-            case AgentEvent.PermissionRequired(requestId, _, _, _) =>
+            case AgentEvent.PermissionRequired(requestId, _, _, _, _) =>
                 assert(coordinator.resolve(requestId, granted) == PermissionCoordinator.ResolveResult.Completed)
                 duplicate = coordinator.resolve(requestId, GrantDecision.Denied)
             case _ => ()
@@ -33,7 +33,7 @@ class PermissionCoordinatorTest extends AnyFunSuite
     test("completion directly from onEvent is not lost") {
         val coordinator = new PermissionCoordinator("early")
         val decision = coordinator.request("files_write", None, Nil, {
-            case AgentEvent.PermissionRequired(requestId, _, _, _) =>
+            case AgentEvent.PermissionRequired(requestId, _, _, _, _) =>
                 coordinator.resolve(requestId, granted)
             case _ => ()
         })
@@ -50,7 +50,7 @@ class PermissionCoordinatorTest extends AnyFunSuite
         val ids = ListBuffer.empty[String]
         val decisions = List(granted, GrantDecision.Denied).map { expected =>
             coordinator.request("files_write", None, Nil, {
-                case AgentEvent.PermissionRequired(requestId, _, _, _) =>
+                case AgentEvent.PermissionRequired(requestId, _, _, _, _) =>
                     ids += requestId
                     coordinator.resolve(requestId, expected)
                 case _ => ()

@@ -93,7 +93,7 @@ class FilesReadToMarkdownTest extends AnyFunSuite
                 events += e
                 e match
                 {
-                    case AgentEvent.PermissionRequired(requestId, _, _, _) =>
+                    case AgentEvent.PermissionRequired(requestId, _, _, _, _) =>
                         decision.foreach(coordinator.resolve(requestId, _))
                     case _ => ()
                 }

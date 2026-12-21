@@ -182,8 +182,8 @@ Environment-supplied `LLM_BASE_URL` / `LLM_MODEL` are only used to seed the init
     - **Restart**: Restart conversation from any user message (deletes all subsequent messages and data)
 - **New session modal**: Name the session and optionally set a working folder. Leaving the folder blank creates a temporary workspace that expires after 7 days; fetched documents persist under its `downloads/` folder across turns.
 - **Rename session modal**: Edit the session title inline
-- **Permission modal**: When a sensitive tool needs access, choose Deny / Allow once / Allow for session / Allow always
-- **Settings modal**: Tabbed UI (General, LLM, VLM, Web Search) with theme, status line, debug mode, API mode, separate VLM configuration, and web search engine management
+- **Permission modal**: Single-target prompts emphasize session approval; multi-target web requests show independent per-target radio choices, a collapsible full URL, and OK/Cancel confirmation
+- **Settings modal**: Tabbed UI (General, LLM, VLM, Web) with theme, status line, debug mode, API mode, separate VLM configuration, trusted web domains, and web search engine management
 - **Agent Skills**: Bundled spec-compliant `SKILL.md` skills, including `skill-creator`, plus user-installed skills under the app-data `skills/` folder; see `docs/skills.md`
 - **Theme**: Light and dark modes, applied immediately and persisted
 - **Debug log viewer**: Opens `/log-viewer.html` in a new tab/window with a live WebSocket tail of `agentica.log`

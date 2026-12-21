@@ -48,6 +48,12 @@ enum GrantDecision
      *  @param pathPrefix  Optional path restriction chosen by the user.
      */
     case Granted(ttl: GrantTTL, pathPrefix: Option[String])
+    /**
+     *  User resolved each target independently.
+     *  Targets missing from `decisions`, or carrying `ttl = None`, are denied.
+     *  @param decisions  Per-target approval or denial decisions.
+     */
+    case PerTarget(decisions: List[PermissionTargetDecision])
     /** User denied the operation, or the 60-second prompt timeout elapsed. */
     case Denied
 }

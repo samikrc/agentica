@@ -31,7 +31,7 @@ import scala.collection.concurrent.TrieMap
  *  == PDFBox registration ==
  *  PDFBox 3.x does not have a global font registry.  Fonts are embedded per-document at
  *  the time a [[PDDocument]] is created.  [[DocFontLoader]] therefore keeps the raw font
- *  bytes in memory so [[PdfPageRenderer]] (Stage B) can embed them when opening a PDF that
+ *  bytes in memory so [[PDFPageRenderer]] (Stage B) can embed them when opening a PDF that
  *  references one of these families.  The `loadedFonts` map is the runtime cache.
  *
  *  == POI XSLF registration ==
