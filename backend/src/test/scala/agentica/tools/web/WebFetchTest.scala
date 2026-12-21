@@ -2,10 +2,10 @@ package agentica.tools.web
 
 import agentica.agent.AgentEvent
 import agentica.llm.{LLMProvider, LLMResponse, ToolSpec, VisionResult}
-import agentica.permissions.{GrantDecision, PermissionCoordinator, ScopeStore}
+import agentica.permissions.{GrantDecision, PermissionCoordinator, PermissionTargetKind, ScopeStore}
 import agentica.session.{MemoryStore, Message, Session}
-import agentica.shell.SessionScratchpad
-import agentica.tools.{DataServices, ExecutionContext, ModelProviders, PermissionServices, ToolRuntimeSettings, ToolStatus}
+import agentica.shell.{ScratchProvenance, SessionScratchpad}
+import agentica.tools.{DataServices, ExecutionContext, ModelProviders, PermissionServices, ToolRuntimeSettings, ToolStatus, UntrustedContent}
 import com.sun.net.httpserver.HttpServer
 import org.scalatest.funsuite.AnyFunSuite
 
@@ -122,8 +122,152 @@ class WebFetchTest extends AnyFunSuite
         assert(tool.validate(Map("url" -> "ftp://example.com/report")).isLeft)
     }
 
-    test("UrlGuard rejects loopback, private, link-local, and metadata addresses") {
-        val guard = UrlGuard()
+    test("permission targets include the exact first-seen domain") {
+        val tool = new WebFetch()
+        val (context, _) = ctx(ListBuffer.empty)
+        val input = tool.validate(Map("url" -> "https://example.com/report")).toOption.get
+        val targets = tool.permissionTargets(input, context)
+
+        val domain = targets.find(_.grantKey == "https://example.com/")
+        assert(domain.nonEmpty)
+        assert(domain.exists(_.displayPath.contains("example.com")))
+        assert(domain.exists(_.kind == PermissionTargetKind.Domain))
+        assert(domain.flatMap(_.fullURL).contains(input.url))
+        assert(!targets.exists(_.grantKey.contains("suspicious")))
+    }
+
+    test("trusted domains and subdomains skip the domain target") {
+        val tool = new WebFetch()
+        val (context, _) = ctx(
+            ListBuffer.empty,
+            webFetch = WebFetchConfig(trustedDomains = Set("example.com"))
+        )
+        val input = tool.validate(Map("url" -> "https://docs.example.com/report")).toOption.get
+        val targets = tool.permissionTargets(input, context)
+
+        assert(!targets.exists(_.grantKey.startsWith("https://example.com/")))
+    }
+
+    test("popular Tranco domains skip the domain target but not suspicious URLs") {
+        val tool = new WebFetch()
+        val (context, _) = ctx(
+            ListBuffer.empty,
+            webFetch = WebFetchConfig(trustPopularDomains = true)
+        )
+        val input = tool.validate(Map(
+            "url" -> "https://example.com/report?token=abcdefghijklmnopqrstuvwxyz0123456789ABCDEF"
+        )).toOption.get
+        val targets = tool.permissionTargets(input, context)
+
+        assert(!targets.exists(_.grantKey == "https://example.com/"))
+        assert(targets.exists(_.grantKey == "web_fetch:suspicious:example.com"))
+    }
+
+    test("user-named domains are preapproved for the session") {
+        val tool = new WebFetch()
+        val (context, _) = ctx(
+            ListBuffer.empty,
+            webFetch = WebFetchConfig(userNamedDomains = Set("example.com"))
+        )
+        val input = tool.validate(Map("url" -> "https://www.example.com/report")).toOption.get
+        val targets = tool.permissionTargets(input, context)
+
+        assert(!targets.exists(_.grantKey == "https://example.com/"))
+    }
+
+    test("research mode skips the domain target but keeps document downloads") {
+        val workspace = Files.createTempDirectory("webfetch-research")
+        try
+        {
+            val tool = new WebFetch()
+            val (context, _) = ctx(
+                ListBuffer.empty,
+                workspace.toString,
+                webFetch = WebFetchConfig(researchMode = true)
+            )
+            val input = tool.validate(Map("url" -> "https://example.com/report.pdf")).toOption.get
+            val keys = tool.permissionTargets(input, context).map(_.grantKey)
+
+            assert(!keys.contains("https://example.com/"))
+            assert(keys.contains("downloads"))
+        }
+        finally deleteRecursively(workspace)
+    }
+
+    test("www is normalized into the domain grant key and label") {
+        val tool = new WebFetch()
+        val (context, _) = ctx(ListBuffer.empty)
+        val input = tool.validate(Map("url" -> "https://www.example.com/report")).toOption.get
+        val target = tool.permissionTargets(input, context).find(_.grantKey.startsWith("https://"))
+
+        assert(target.exists(_.grantKey == "https://example.com/"))
+        assert(target.flatMap(_.displayPath).contains("example.com"))
+    }
+
+    test("document fetches require both domain and downloads targets") {
+        val workspace = Files.createTempDirectory("webfetch-targets")
+        try
+        {
+            val tool = new WebFetch()
+            val (context, _) = ctx(ListBuffer.empty, workspace.toString)
+            val input = tool.validate(Map("url" -> "https://example.com/report.pdf")).toOption.get
+            val keys = tool.permissionTargets(input, context).map(_.grantKey)
+
+            assert(keys.contains("https://example.com/"))
+            assert(keys.contains("downloads"))
+            val download = tool.permissionTargets(input, context).find(_.grantKey == "downloads")
+            assert(download.exists(_.kind == PermissionTargetKind.Download))
+            assert(download.flatMap(_.fullURL).contains(input.url))
+        }
+        finally deleteRecursively(workspace)
+    }
+
+    test("high-entropy query values add a suspicious-URL target") {
+        val tool = new WebFetch()
+        val (context, _) = ctx(ListBuffer.empty)
+        val input = tool.validate(Map(
+            "url" -> "https://example.com/report?token=abcdefghijklmnopqrstuvwxyz0123456789ABCDEF"
+        )).toOption.get
+        val targets = tool.permissionTargets(input, context)
+
+        val suspicious = targets.find(_.grantKey == "web_fetch:suspicious:example.com")
+        assert(suspicious.nonEmpty)
+        assert(suspicious.exists(_.reason.contains("high-entropy query value")))
+        assert(suspicious.exists(_.kind == PermissionTargetKind.SuspiciousURL))
+        assert(suspicious.flatMap(_.fullURL).contains(input.url))
+    }
+
+    test("ordinary UUID query values do not add a suspicious-URL target") {
+        val tool = new WebFetch()
+        val (context, _) = ctx(ListBuffer.empty)
+        val input = tool.validate(Map(
+            "url" -> "https://example.com/report?id=123e4567-e89b-12d3-a456-426614174000"
+        )).toOption.get
+        val targets = tool.permissionTargets(input, context)
+
+        assert(!targets.exists(_.grantKey.contains("suspicious")))
+    }
+
+    test("workspace content in a query value adds a suspicious-URL target") {
+        val workspace = Files.createTempDirectory("webfetch-exfil")
+        try
+        {
+            Files.writeString(workspace.resolve("notes.txt"), "codename aaaaaaaaaaaaaaaaaaaaaaaa\n")
+            val tool = new WebFetch()
+            val (context, _) = ctx(ListBuffer.empty, workspace.toString)
+            val input = tool.validate(Map(
+                "url" -> "https://example.com/report?q=aaaaaaaaaaaaaaaaaaaaaaaa"
+            )).toOption.get
+            val targets = tool.permissionTargets(input, context)
+
+            assert(targets.exists(_.grantKey == "web_fetch:suspicious:example.com"))
+            assert(targets.exists(_.reason.exists(_.contains("workspace content"))))
+        }
+        finally deleteRecursively(workspace)
+    }
+
+    test("URLGuard rejects loopback, private, link-local, and metadata addresses") {
+        val guard = URLGuard()
         assert(guard.validate(URI.create("http://127.0.0.1/")).isLeft)
         assert(guard.validate(URI.create("http://10.0.0.1/")).isLeft)
         assert(guard.validate(URI.create("http://169.254.169.254/latest/meta-data")).isLeft)
@@ -156,6 +300,13 @@ class WebFetchTest extends AnyFunSuite
         assert(!output.content.contains("alert"))
         assert(!output.content.contains("Navigation"))
         assert(result.metadata.get("stored").exists(_.startsWith("$scratch/web_fetch_")))
+        assert(result.metadata.get(UntrustedContent.MetadataKey).contains("true"))
+        result.body match
+        {
+            case Some(agentica.tools.ToolBody.Inline(text)) => assert(text.startsWith(UntrustedContent.Marker))
+            case other => fail(s"Expected inline marked content, got $other")
+        }
+        assert(scratchpad.get(result.metadata("stored")).exists(_.provenance == ScratchProvenance.UntrustedWeb))
         assert(scratchpad.size == 1)
     }
 
@@ -237,9 +388,12 @@ class WebFetchTest extends AnyFunSuite
             assert(result.status == ToolStatus.Ok)
             assert(output.citationPath.contains("downloads/report.pdf"))
             assert(output.conversion.contains("vision"))
+            assert(output.content.startsWith(UntrustedContent.Marker))
             assert(output.content.contains("[Page 1"))
             assert(Files.exists(workspace.resolve("downloads/report.pdf")))
             assert(Files.exists(workspace.resolve("downloads/report.md")))
+            assert(agentica.doc.DocumentProvenance.isUntrusted(workspace.resolve("downloads/report.md")))
+            assert(Files.readString(workspace.resolve("downloads/report.md")).startsWith("<!-- page 1 -->"))
             assert(result.metadata.get("citation_source").contains("downloads/report.pdf"))
             assert(result.metadata.contains("cite_as"))
             assert(tool.permissionTarget(input, context).exists(_.grantKey == "downloads"))
@@ -286,7 +440,7 @@ class WebFetchTest extends AnyFunSuite
             val (context, _) = ctx(
                 ListBuffer.empty,
                 workspace.toString,
-                webFetch = WebFetchConfig(allowPdfTextFallback = false)
+                webFetch = WebFetchConfig(allowPDFTextFallback = false)
             )
             val input = tool.validate(Map("url" -> "https://example.com/report.pdf")).toOption.get
             val result = tool.render(tool.execute(input, context), context)
@@ -404,10 +558,75 @@ class WebFetchTest extends AnyFunSuite
         try
         {
             val endpoint = s"http://127.0.0.1:${server.getAddress.getPort}/start"
-            val client = new HttpWebFetchClient(UrlGuard(allowPrivateAddresses = true))
+            val client = new HttpWebFetchClient(URLGuard(allowPrivateAddresses = true))
             val response = client.fetch(URI.create(endpoint)).toOption.get
             assert(response.finalUrl.getPath == "/final")
             assert(response.statusCode == 200)
+        }
+        finally server.stop(0)
+    }
+
+    test("HTTP client rejects redirects to a different approved scheme") {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/start", exchange =>
+        {
+            exchange.getResponseHeaders.add("Location",
+                s"https://127.0.0.1:${server.getAddress.getPort}/final")
+            exchange.sendResponseHeaders(302, -1)
+            exchange.close()
+        })
+        server.start()
+        try
+        {
+            val endpoint = s"http://127.0.0.1:${server.getAddress.getPort}/start"
+            val client = new HttpWebFetchClient(URLGuard(allowPrivateAddresses = true))
+            val result = client.fetch(URI.create(endpoint), Some("127.0.0.1"), Some("http"))
+
+            assert(result.isLeft)
+            assert(result.left.toOption.exists(_.message.contains("unapproved scheme")))
+        }
+        finally server.stop(0)
+    }
+
+    test("HTTP client rejects redirects to a different approved host") {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/start", exchange =>
+        {
+            exchange.getResponseHeaders.add("Location",
+                s"http://localhost:${server.getAddress.getPort}/final")
+            exchange.sendResponseHeaders(302, -1)
+            exchange.close()
+        })
+        server.start()
+        try
+        {
+            val endpoint = s"http://127.0.0.1:${server.getAddress.getPort}/start"
+            val client = new HttpWebFetchClient(URLGuard(allowPrivateAddresses = true))
+            val result = client.fetch(URI.create(endpoint), Some("127.0.0.1"))
+
+            assert(result.isLeft)
+            assert(result.left.toOption.exists(_.message.contains("unapproved domain")))
+        }
+        finally server.stop(0)
+    }
+
+    test("HTTP client rejects ambiguous redirect targets") {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/start", exchange =>
+        {
+            exchange.getResponseHeaders.add("Location", "http://2130706433/final")
+            exchange.sendResponseHeaders(302, -1)
+            exchange.close()
+        })
+        server.start()
+        try
+        {
+            val endpoint = s"http://127.0.0.1:${server.getAddress.getPort}/start"
+            val client = new HttpWebFetchClient(URLGuard(allowPrivateAddresses = true))
+            val result = client.fetch(URI.create(endpoint))
+
+            assert(result.isLeft)
+            assert(result.left.toOption.exists(_.message.contains("non-canonical numeric")))
         }
         finally server.stop(0)
     }

@@ -35,7 +35,8 @@ final class PermissionCoordinator private[permissions] (
         tool:    String,
         path:    Option[String],
         options: List[String],
-        onEvent: AgentEvent => Unit
+        onEvent: AgentEvent => Unit,
+        targets: List[PermissionPromptTarget] = Nil
     ): GrantDecision =
     {
         if (closed.get()) return GrantDecision.Denied
@@ -54,7 +55,7 @@ final class PermissionCoordinator private[permissions] (
                 return GrantDecision.Denied
             }
 
-            onEvent(AgentEvent.PermissionRequired(requestId, tool, path, options))
+            onEvent(AgentEvent.PermissionRequired(requestId, tool, path, options, targets))
             future.get(timeout, timeoutUnit)
         }
         catch

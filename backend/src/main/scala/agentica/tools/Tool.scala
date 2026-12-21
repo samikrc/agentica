@@ -2,7 +2,7 @@ package agentica.tools
 
 import agentica.agent.AgentEvent
 import agentica.llm.LLMProvider
-import agentica.permissions.{PermissionCoordinator, ScopeStore}
+import agentica.permissions.{PermissionCoordinator, PermissionTargetKind, ScopeStore}
 import agentica.session.{MemoryStore, Session}
 import agentica.shell.SessionScratchpad
 import scala.collection.immutable.ListMap
@@ -115,13 +115,25 @@ case class AgentResponse(text: String, durationMs: Long)
 
 /**
  *  The protected resource a tool call needs a permission grant for.
- *  Declared by [[Tool.permissionTarget]] and enforced by
+ *  Declared by [[Tool.permissionTargets]] and enforced by
  *  [[agentica.permissions.PermissionMiddleware]] before dispatch.
- *  @param grantKey     Key checked and recorded in [[agentica.permissions.ScopeStore]]
- *                      — e.g. an absolute file path or directory prefix the grant covers.
- *  @param displayPath  Path shown to the user in the permission prompt.
+ *  @param grantKey       Key checked and recorded in [[agentica.permissions.ScopeStore]]
+ *                        — e.g. an absolute file path or directory prefix the grant covers.
+ *  @param displayPath    Path shown to the user in the permission prompt.
+ *  @param defaultPrefix  Prefix recorded when the client does not supply one, so
+ *                        non-filesystem grants stay scoped to the approved target.
+ *  @param kind           UI-facing category used to choose copy, defaults, and warning treatment.
+ *  @param fullURL        Complete URL available behind the modal's expandable disclosure.
+ *  @param reason         Short warning reason that does not include the suspicious value.
  */
-case class PermissionTarget(grantKey: String, displayPath: Option[String])
+case class PermissionTarget(
+    grantKey:      String,
+    displayPath:   Option[String],
+    defaultPrefix: Option[String]          = None,
+    kind:          PermissionTargetKind    = PermissionTargetKind.Generic,
+    fullURL:       Option[String]          = None,
+    reason:        Option[String]          = None
+)
 
 // ─── Execution context ────────────────────────────────────────────────────────
 
@@ -251,6 +263,17 @@ trait Tool[I, O]
      *                call does not reach a protected operation.
      */
     def permissionTarget(input: I, ctx: ExecutionContext): Option[PermissionTarget] = None
+
+    /**
+     *  Declares every protected resource needing a grant for this call.
+     *  The default preserves the single-target contract of [[permissionTarget]].
+     *  Tools that need multiple independent approvals override this method.
+     *  @param input  Validated input produced by `validate`.
+     *  @param ctx    Runtime execution context.
+     *  @return       Ordered permission targets.
+     */
+    def permissionTargets(input: I, ctx: ExecutionContext): List[PermissionTarget] =
+        permissionTarget(input, ctx).toList
 
     /**
      *  Executes the tool using the validated input.

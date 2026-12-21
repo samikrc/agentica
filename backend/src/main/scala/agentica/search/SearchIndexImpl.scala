@@ -2,6 +2,7 @@ package agentica.search
 
 import agentica.observability.TraceLogger
 import java.sql.{Connection, PreparedStatement, ResultSet}
+import scala.util.control.NonFatal
 
 /**
  *  JDBC-backed [[SearchIndex]] over SQLite FTS5.
@@ -76,7 +77,7 @@ class SearchIndexImpl(conn: () => Connection) extends SearchIndex
         }
         catch
         {
-            case t: Throwable =>
+            case NonFatal(t) =>
                 available = false
                 TraceLogger.warn("-", "search_index_unavailable",
                     Map("error" -> String.valueOf(t.getMessage)))
@@ -211,7 +212,7 @@ class SearchIndexImpl(conn: () => Connection) extends SearchIndex
             }
             catch
             {
-                case t: Throwable =>
+                case NonFatal(t) =>
                     c.rollback()
                     throw t
             }
@@ -270,7 +271,7 @@ class SearchIndexImpl(conn: () => Connection) extends SearchIndex
             }
             catch
             {
-                case t: Throwable =>
+                case NonFatal(t) =>
                     c.rollback()
                     throw t
             }
@@ -486,7 +487,7 @@ class SearchIndexImpl(conn: () => Connection) extends SearchIndex
             }
             catch
             {
-                case t: Throwable =>
+                case NonFatal(t) =>
                     c.rollback()
                     throw t
             }
@@ -594,7 +595,7 @@ class SearchIndexImpl(conn: () => Connection) extends SearchIndex
             }
             catch
             {
-                case t: Throwable =>
+                case NonFatal(t) =>
                     c.rollback()
                     throw t
             }

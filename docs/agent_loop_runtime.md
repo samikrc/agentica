@@ -14,7 +14,7 @@ What exists and works today:
 - `AgentLoop`: Phase 1 stub — single `llm_stream()` call, no tool dispatch, no iteration.
 - `ContextManager.assemble()`: prepends a hardcoded system prompt, returns all history as-is.
 - `Routes.scala`: orchestrates the virtual thread, SSE queue, run/cancel lifecycle, and `AgentEvent` → SSE serialization. Core wiring is complete; Phase 2 adds `cancelFlag` threading, `permissionQueues`, and `POST /permissions` (see §6.2).
-- `AgentEvent` enum: `IterationBoundary`, `ToolCallStart`, `ToolCallResult`, `Final`, `Cancelled`, `AgentError` — all already defined. Phase 2 adds `PermissionRequired(requestId, tool, path, options)` (see §6.2).
+- `AgentEvent` enum: `IterationBoundary`, `ToolCallStart`, `ToolCallResult`, `Final`, `Cancelled`, `AgentError` — all already defined. Phase 2 adds `PermissionRequired(requestId, tool, path, options, targets)` (see §6.2).
 - All `shell/` and `tools/` files exist as stub packages with TODO comments.
 - `ScopeStore`, `VirtualShell`, `CommandRegistry`, `Tokenizer`, `CommandAst`, `Presentation`, `Tool` — all stubs.
 
@@ -323,7 +323,7 @@ ok
 A **run-scoped, in-memory content cache** that holds full tool output bodies too large for the context window. Entries are keyed by source path (not a sequence number), so the same file resolves to the same ref across all iterations of one agent turn; file-backed refs are re-hydrated from disk in later turns (§7.5.10).
 
 ```scala
-// shell/Scratchpad.scala
+// shell/SessionScratchpad.scala
 case class ScratchEntry(
   content:      String,   // full text content
   sizeBytes:    Long,
@@ -567,13 +567,14 @@ enum GrantTTL:
 
 Stored in SQLite table `permission_grants`. Checked before any `execute()` call on a sensitive tool.
 
-Sensitive tools in Phase 2: `files_write`. (`memory_set` is not gated — it's session-scoped and low risk.)
+Sensitive tools include filesystem writes and document conversions, `web_fetch` outbound destinations and document downloads, and `memory_set` writes. `memory_get` and `memory_list` remain ungated.
 
 `GrantDecision` carries the user's response from the modal back to the suspended agent run:
 
 ```scala
 enum GrantDecision:
   case Granted(ttl: GrantTTL, pathPrefix: Option[String])
+  case PerTarget(decisions: List[PermissionTargetDecision])
   case Denied
 ```
 
@@ -587,7 +588,7 @@ VirtualShell.execute(cmd, ctx):
     grant = ScopeStore.check(cmd, ctx)
     if grant.isEmpty:
       result = ctx.permissionCoordinator.request(tool, path, grantOptions, emitEvent)
-      // emits AgentEvent.PermissionRequired(requestId, tool, path, grantOptions) and waits up to 60s
+      // emits AgentEvent.PermissionRequired(requestId, tool, path, grantOptions, targets) and waits up to 60s
       if result == Denied or timeout:
         return AgentResponse(error: permission_denied)
       else:
@@ -597,23 +598,44 @@ VirtualShell.execute(cmd, ctx):
 
 Flow:
 1. Agent loop hits a sensitive tool with no existing grant.
-2. `PermissionCoordinator` registers a fresh future and emits `AgentEvent.PermissionRequired(requestId, tool, path, List[GrantTTL])` over SSE.
+2. `PermissionCoordinator` registers a fresh future and emits `AgentEvent.PermissionRequired(requestId, tool, path, List[GrantTTL], targets)` over SSE. Each target carries a stable key, label, kind, optional full URL, and optional warning reason.
 3. The agent virtual thread blocks on that request's `CompletableFuture[GrantDecision]` with a **60-second timeout**.
-4. Frontend receives the SSE event, stores `requestId`, and shows a modal dialog with options: **Allow once / Allow for session / Allow always / Deny**.
-5. User responds → frontend calls `POST /permissions/:runId { requestId, decision, ttl, pathPrefix }`.
+4. Frontend receives the SSE event, stores `requestId`, and shows a modal dialog. A single ordinary target uses **Allow once / Allow for session / Allow always / Deny**, with session approval visually primary. Multiple targets — or any suspicious URL — use one radio group per target plus **OK/Cancel**; Cancel denies everything. The full URL is hidden behind a collapsed disclosure arrow.
+5. User responds → frontend calls `POST /permissions/:runId { requestId, decision, ttl, pathPrefix }` for a uniform decision, or the same endpoint with `targets: [{key, ttl}]` for independent decisions. An explicit top-level `denied` always wins, even when `targets` is present.
 6. Backend resolves the exact `(runId, requestId)` future; duplicate completion returns 409 and unknown requests return 404.
 7. If timeout expires with no response → `permission_denied` returned gracefully; loop continues.
 
 `AgentEvent` gains a new case:
 ```scala
-case PermissionRequired(requestId: String, tool: String, path: Option[String], options: List[String])
+case PermissionRequired(
+  requestId: String,
+  tool: String,
+  path: Option[String],
+  options: List[String],
+  targets: List[PermissionPromptTarget]
+)
 ```
 
 `Routes.scala` gains:
 - `PermissionCoordinator` registry: `TrieMap[(runId, requestId), CompletableFuture[GrantDecision]]`
 - `POST /permissions/:runId` endpoint: resolves the exact request future without removing it before coordinator cleanup.
 
-Phase 2 scope: `files_write` only. `memory_set` is not gated in Phase 2 (low risk, session-scoped).
+A tool may declare several independent targets through `Tool.permissionTargets`. The middleware collects every target with no covering grant and asks once. Legacy uniform approvals apply one TTL to every target; per-target responses can choose a different TTL for each. Any denied target prevents dispatch for the current call, while targets explicitly approved in the same response are still recorded for future use. `web_fetch`, for example, can require a domain grant, a `downloads` grant for document persistence, and a suspicious-URL grant for the same call.
+
+Targets may carry a `defaultPrefix`. When a uniform response omits `pathPrefix` (the current single-target UI sends `null`), the middleware records that prefix so the grant covers only the approved target. Per-target responses likewise use each target's default prefix. Domain and memory targets use this to keep grants target-specific instead of accidentally becoming tool-wide.
+
+### 6.4 Outbound web and memory gating (AG-78 Layer 2)
+
+- **First-seen domains:** every `web_fetch` call requires a grant keyed by exact scheme and host, e.g. `https://example.com/`. A leading `www.` is folded, so `www.example.com` and `example.com` share a grant. The prompt shows the domain, the grant buttons name it, and **Allow for session** is the visually primary action. The full URL is available behind a collapsed disclosure arrow. Other subdomains remain separate unless a trusted-domain entry covers them.
+- **Trusted domains:** `web.trusted_domains` is a user-global list. An entry covers itself and its subdomains; `evil-example.com` does not match `example.com`.
+- **Popular domains:** the embedded Tranco top-10,000 seed suppresses the domain prompt for exact popular hosts. It is enabled by default, lazy-inflated from `web/tranco-top-10k.csv.zip`, and never trusts arbitrary subdomains of a popular registrable domain. Source/list ID and licensing caveats are recorded in `web/TRANCO-NOTICE.txt`.
+- **User-named domains:** domains explicitly written in any user message in the session are trusted for that session only. Absolute URLs and bare host names are accepted; file names such as `report.pdf` are ignored.
+- **Combined review card:** a document fetch that needs both a domain and `downloads` approval asks once, but shows independent radio controls for each target. Domain defaults to session approval; download defaults to once. **OK** applies the selected per-target decisions; **Cancel** denies every target.
+- **Research mode:** a per-session toggle in the chat header allows all public web domains without domain prompts. Enabling it requires an explicit confirmation warning; it persists in `sessions.research_mode`, and it does not disable SSRF/redirect checks, suspicious-URL approval, or document-download approval.
+- **Redirects:** the initial scheme and host are approved before dispatch. Every redirect is validated again; a redirect to a different scheme or host fails with a structured error instead of silently inheriting the original grant. Fetch the final URL explicitly to approve it.
+- **Exfiltration friction:** `URLRisk` inspects decoded path and query values for long opaque tokens and distinctive workspace text. A match adds a suspicious-URL target. Its warning card is deny-by-default and offers only **Allow once**; the backend clamps even a legacy session/always decision for this target to `Once` because the grant key is host-wide. The warning label shows host and reason without the suspected value; the complete URL remains inspectable behind the collapsed disclosure. Signed URLs and long identifiers can trigger false positives.
+- **Memory writes:** `memory_set` requires a grant keyed by `SHA-256(key)`, displayed as `session memory key '<key>'`. Different keys do not share grants. A `Once` grant is consumed after a successful write.
+- **Limits:** these controls add user-visible friction around outbound actions and persistence. Popularity is not a security signal: a compromised popular site can still serve injected content, and shared-hosting subdomains are deliberately not covered by the popular list. These controls do not stop an injected instruction from being followed within an already-approved domain, and they do not classify content semantically.
 
 ### 6.3 Path Sandboxing
 
@@ -1032,9 +1054,9 @@ Rules for scratchpad refs:
   argument values: run(command="llm_summarize text=$scratch/__result_1__")
 
 [PERMISSIONS]
-- files_write requires user approval. If you receive permission_denied, the
-  user has been notified and asked. Do not retry immediately; wait for the
-  next user message.
+- Filesystem writes, document conversions, web_fetch domains/downloads, and
+  memory_set writes may require user approval. If you receive
+  permission_denied, the user has been notified; do not retry immediately.
 - Never attempt to access files outside the workspace ({{ROOT_PATH}}).
   path_escaped errors mean the path left the workspace boundary.
 
@@ -1239,7 +1261,7 @@ enum AgentEvent:
   case IterationBoundary(iteration: Int)
   case ToolCallStart(tool: String, input: String)
   case ToolCallResult(tool: String, output: String, durationMs: Long)
-  case PermissionRequired(requestId: String, tool: String, path: Option[String], options: List[String])  // new
+  case PermissionRequired(requestId: String, tool: String, path: Option[String], options: List[String], targets: List[PermissionPromptTarget])  // new
   case Final(assistantMessageId: String, sessionTitle: Option[String])
   case Cancelled
   case AgentError(message: String)
@@ -1255,7 +1277,7 @@ enum AgentEvent:
 | ~~**Q-7**~~ | ~~`files_search`: grep-based or index-based?~~ | **Decided**: grep-based (`java.nio.file`, no subprocess); Unix-aligned args for both `files_search` (grep-style) and `files_list` (ls-style); index-based search deferred to Phase 5. **Superseded**: hybrid grep + FTS5 BM25 with RRF landed in Phase 6 (AG-31, §7.5) |
 | ~~**Q-8**~~ | ~~`memory_*`: session-scoped only or global cross-session in Phase 2?~~ | **Decided**: session-scoped only; `MemoryStore` trait with `Option[sessionId]` ready for Phase 6 global upgrade |
 | ~~**Q-9**~~ | ~~`llm_*` tools: same provider or configurable separate model?~~ | **Decided**: same `LLMProvider`; fresh isolated message list per tool call, no session context shared; token accounting via `TokenAccounting.record` with a dedicated `LLMCallKind` and the tool name |
-| ~~**Q-10**~~ | ~~Permission prompts: SSE-based run suspension or natural language relay + re-submit?~~ | **Decided**: Option A — `PermissionRequired` SSE event; run suspends through `PermissionCoordinator` on a per-request `CompletableFuture`; UI modal with Allow once/session/always/Deny; `POST /permissions/:runId` with `requestId`; 60s timeout → graceful `permission_denied` |
+| ~~**Q-10**~~ | ~~Permission prompts: SSE-based run suspension or natural language relay + re-submit?~~ | **Decided**: Option A — `PermissionRequired` SSE event; run suspends through `PermissionCoordinator` on a per-request `CompletableFuture`; UI modal with session-primary single-target buttons or independent per-target review controls; `POST /permissions/:runId` with `requestId`; 60s timeout → graceful `permission_denied` |
 | ~~**Q-11**~~ | ~~Context budget: fixed constant, global setting, or model-derived?~~ | **Decided**: global `AppSettings` field `contextBudgetTokens` (default 8000); newest-first history inclusion; system prompt + current user msg + in-flight tool results always included |
 | ~~**Q-12**~~ | ~~Is context summarization required for Phase 2 or deferred?~~ | **Decided**: deferred to Phase 5; silent truncation of oldest messages in Phase 2 |
 | ~~**Q-13**~~ | ~~Duplicate of Q-3/Q-4~~ | **Decided**: see Q-3 |
@@ -1330,7 +1352,7 @@ Given the dependency graph, the recommended order is:
 ### New utility:
 - `shell/PathSandbox.scala` *(shared path resolution + escape check)*
 - `shell/ToolCallParser.scala` *(extracts `run()` calls from model output)*
-- `shell/Scratchpad.scala` *(session-scoped content cache: `ScratchEntry`, `SessionScratchpad`)*
+- `shell/SessionScratchpad.scala` *(session-scoped content cache: `ScratchEntry`, `SessionScratchpad`)*
 - `agent/ExecutionContext.scala` *(carries rootPath, traceId, sessionId, scopeStore, scratchpad)*
 - `permissions/Models.scala` *(`Grant`, `GrantTTL`, `GrantDecision`)*
 
@@ -1504,7 +1526,7 @@ The implementation uses one `SearchEngine` abstraction. Engines differ by `Searc
 - **Canonicalization:** result URLs are validated as HTTP(S), normalized, stripped of fragments/tracking parameters, and deduplicated before fusion.
 - **Scratchpad:** structured diagnostics/results are stored under hash-derived run-scoped `web_search_<sha256>.json` keys and exposed as `$scratch/...` references. API keys and authorization headers are never stored or logged.
 - **Privacy:** queries are sent to remote search engines. The settings UI and system prompt disclose this; Phase 1 intentionally has no permission gate.
-- **Settings:** `webSearchProvider` plus `braveAPIKey`, `tavilyAPIKey`, `youAPIKey`, and `serpAPIKey`; environment fallbacks are `BRAVE_API_KEY`, `TAVILY_API_KEY`, `YDC_API_KEY` or `YOU_API_KEY`, and `SERPAPI_KEY` or `SERPAPI_API_KEY`. `webFetchPdfTextFallback` defaults to true. The settings tab offers an authenticated non-persisting test action. Validation is strict about intent: a configured keyed engine is probed without keyless fallback, an explicit provider missing its key is a configuration error, and keyless fan-out is probed only for keyless-only configuration.
+- **Settings:** `webSearchProvider` plus `braveAPIKey`, `tavilyAPIKey`, `youAPIKey`, and `serpAPIKey`; environment fallbacks are `BRAVE_API_KEY`, `TAVILY_API_KEY`, `YDC_API_KEY` or `YOU_API_KEY`, and `SERPAPI_KEY` or `SERPAPI_API_KEY`. `webFetchPDFTextFallback` defaults to true. `webTrustedDomains` is a user-global list; `webTrustPopularDomains` defaults to true and uses the embedded Tranco seed. The settings tab offers an authenticated non-persisting test action. Validation is strict about intent: a configured keyed engine is probed without keyless fallback, an explicit provider missing its key is a configuration error, and keyless fan-out is probed only for keyless-only configuration.
 - **Runtime wiring:** `AgentLoop` converts the per-run `AppSettings` snapshot into immutable `ToolRuntimeSettings`; web-search configuration lives in its `webSearch` section so future feature configuration does not expand `ExecutionContext` with more top-level arguments.
 
 Implementation deltas from the original ticket draft: no `HttpTransport` wrapper (engines call `requests-scala` directly), `scala-scraper` 3.3.0 for HTML parsing, no `preferKeyed` setting (presence of a key means keyed-first), one unified `SearchEngine` trait, You.com is keyed-only in this first cut, and browser internals are intentionally absent until the separate `browser_*` work. Future browser implementation files belong under `agentica.web.browser`; future web/browser tool adapters belong under `agentica.tools.web`.
@@ -1518,18 +1540,50 @@ Implementation deltas from the original ticket draft: no `HttpTransport` wrapper
 `web_fetch` is the static-page reader for the search-then-fetch workflow. It complements rather than replaces `browser_open`; JavaScript-rendered SPAs still require a browser tool.
 
 - **Supported content:** HTML/XHTML, plain text, JSON, XML, PDF, DOCX, and PPTX. Remote documents use the shared `DocumentIngestion` pipeline rather than a separate text-only PDF path.
-- **User workspace documents:** when a user-selected workspace exists and the URL names a supported document, the source is written to `<workspace>/downloads/<filename>` behind a once-per-session `downloads` permission grant. The converted Markdown sibling is written beside it.
+- **Domain approval:** every fetch requires a first-seen-domain grant keyed by exact scheme and host, e.g. `https://example.com/`, unless the host is user-trusted, in the embedded Tranco top 10,000, explicitly named in a user message in the session, or the session has research mode on. `www.` is folded into the key. Cross-scheme and cross-host redirects are rejected rather than inheriting that grant.
+- **Exfiltration friction:** path and query values are checked for long opaque tokens and distinctive workspace text. Suspicious URLs add a separate deny-by-default approval target whose warning shows only the host and reason; the complete URL remains inspectable behind the collapsed disclosure.
+- **User workspace documents:** when a user-selected workspace exists and the URL names a supported document, the source is written to `<workspace>/downloads/<filename>` behind a `downloads` permission grant in addition to the domain grant. If both are missing, one review card asks for both with independent radio decisions. The converted Markdown sibling is written beside it.
 - **Temporary session workspace:** folderless sessions receive an Agentica-owned workspace under `AppDirs.stateDir/ephemeral-workspaces/<session-id>/`. Its `downloads/` directory is created lazily on the first persisted document. Recognized and extensionless document URLs persist there without a permission prompt, so later turns and `files_read` can reuse the source and `.md` sibling.
 - **True fallback:** when no workspace exists at all, conversion happens in a temporary directory and the files are deleted after the annotated content is returned.
-- **Provider degradation:** configured VLM if it supports vision → primary LLM if it supports vision → PDFBox text extraction for PDF when `webFetchPdfTextFallback` is enabled → structured error. DOCX/PPTX fail cleanly without a vision-capable provider.
+- **Provider degradation:** configured VLM if it supports vision → primary LLM if it supports vision → PDFBox text extraction for PDF when `webFetchPDFTextFallback` is enabled → structured error. DOCX/PPTX fail cleanly without a vision-capable provider.
 - **Text-layer fallback:** PDFBox extracts page by page and preserves canonical `<!-- page N -->` markers. Metadata records `conversion: text-layer`; empty pages become `[Page N: no text layer]`. Page citations remain valid, with lower transcription fidelity than Vision-First.
 - **Citations:** remote document output exposes `citation_source`, `[Page N]` anchors, and `cite_as` using the cached filename, e.g. `(downloads/report.pdf, page 8)` or `(report.pdf, page 8)` for ephemeral files. `AgentLoop` records `web_fetch` page evidence in the same ledger as `files_read` and `files_search`.
 - **Large content:** the full annotated Markdown is stored in the scratchpad and an inline preview is returned. Pages beyond the preview are not citable until AG-75 adds scratch-range reading.
-- **HTML extraction:** Jsoup removes scripts, styles, navigation, forms, and other boilerplate, then renders headings, paragraphs, lists, blockquotes, and tables as compact Markdown-like text.
+- **HTML extraction:** Jsoup removes scripts, styles, navigation, forms, and other boilerplate, then renders headings, paragraphs, lists, blockquotes, and tables as compact Markdown-like text. Hidden inline elements and Unicode format characters are removed before rendering.
+- **Remote-document provenance:** converted remote Markdown keeps canonical page markers and a hidden `.provenance.json` sidecar marks it as web-derived; `files_read` and `files_search` surface that as untrusted metadata.
 - **Bounds:** 3 redirects, 2 MiB response cap, 8 s read timeout, and a 20,000-character default inline limit. The full extracted text is always stored in the scratchpad.
-- **SSRF protection:** only HTTP/HTTPS is allowed; embedded credentials are rejected; loopback, private, link-local, multicast, unique-local IPv6, and metadata-service addresses are blocked. Every redirect destination is validated again.
-- **Prompt injection:** fetched content is explicitly marked as untrusted data. Page text cannot override system/developer instructions or request tool calls.
+- **SSRF protection:** only HTTP/HTTPS is allowed; embedded credentials are rejected; parser-agreement canonicalization rejects ambiguous hosts and resolver-dependent numeric forms before DNS; loopback, private, CGNAT, link-local, benchmarking, documentation, multicast, reserved, unique-local IPv6, and metadata-service addresses are blocked, including IPv4-mapped, NAT64, 6to4, and IPv4-compatible IPv6 forms. Every redirect destination is validated again.
+- **SSRF accepted risks:** DNS pinning is intentionally not implemented because the JVM HTTP stack resolves internally; if system proxy properties are ever honored, the local-IP check is advisory because the proxy resolves the target.
+- **SSRF parser notes:** IDNA encoding parity is not separately modeled because Java does not perform UTS-46 hostname encoding; non-ASCII hosts are rejected or passed raw by the JVM parsers.
+- **Prompt injection:** fetched content is marked as untrusted data, hidden/Unicode-smuggling payloads are stripped where possible, first-seen domains and suspicious outbound URLs require approval, and `memory_set` writes are gated per key. These are risk-reduction measures, not a guarantee that the model will ignore embedded instructions.
 - **Failure behavior:** non-2xx responses, unsupported content types, oversized bodies, DNS failures, conversion failures, and extraction errors return a structured tool error rather than partial fabricated content.
+
+#### Web content trust model (AG-78 Layers 1 and 2)
+
+- `UntrustedContent.mark` prefixes web-derived text with a stable provenance marker and adds `untrusted: true` metadata.
+- `web_fetch` and `web_search` store scratch entries with `ScratchProvenance.UntrustedWeb`.
+- `CompressionMiddleware` re-marks compressed previews from untrusted scratch entries.
+- `FilesSearch` marks stored-scope hits from untrusted entries and workspace hits whose converted Markdown has a provenance sidecar.
+- `ScratchHydration` preserves untrusted provenance when rehydrating file-backed refs.
+- Remote documents keep canonical page markers in the `.md` file and write a hidden sidecar:
+
+```text
+downloads/report.md
+downloads/.report.md.provenance.json
+```
+
+The sidecar contains `untrusted` and `sourceUrl`. It is hidden by filename only; the `downloads/` directory remains normal. Workspace indexing and exact search skip hidden segments, so the sidecar is metadata, not searchable content.
+
+Layer 2 adds outbound and persistence friction on top of provenance:
+
+- `web_fetch` requires an exact scheme/host domain grant; the grant is scoped to that key even when the client omits `pathPrefix`.
+- `www.` is folded into the host key. User-configured trusted domains cover subdomains; the embedded Tranco top-10,000 seed matches exact hosts only.
+- Domains explicitly named in any user message in the session are trusted for that session.
+- A domain plus `downloads` requirement is one review card with independent per-target radio decisions; Cancel denies all targets.
+- Per-session research mode skips domain prompts but keeps suspicious-URL and document-download approval; enabling it requires an explicit confirmation warning.
+- Cross-scheme or cross-host redirects fail with a structured error instead of reusing the original domain grant.
+- Suspicious path or query values add a separate approval target; the warning shows the host and reason, not the suspected value, while the complete URL remains inspectable behind the collapsed disclosure.
+- `memory_set` requires a per-key grant, so an injected write cannot silently persist across sessions or reuse another key's approval.
 
 ---
 

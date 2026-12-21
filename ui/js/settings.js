@@ -17,7 +17,9 @@ const Settings = (() => {
     tavilyAPIKey: '',
     youAPIKey: '',
     serpAPIKey: '',
-    webFetchPdfTextFallback: true
+    webFetchPDFTextFallback: true,
+    webTrustedDomains: [],
+    webTrustPopularDomains: true
   };
 
   const btnSettings = document.getElementById('btn-settings');
@@ -52,7 +54,9 @@ const Settings = (() => {
   const tavilyAPIKeyInput       = document.getElementById('settings-tavily-api-key');
   const youAPIKeyInput          = document.getElementById('settings-you-api-key');
   const serpAPIKeyInput         = document.getElementById('settings-serpapi-api-key');
-  const webFetchPdfTextFallbackCheckbox = document.getElementById('settings-web-fetch-pdf-text-fallback');
+  const webFetchPDFTextFallbackCheckbox = document.getElementById('settings-web-fetch-pdf-text-fallback');
+  const webTrustPopularCheckbox = document.getElementById('settings-web-trust-popular');
+  const webTrustedDomainsInput  = document.getElementById('settings-web-trusted-domains');
   const btnTestWebSearch        = document.getElementById('settings-test-web-search');
   const webSearchTestResult     = document.getElementById('settings-web-search-test-result');
 
@@ -90,7 +94,9 @@ const Settings = (() => {
       tavilyAPIKey: settings?.tavilyAPIKey ?? '',
       youAPIKey: settings?.youAPIKey ?? '',
       serpAPIKey: settings?.serpAPIKey ?? '',
-      webFetchPdfTextFallback: settings?.webFetchPdfTextFallback !== false
+      webFetchPDFTextFallback: settings?.webFetchPDFTextFallback !== false,
+      webTrustedDomains: Array.isArray(settings?.webTrustedDomains) ? settings.webTrustedDomains : [],
+      webTrustPopularDomains: settings?.webTrustPopularDomains !== false
     };
     document.documentElement.dataset.theme = _settings.theme;
 
@@ -118,7 +124,9 @@ const Settings = (() => {
     if (tavilyAPIKeyInput) tavilyAPIKeyInput.value = _settings.tavilyAPIKey;
     if (youAPIKeyInput) youAPIKeyInput.value = _settings.youAPIKey;
     if (serpAPIKeyInput) serpAPIKeyInput.value = _settings.serpAPIKey;
-    if (webFetchPdfTextFallbackCheckbox) webFetchPdfTextFallbackCheckbox.checked = _settings.webFetchPdfTextFallback;
+    if (webFetchPDFTextFallbackCheckbox) webFetchPDFTextFallbackCheckbox.checked = _settings.webFetchPDFTextFallback;
+    if (webTrustPopularCheckbox) webTrustPopularCheckbox.checked = _settings.webTrustPopularDomains;
+    if (webTrustedDomainsInput) webTrustedDomainsInput.value = _settings.webTrustedDomains.join('\n');
 
     // Debug
     if (debugModeCheckbox) debugModeCheckbox.checked = _settings.debugMode;
@@ -170,7 +178,9 @@ const Settings = (() => {
     if (tavilyAPIKeyInput) tavilyAPIKeyInput.value = _settings.tavilyAPIKey;
     if (youAPIKeyInput) youAPIKeyInput.value = _settings.youAPIKey;
     if (serpAPIKeyInput) serpAPIKeyInput.value = _settings.serpAPIKey;
-    if (webFetchPdfTextFallbackCheckbox) webFetchPdfTextFallbackCheckbox.checked = _settings.webFetchPdfTextFallback;
+    if (webFetchPDFTextFallbackCheckbox) webFetchPDFTextFallbackCheckbox.checked = _settings.webFetchPDFTextFallback;
+    if (webTrustPopularCheckbox) webTrustPopularCheckbox.checked = _settings.webTrustPopularDomains;
+    if (webTrustedDomainsInput) webTrustedDomainsInput.value = _settings.webTrustedDomains.join('\n');
     if (webSearchTestResult) webSearchTestResult.textContent = '';
     // Debug
     if (debugModeCheckbox) debugModeCheckbox.checked = _settings.debugMode;
@@ -239,7 +249,11 @@ const Settings = (() => {
       tavilyAPIKey: tavilyAPIKeyInput ? tavilyAPIKeyInput.value.trim() : '',
       youAPIKey: youAPIKeyInput ? youAPIKeyInput.value.trim() : '',
       serpAPIKey: serpAPIKeyInput ? serpAPIKeyInput.value.trim() : '',
-      webFetchPdfTextFallback: webFetchPdfTextFallbackCheckbox ? webFetchPdfTextFallbackCheckbox.checked : true
+      webFetchPDFTextFallback: webFetchPDFTextFallbackCheckbox ? webFetchPDFTextFallbackCheckbox.checked : true,
+      webTrustedDomains: webTrustedDomainsInput
+        ? webTrustedDomainsInput.value.split(/[\n,]/).map(value => value.trim()).filter(Boolean)
+        : [],
+      webTrustPopularDomains: webTrustPopularCheckbox ? webTrustPopularCheckbox.checked : true
     };
   }
 

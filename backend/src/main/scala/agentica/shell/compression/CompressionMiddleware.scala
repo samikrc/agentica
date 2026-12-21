@@ -1,8 +1,8 @@
 package agentica.shell.compression
 
 import agentica.observability.TraceLogger
-import agentica.shell.{Presentation, ScratchEntry, ToolCall, ToolMiddleware}
-import agentica.tools.{ToolBody, ToolResult, ToolStatus}
+import agentica.shell.{Presentation, ScratchEntry, ScratchProvenance, ToolCall, ToolMiddleware}
+import agentica.tools.{ToolBody, ToolResult, ToolStatus, UntrustedContent}
 import scala.collection.immutable.ListMap
 
 /**
@@ -61,6 +61,9 @@ class CompressionMiddleware(
                         Compressors.first(compressors, entry.content, query) match
                         {
                             case Some((compressed, kind)) if compressed.length <= Presentation.BODY_BUDGET_CHARS =>
+                                val body = if (entry.provenance == ScratchProvenance.UntrustedWeb)
+                                    UntrustedContent.mark(compressed, entry.sourcePath)
+                                else compressed
                                 TraceLogger.info(call.ctx.traceId, "result_compressed",
                                     Map("tool" -> call.cmd.fullName, "type" -> kind,
                                         "from" -> entry.content.length.toString, "to" -> compressed.length.toString))
@@ -69,7 +72,7 @@ class CompressionMiddleware(
                                         "compressed" -> s"$kind: ${entry.content.length} → ${compressed.length} chars",
                                         "stored"     -> ref,
                                         "hint"       -> s"compressed view — full original stored at $ref"),
-                                    body = Some(ToolBody.Inline(compressed)))
+                                    body = Some(ToolBody.Inline(body)))
                             case _ => result
                         }
                 }
@@ -79,8 +82,10 @@ class CompressionMiddleware(
                 Compressors.first(compressors, text, query) match
                 {
                     case Some((compressed, kind)) if compressed.length <= (text.length * (1 - MinReductionRatio)).toInt =>
+                        val untrusted = result.metadata.get(UntrustedContent.MetadataKey).contains("true")
                         val ref = result.metadata.getOrElse("stored",
-                            storeOriginal(call, text))
+                            storeOriginal(call, text, untrusted))
+                        val body = if (untrusted) UntrustedContent.mark(compressed, call.cmd.fullName) else compressed
                         TraceLogger.info(call.ctx.traceId, "result_compressed",
                             Map("tool" -> call.cmd.fullName, "type" -> kind,
                                 "from" -> text.length.toString, "to" -> compressed.length.toString))
@@ -89,7 +94,7 @@ class CompressionMiddleware(
                                 "compressed" -> s"$kind: ${text.length} → ${compressed.length} chars",
                                 "stored"     -> ref,
                                 "hint"       -> s"compressed view — full original stored at $ref"),
-                            body = Some(ToolBody.Inline(compressed)))
+                            body = Some(ToolBody.Inline(body)))
                     case _ => result
                 }
 
@@ -101,11 +106,12 @@ class CompressionMiddleware(
      *  Stores an inline body the producing tool did not already store, so the
      *  compressed view keeps a recovery handle.
      *
-     *  @param call  The dispatched call carrying the session scratchpad.
-     *  @param text  Original body text.
-     *  @return      The `$scratch/` ref of the stored entry.
+     *  @param call        The dispatched call carrying the session scratchpad.
+     *  @param text        Original body text.
+     *  @param untrusted   Whether the original came from web-derived content.
+     *  @return            The `$scratch/` ref of the stored entry.
      */
-    private def storeOriginal(call: ToolCall, text: String): String =
+    private def storeOriginal(call: ToolCall, text: String, untrusted: Boolean): String =
     {
         val key = call.ctx.data.scratchpad.nextComputedKey()
         val now = System.currentTimeMillis()
@@ -115,7 +121,8 @@ class CompressionMiddleware(
             lineCount    = text.count(_ == '\n') + 1,
             sourcePath   = key,
             lastModified = now,
-            storedAt     = now
+            storedAt     = now,
+            provenance   = if (untrusted) ScratchProvenance.UntrustedWeb else ScratchProvenance.Trusted
         ))
     }
 }

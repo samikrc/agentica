@@ -1,8 +1,9 @@
 package agentica.tools.web
 
 import agentica.agent.AgentEvent
-import agentica.doc.{DocumentFormat, DocumentIngestion, DocumentIngestionContext, DocumentIngestionErrorKind, PageAttribution, PageVisionTranscriber}
-import agentica.tools.{ExecutionContext, PermissionTarget}
+import agentica.doc.{DocumentFormat, DocumentIngestion, DocumentIngestionContext, DocumentIngestionErrorKind, DocumentProvenance, PageAttribution, PageVisionTranscriber}
+import agentica.permissions.PermissionTargetKind
+import agentica.tools.{ExecutionContext, PermissionTarget, UntrustedContent}
 import agentica.workspace.WorkspaceKind
 
 import java.net.URI
@@ -82,7 +83,13 @@ object RemoteDocumentIngestion
         if (ctx.session.rootPath.nonEmpty &&
             !WorkspaceKind.isEphemeral(ctx.session.workspaceKind) &&
             hasDocumentExtension(url)) {
-            Some(PermissionTarget(grantKey = "downloads", displayPath = Some("downloads")))
+            Some(PermissionTarget(
+                grantKey      = "downloads",
+                displayPath   = Some("downloads"),
+                defaultPrefix = Some("downloads"),
+                kind          = PermissionTargetKind.Download,
+                fullURL       = Some(url.toString)
+            ))
         }
         else None
 
@@ -148,7 +155,7 @@ object RemoteDocumentIngestion
                         path                 = sourcePath,
                         format               = format,
                         enrichImages         = true,
-                        allowPdfTextFallback = ctx.runtimeSettings.webFetch.allowPdfTextFallback,
+                        allowPDFTextFallback = ctx.runtimeSettings.webFetch.allowPDFTextFallback,
                         context              = DocumentIngestionContext(
                             toolName        = "web_fetch",
                             llmProvider     = ctx.models.llm,
@@ -176,12 +183,14 @@ object RemoteDocumentIngestion
                     Left(WebFetchFailure(errorMessage(error.kind, error.message)))
                 case Right((markdown, pageCount, conversion)) =>
                     if (cachedMarkdown.isEmpty) Files.writeString(markdownPath, markdown, StandardCharsets.UTF_8)
+                    DocumentProvenance.markUntrusted(markdownPath, response.finalUrl.toString)
                     val workspacePath =
                         if (ephemeral) None
                         else Some(Paths.get(ctx.session.rootPath.get).toAbsolutePath.normalize()
                             .relativize(sourcePath.toAbsolutePath.normalize()).toString.replace('\\', '/'))
                     val citationPath = workspacePath.getOrElse(filename)
-                    val content = PageAttribution.annotate(markdown, citationPath).getOrElse(markdown)
+                    val annotated = PageAttribution.annotate(markdown, citationPath).getOrElse(markdown)
+                    val content = UntrustedContent.mark(annotated, response.finalUrl.toString)
                     if (workspace.nonEmpty && !ephemeralSession) {
                         ctx.permissions.scopeStore.consumeOnce(ctx.session.id, "web_fetch", "downloads")
                     }

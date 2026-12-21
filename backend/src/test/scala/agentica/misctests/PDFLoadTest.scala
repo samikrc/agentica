@@ -10,7 +10,7 @@ import org.apache.pdfbox.pdmodel.PDDocument
  */
 object PDFLoadTest
 {
-    val PdfPath: String =
+    val PDFPath: String =
         getClass.getResource("/eval/IT Support Analyst - India.pdf").toURI.getPath
 
     /** Runs the standalone PDF loading diagnostic. */
@@ -18,9 +18,9 @@ object PDFLoadTest
     {
         println(s"java.awt.headless = ${System.getProperty("java.awt.headless")}")
         println(s"log4j-api on classpath: ${classOf[org.apache.logging.log4j.LogManager].getProtectionDomain.getCodeSource.getLocation}")
-        println(s"Loading PDF: $PdfPath")
+        println(s"Loading PDF: $PDFPath")
 
-        val document: PDDocument = Loader.loadPDF(new java.io.File(PdfPath))
+        val document: PDDocument = Loader.loadPDF(new java.io.File(PDFPath))
         try
         {
             val pageCount = document.getNumberOfPages

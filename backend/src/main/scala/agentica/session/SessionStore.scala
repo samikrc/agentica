@@ -42,7 +42,8 @@ class SessionStore(private val dbm: DBManager)
                     model            TEXT NOT NULL,
                     root_path        TEXT,
                     last_response_id TEXT,
-                    workspace_kind   TEXT NOT NULL DEFAULT 'user'
+                    workspace_kind   TEXT NOT NULL DEFAULT 'user',
+                    research_mode    INTEGER NOT NULL DEFAULT 0
                 )
             """)
         }
@@ -80,7 +81,8 @@ class SessionStore(private val dbm: DBManager)
                 _.model          := session.model,
                 _.rootPath       := session.rootPath,
                 _.lastResponseId := session.lastResponseId,
-                _.workspaceKind  := session.workspaceKind
+                _.workspaceKind  := session.workspaceKind,
+                _.researchMode   := session.researchMode
             ))
         }
         session
@@ -98,6 +100,19 @@ class SessionStore(private val dbm: DBManager)
                 _.rootPath      := rootPath,
                 _.workspaceKind := WorkspaceKind.normalize(workspaceKind),
                 _.updatedAt     := Instant.now().toString
+            ))
+        }
+
+    /**
+     *  Updates the per-session research-mode flag.
+     *  @param id      Session identifier.
+     *  @param enabled Whether all public web domains are allowed without domain prompts.
+     */
+    def updateResearchMode(id: String, enabled: Boolean): Unit =
+        dbm.withDb { db =>
+            db.run(SessionRow.update(_.id === id).set(
+                _.researchMode := (if (enabled) 1 else 0),
+                _.updatedAt    := Instant.now().toString
             ))
         }
 

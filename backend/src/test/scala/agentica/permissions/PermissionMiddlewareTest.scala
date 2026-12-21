@@ -20,7 +20,8 @@ class PermissionMiddlewareTest extends AnyFunSuite
 {
 
     /** Tool stub whose `permissionTarget` may be fixed to a sensitive target; records usage. */
-    private class GatedTool(sensitive: Boolean) extends Tool[Map[String, String], String]
+    private class GatedTool(sensitive: Boolean, extraTargets: List[PermissionTarget] = Nil)
+        extends Tool[Map[String, String], String]
     {
         var executeCalls = 0
         var targetCalls  = 0
@@ -43,6 +44,9 @@ class PermissionMiddlewareTest extends AnyFunSuite
             else None
         }
 
+        override def permissionTargets(input: Map[String, String], ctx: ExecutionContext): List[PermissionTarget] =
+            permissionTarget(input, ctx).toList ++ extraTargets
+
         def execute(input: Map[String, String], ctx: ExecutionContext): String =
         {
             executeCalls += 1
@@ -56,9 +60,20 @@ class PermissionMiddlewareTest extends AnyFunSuite
     private class GrantableStore(granted: Boolean) extends ScopeStore
     {
         var addGrantCalls = 0
-        def hasGrant(sessionId: String, toolName: String, resolvedPath: String): Boolean = granted
+        var lastDecision  = Option.empty[GrantDecision.Granted]
+        val decisions     = ListBuffer.empty[GrantDecision.Granted]
+        val checked       = ListBuffer.empty[String]
+        def hasGrant(sessionId: String, toolName: String, resolvedPath: String): Boolean =
+        {
+            checked += resolvedPath
+            granted
+        }
         def addGrant(sessionId: String, toolName: String, decision: GrantDecision.Granted): Unit =
+        {
             addGrantCalls += 1
+            lastDecision = Some(decision)
+            decisions += decision
+        }
         def consumeOnce(sessionId: String, toolName: String, resolvedPath: String): Unit = ()
         def deleteForSession(sessionId: String): Unit = ()
     }
@@ -94,7 +109,7 @@ class PermissionMiddlewareTest extends AnyFunSuite
                 events += e
                 e match
                 {
-                    case AgentEvent.PermissionRequired(requestId, _, _, _) =>
+                    case AgentEvent.PermissionRequired(requestId, _, _, _, _) =>
                         decision.foreach(coordinator.resolve(requestId, _))
                     case _ => ()
                 }
@@ -175,6 +190,161 @@ class PermissionMiddlewareTest extends AnyFunSuite
         assert(tool.executeCalls == 1)
         assert(tool.targetCalls == 1, "permissionTarget is still consulted; its None means ungated")
         assert(events.collect { case e: AgentEvent.PermissionRequired => e }.isEmpty)
+    }
+
+    test("multiple targets are checked in declaration order") {
+        val extra = PermissionTarget(grantKey = "grant://second", displayPath = Some("second/path"))
+        val tool  = new GatedTool(sensitive = true, extraTargets = List(extra))
+        val reg   = new CommandRegistry()
+        reg.register(tool)
+        val shell       = new VirtualShell(reg)
+        val store       = GrantableStore(granted = true)
+        val coordinator = new PermissionCoordinator("run-multitarget")
+        val events      = ListBuffer.empty[AgentEvent]
+
+        shell.executeNative("test_gated", "{}", ctx(store, coordinator, events, None))
+
+        assert(tool.executeCalls == 1)
+        assert(store.checked.toList == List("grant://key", "grant://second"))
+        assert(events.collect { case e: AgentEvent.PermissionRequired => e }.isEmpty)
+    }
+
+    test("target default prefix scopes a grant when the client omits one") {
+        val extra = PermissionTarget(
+            grantKey      = "grant://second",
+            displayPath   = Some("second/path"),
+            defaultPrefix = Some("grant://second")
+        )
+        val tool = new GatedTool(sensitive = true, extraTargets = List(extra))
+        val reg  = new CommandRegistry()
+        reg.register(tool)
+        val shell       = new VirtualShell(reg)
+        val store       = GrantableStore(granted = false)
+        val coordinator = new PermissionCoordinator("run-default-prefix")
+        val events      = ListBuffer.empty[AgentEvent]
+
+        shell.executeNative("test_gated", "{}",
+            ctx(store, coordinator, events,
+                Some(GrantDecision.Granted(GrantTTL.ForSession, None))))
+
+        assert(store.addGrantCalls == 2)
+        assert(store.lastDecision.flatMap(_.pathPrefix).contains("grant://second"))
+        val prompts = events.collect { case e: AgentEvent.PermissionRequired => e }
+        assert(prompts.length == 1)
+        assert(prompts.head.path.contains("target/path + second/path"))
+        assert(prompts.head.targets.map(_.key) == List("grant://key", "grant://second"))
+        assert(prompts.head.targets.map(_.label) == List("target/path", "second/path"))
+    }
+
+    test("one decision grants every missing target") {
+        val extra = PermissionTarget(grantKey = "grant://second", displayPath = Some("second/path"))
+        val tool  = new GatedTool(sensitive = true, extraTargets = List(extra))
+        val reg   = new CommandRegistry()
+        reg.register(tool)
+        val shell       = new VirtualShell(reg)
+        val store       = GrantableStore(granted = false)
+        val coordinator = new PermissionCoordinator("run-combined-grant")
+        val events      = ListBuffer.empty[AgentEvent]
+
+        val (_, resp) = shell.executeNative("test_gated", "{}",
+            ctx(store, coordinator, events,
+                Some(GrantDecision.Granted(GrantTTL.Once, None))))
+
+        assert(!resp.text.contains("error:"))
+        assert(store.addGrantCalls == 2)
+        assert(tool.executeCalls == 1)
+    }
+
+    test("per-target decisions apply independent TTLs") {
+        val extra = PermissionTarget(grantKey = "grant://second", displayPath = Some("second/path"))
+        val tool  = new GatedTool(sensitive = true, extraTargets = List(extra))
+        val reg   = new CommandRegistry()
+        reg.register(tool)
+        val shell       = new VirtualShell(reg)
+        val store       = GrantableStore(granted = false)
+        val coordinator = new PermissionCoordinator("run-pertarget-grant")
+        val events      = ListBuffer.empty[AgentEvent]
+
+        val (_, resp) = shell.executeNative("test_gated", "{}",
+            ctx(store, coordinator, events,
+                Some(GrantDecision.PerTarget(List(
+                    PermissionTargetDecision("grant://key", Some(GrantTTL.ForSession)),
+                    PermissionTargetDecision("grant://second", Some(GrantTTL.Once))
+                )))))
+
+        assert(!resp.text.contains("error:"))
+        assert(store.decisions.map(_.ttl).toList == List(GrantTTL.ForSession, GrantTTL.Once))
+        assert(tool.executeCalls == 1)
+    }
+
+    test("per-target denial skips dispatch but preserves explicitly approved grants") {
+        val extra = PermissionTarget(grantKey = "grant://second", displayPath = Some("second/path"))
+        val tool  = new GatedTool(sensitive = true, extraTargets = List(extra))
+        val reg   = new CommandRegistry()
+        reg.register(tool)
+        val shell       = new VirtualShell(reg)
+        val store       = GrantableStore(granted = false)
+        val coordinator = new PermissionCoordinator("run-pertarget-denial")
+        val events      = ListBuffer.empty[AgentEvent]
+
+        val (_, resp) = shell.executeNative("test_gated", "{}",
+            ctx(store, coordinator, events,
+                Some(GrantDecision.PerTarget(List(
+                    PermissionTargetDecision("grant://key", Some(GrantTTL.ForSession)),
+                    PermissionTargetDecision("grant://second", None)
+                )))))
+
+        assert(resp.text.contains("error: permission_denied"))
+        assert(resp.text.contains("second/path"))
+        assert(store.addGrantCalls == 1)
+        assert(store.decisions.map(_.ttl).toList == List(GrantTTL.ForSession))
+        assert(tool.executeCalls == 0)
+    }
+
+    test("suspicious URL grants are constrained to once even when always is returned") {
+        val suspicious = PermissionTarget(
+            grantKey      = "web_fetch:suspicious:example.com",
+            displayPath   = Some("suspicious outbound URL: example.com"),
+            defaultPrefix = Some("web_fetch:suspicious:example.com"),
+            kind          = PermissionTargetKind.SuspiciousURL,
+            fullURL       = Some("https://example.com/report?token=opaque"),
+            reason        = Some("high-entropy query value")
+        )
+        val tool = new GatedTool(sensitive = false, extraTargets = List(suspicious))
+        val reg  = new CommandRegistry()
+        reg.register(tool)
+        val shell       = new VirtualShell(reg)
+        val store       = GrantableStore(granted = false)
+        val coordinator = new PermissionCoordinator("run-suspicious-once")
+        val events      = ListBuffer.empty[AgentEvent]
+
+        shell.executeNative("test_gated", "{}",
+            ctx(store, coordinator, events,
+                Some(GrantDecision.Granted(GrantTTL.Always, None))))
+
+        assert(store.decisions.map(_.ttl).toList == List(GrantTTL.Once))
+        val prompt = events.collectFirst { case e: AgentEvent.PermissionRequired => e }.get
+        assert(prompt.targets.head.kind == PermissionTargetKind.SuspiciousURL)
+        assert(prompt.targets.head.fullURL.contains("https://example.com/report?token=opaque"))
+        assert(prompt.targets.head.reason.contains("high-entropy query value"))
+    }
+
+    test("denial on combined targets skips dispatch") {
+        val extra = PermissionTarget(grantKey = "grant://second", displayPath = Some("second/path"))
+        val tool  = new GatedTool(sensitive = true, extraTargets = List(extra))
+        val reg   = new CommandRegistry()
+        reg.register(tool)
+        val shell       = new VirtualShell(reg)
+        val store       = GrantableStore(granted = false)
+        val coordinator = new PermissionCoordinator("run-multitarget-denied")
+        val events      = ListBuffer.empty[AgentEvent]
+
+        val (_, resp) = shell.executeNative("test_gated", "{}",
+            ctx(store, coordinator, events, Some(GrantDecision.Denied)))
+
+        assert(resp.text.contains("error: permission_denied"))
+        assert(store.checked.toList == List("grant://key", "grant://second"))
+        assert(tool.executeCalls == 0)
     }
 
     test("permissionTarget is not consulted when arguments fail validation") {

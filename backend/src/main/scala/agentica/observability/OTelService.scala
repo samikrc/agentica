@@ -9,6 +9,7 @@ import io.opentelemetry.sdk.resources.Resource
 import io.opentelemetry.sdk.trace.SdkTracerProvider
 import io.opentelemetry.sdk.trace.`export`.BatchSpanProcessor
 import java.time.Duration
+import scala.util.control.NonFatal
 
 /**
  *  Env-gated access to an OpenTelemetry [[Tracer]] for dev-time span export.
@@ -79,7 +80,7 @@ object OTelService
 
         sys.addShutdownHook {
             try tracerProvider.close()
-            catch { case _: Throwable => () }
+            catch { case NonFatal(_) => () }
         }
 
         TraceLogger.info("-", "otlp_tracer_initialized", Map("endpoint" -> endpoint))
@@ -100,7 +101,7 @@ object OTelService
                 try createProvider(endpoint).get("agentica")
                 catch
                 {
-                    case ex: Throwable =>
+                    case NonFatal(ex) =>
                         TraceLogger.warn("-", "otlp_tracer_init_failed", Map("error" -> ex.getMessage))
                         OpenTelemetry.noop().getTracer("agentica")
                 }

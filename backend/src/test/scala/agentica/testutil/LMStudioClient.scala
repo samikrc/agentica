@@ -2,6 +2,7 @@ package agentica.testutil
 
 import java.net.URI
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
+import scala.util.control.NonFatal
 
 /**
  *  Thin client for LM Studio's local model-management endpoints.
@@ -20,7 +21,7 @@ object LMStudioClient
      */
     def isLocal(serverURL: String): Boolean =
     {
-        val host = try { URI.create(serverURL).getHost } catch { case _: Throwable => "" }
+        val host = try { URI.create(serverURL).getHost } catch { case NonFatal(_) => "" }
         host != null && (
             host.startsWith("192.") ||
             host.startsWith("172.") ||
@@ -55,7 +56,7 @@ object LMStudioClient
         }
         catch
         {
-            case t: Throwable =>
+            case NonFatal(t) =>
                 println(s"  [unload] no-op (${t.getClass.getSimpleName}: ${t.getMessage})")
         }
     }
@@ -103,7 +104,7 @@ object LMStudioClient
         }
         catch
         {
-            case t: Throwable =>
+            case NonFatal(t) =>
                 println(s"  [unload-all] no-op (${t.getClass.getSimpleName}: ${t.getMessage})")
         }
     }

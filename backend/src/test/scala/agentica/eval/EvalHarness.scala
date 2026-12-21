@@ -23,6 +23,7 @@ import java.util.UUID
 import java.util.concurrent.{TimeUnit, TimeoutException}
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
 import scala.collection.mutable
+import scala.util.control.NonFatal
 
 /**
  *  Configuration for one evaluated (LLM, VLM) pair.
@@ -1402,7 +1403,7 @@ object EvalHarness
                 val (actual, thoughts) = splitAnswer
                 val (toolCalls, toolCounts) = capturedTools
                 TurnResult(actual, thoughts, toolCalls, toolCounts, AnswerStatus.Timeout, traceId = traceId)
-            case t: Throwable =>
+            case NonFatal(t) =>
                 log(s"Agent turn ERROR traceId=$traceId ${t.getClass.getSimpleName}: ${t.getMessage}")
                 future.cancel(true)
                 permissionCoordinator.close()
@@ -1607,11 +1608,11 @@ object EvalHarness
         }
         catch
         {
-            case t: Throwable if isTimeoutCause(t) =>
+            case NonFatal(t) if isTimeoutCause(t) =>
                 log(s"Judge call TIMEOUT after ${timeoutMs}ms; cancelling worker")
                 future.cancel(true)
                 (None, "Judge call timed out", JudgeStatus.JudgeTimeout)
-            case t: Throwable =>
+            case NonFatal(t) =>
                 log(s"Judge call ERROR attempt=$attempt ${t.getClass.getSimpleName}: ${t.getMessage}")
                 future.cancel(true)
                 (None, s"Judge error: ${t.getClass.getSimpleName}: ${t.getMessage}", JudgeStatus.JudgeError)
@@ -1665,7 +1666,7 @@ object EvalHarness
         }
         catch
         {
-            case t: Throwable =>
+            case NonFatal(t) =>
                 JudgeResult(None, s"Failed to parse judge response: ${t.getMessage}. Raw: $text")
         }
     }
@@ -2362,7 +2363,7 @@ object EvalHarness
                     }
                     catch
                     {
-                        case t: Throwable =>
+                        case NonFatal(t) =>
                             val status = if (isTimeoutCause(t)) SweepStatus.FailedTimeout else SweepStatus.FailedError
                             val msg    = s"${t.getClass.getSimpleName}: ${t.getMessage}"
                             log(s"ERROR judging ${bundle.label}/${sessionType.label}: $msg")
@@ -2373,7 +2374,7 @@ object EvalHarness
             }
             catch
             {
-                case t: Throwable =>
+                case NonFatal(t) =>
                     val status = if (isTimeoutCause(t)) SweepStatus.FailedTimeout else SweepStatus.FailedError
                     val msg    = s"${t.getClass.getSimpleName}: ${t.getMessage}"
                     log(s"ERROR for ${bundle.label}: $msg")
@@ -2591,7 +2592,7 @@ object EvalHarness
                 log(s"$label TIMEOUT after ${timeoutMs}ms; cancelling worker")
                 future.cancel(true)
                 throw new TimeoutException(s"$label exceeded ${timeoutMs}ms")
-            case t: Throwable =>
+            case NonFatal(t) =>
                 log(s"$label ERROR ${t.getClass.getSimpleName}: ${t.getMessage}")
                 future.cancel(true)
                 throw t

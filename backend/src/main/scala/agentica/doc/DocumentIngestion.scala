@@ -110,7 +110,7 @@ object DocumentIngestion
      *  @param path                  Absolute source document path.
      *  @param format                Source format.
      *  @param enrichImages          Whether to run vision transcription; false produces stub Markdown.
-     *  @param allowPdfTextFallback  Whether PDF may use the PDFBox text-layer fallback.
+     *  @param allowPDFTextFallback  Whether PDF may use the PDFBox text-layer fallback.
      *  @param context               Runtime collaborators.
      *  @return                      Converted document or a classified failure.
      */
@@ -118,7 +118,7 @@ object DocumentIngestion
         path: Path,
         format: DocumentFormat,
         enrichImages: Boolean,
-        allowPdfTextFallback: Boolean,
+        allowPDFTextFallback: Boolean,
         context: DocumentIngestionContext
     ): Either[DocumentIngestionError, IngestedDocument] =
     {
@@ -189,7 +189,7 @@ object DocumentIngestion
                         conversion  = DocumentConversion.Vision,
                         visionModel = Some(visionProvider.modelName)
                     ))
-                case None if format == DocumentFormat.PDF && allowPdfTextFallback =>
+                case None if format == DocumentFormat.PDF && allowPDFTextFallback =>
                     val pageCount = PDFPageRenderer.pageCount(path)
                     pdfTextLayer(path, pageCount).map { markdown =>
                         IngestedDocument(

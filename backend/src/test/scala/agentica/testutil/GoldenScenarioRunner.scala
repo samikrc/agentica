@@ -151,7 +151,7 @@ class GoldenScenarioRunner(scenarioPath: Path, workspaceFiles: Map[String, Strin
             tokenAccounting    = accounting,
             virtualShell       = virtualShell,
             initialSettings    = settings,
-            scopeStore         = ScopeStore.Empty,
+            scopeStore         = GoldenScenarioRunner.allowAllScopeStore,
             memoryStore        = MemoryStore.Empty,
             sessionStore       = new SessionStore()
         )
@@ -322,5 +322,18 @@ class GoldenScenarioRunner(scenarioPath: Path, workspaceFiles: Map[String, Strin
             Files.deleteIfExists(path)
         }
         deleteRecursively(tempDir)
+    }
+}
+
+/** Shared test doubles for golden scenario replays. */
+object GoldenScenarioRunner
+{
+    /** Scope store that treats every gated resource as pre-approved. */
+    val allowAllScopeStore: ScopeStore = new ScopeStore
+    {
+        def hasGrant(sessionId: String, toolName: String, resolvedPath: String): Boolean = true
+        def addGrant(sessionId: String, toolName: String, decision: GrantDecision.Granted): Unit = ()
+        def consumeOnce(sessionId: String, toolName: String, resolvedPath: String): Unit = ()
+        def deleteForSession(sessionId: String): Unit = ()
     }
 }

@@ -1,6 +1,9 @@
 package agentica.shell
 
+import agentica.doc.DocumentProvenance
+import agentica.tools.UntrustedContent
 import java.nio.file.Files
+import scala.util.control.NonFatal
 
 /**
  *  Re-hydrates file-backed scratch refs by re-reading the workspace file.
@@ -44,14 +47,17 @@ object ScratchHydration
                         lineCount    = content.count(_ == '\n') + 1,
                         sourcePath   = key,
                         lastModified = Files.getLastModifiedTime(path).toMillis,
-                        storedAt     = now
+                        storedAt     = now,
+                        provenance   = if (UntrustedContent.isMarked(content) || DocumentProvenance.isUntrusted(path))
+                                           ScratchProvenance.UntrustedWeb
+                                       else ScratchProvenance.Trusted
                     )
                     scratchpad.store(key, entry)
                     Some(entry)
                 }
                 catch
                 {
-                    case _: Throwable => None
+                    case NonFatal(_) => None
                 }
             }
     }

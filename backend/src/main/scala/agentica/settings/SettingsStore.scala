@@ -46,7 +46,9 @@ object APIMode
  *  @param tavilyAPIKey         Tavily Search API key (empty means use `TAVILY_API_KEY` when present).
  *  @param youAPIKey            You.com Search API key (empty means use `YDC_API_KEY`/`YOU_API_KEY` when present).
  *  @param serpAPIKey           SerpApi API key (empty means use `SERPAPI_KEY`/`SERPAPI_API_KEY` when present).
- *  @param webFetchPdfTextFallback  Allow PDFBox text-layer fallback when no vision-capable provider exists.
+ *  @param webFetchPDFTextFallback  Allow PDFBox text-layer fallback when no vision-capable provider exists.
+ *  @param webTrustedDomains        User-configured domains that skip the first-seen-domain prompt.
+ *  @param webTrustPopularDomains   Whether the embedded Tranco top-10,000 seed suppresses domain prompts.
  */
 case class AppSettings(
     theme:                String  = "light",
@@ -68,7 +70,9 @@ case class AppSettings(
     tavilyAPIKey:         String  = "",
     youAPIKey:            String  = "",
     serpAPIKey:           String  = "",
-    webFetchPdfTextFallback: Boolean = true
+    webFetchPDFTextFallback: Boolean = true,
+    webTrustedDomains:    List[String] = Nil,
+    webTrustPopularDomains: Boolean = true
 )
 
 object AppSettings:
@@ -148,7 +152,9 @@ class SettingsStore(path: Path)
                 "tavilyAPIKey"        -> ujson.Str(normalized.tavilyAPIKey),
                 "youAPIKey"           -> ujson.Str(normalized.youAPIKey),
                 "serpAPIKey"          -> ujson.Str(normalized.serpAPIKey),
-                "webFetchPdfTextFallback" -> ujson.Bool(normalized.webFetchPdfTextFallback)
+                "webFetchPDFTextFallback" -> ujson.Bool(normalized.webFetchPDFTextFallback),
+                "webTrustedDomains"   -> ujson.Arr(normalized.webTrustedDomains.map(ujson.Str(_))*),
+                "webTrustPopularDomains" -> ujson.Bool(normalized.webTrustPopularDomains)
             )
             Files.createDirectories(path.getParent)
             Files.writeString(
@@ -184,7 +190,11 @@ class SettingsStore(path: Path)
             braveAPIKey = settings.braveAPIKey.trim,
             tavilyAPIKey = settings.tavilyAPIKey.trim,
             youAPIKey = settings.youAPIKey.trim,
-            serpAPIKey = settings.serpAPIKey.trim
+            serpAPIKey = settings.serpAPIKey.trim,
+            webTrustedDomains = settings.webTrustedDomains
+                .map(_.trim.toLowerCase)
+                .filter(_.nonEmpty)
+                .distinct
         )
     }
 }

@@ -5,6 +5,18 @@ import java.util.concurrent.atomic.AtomicInteger
 import scala.collection.mutable
 
 /**
+ *  Trust provenance for one scratchpad entry.
+ */
+enum ScratchProvenance
+{
+    /** Content came from a local or otherwise trusted source. */
+    case Trusted
+
+    /** Content came from the public web and must be treated as data. */
+    case UntrustedWeb
+}
+
+/**
  *  A single entry stored in the [[SessionScratchpad]].
  *
  *  @param content       Full text content of the stored output.
@@ -14,6 +26,7 @@ import scala.collection.mutable
  *  @param lastModified  File's `lastModifiedTime` (epoch ms) at the moment of storage.
  *                       Used by [[SessionScratchpad.isStale]] to detect file changes.
  *  @param storedAt      `System.currentTimeMillis` at storage time; used for LRU eviction ordering.
+ *  @param provenance    Trust provenance for re-entry rendering.
  */
 case class ScratchEntry(
     content:      String,
@@ -21,7 +34,8 @@ case class ScratchEntry(
     lineCount:    Int,
     sourcePath:   String,
     lastModified: Long,
-    storedAt:     Long
+    storedAt:     Long,
+    provenance:   ScratchProvenance = ScratchProvenance.Trusted
 )
 
 /**

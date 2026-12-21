@@ -5,6 +5,7 @@
 
 const Chat = (() => {
   let _sessionId    = null;
+  let _session      = null;
   let _activeStream = null;
   let _activeRunId  = null;
 
@@ -14,9 +15,11 @@ const Chat = (() => {
   const titleEl    = document.getElementById('chat-title');
   const pathEl     = document.getElementById('chat-path');
   const createdEl  = document.getElementById('chat-created');
+  const researchBtn = document.getElementById('btn-research-mode');
 
   function setSession(session) {
     _sessionId = session?.id ?? null;
+    _session   = session ?? null;
     updateHeader(session);
     messagesEl.innerHTML = '';
     inputEl.disabled     = !session;
@@ -30,7 +33,41 @@ const Chat = (() => {
     const workspaceLabel = session?.workspaceKind === 'ephemeral' ? 'Temporary workspace' : 'Working folder';
     pathEl.textContent   = session?.rootPath ? `${workspaceLabel}: ${session.rootPath}` : '';
     createdEl.textContent = session ? `Created: ${formatSessionTime(session.createdAt)}` : '';
+    if (researchBtn) {
+      const enabled = !!session?.researchMode;
+      researchBtn.disabled = !session;
+      researchBtn.classList.toggle('active', enabled);
+      researchBtn.textContent = `Research mode: ${enabled ? 'on' : 'off'}`;
+      researchBtn.title = enabled
+        ? 'All public web domains are allowed for this session; document downloads and suspicious URLs still prompt'
+        : 'Allow all public web domains for this session; document downloads and suspicious URLs still prompt';
+    }
   }
+
+  researchBtn?.addEventListener('click', async () => {
+    if (!_sessionId || !_session) return;
+    const enabling = !_session.researchMode;
+    if (enabling && !confirm(
+      'Research mode skips first-seen-domain prompts for this session.\n\n' +
+      'Document downloads and suspicious outbound URLs will still require approval.\n\n' +
+      'Enable research mode?'
+    )) return;
+
+    researchBtn.disabled = true;
+    try {
+      const updated = await Api.post(`/sessions/${_sessionId}/research-mode`, {
+        enabled: enabling
+      });
+      _session = updated;
+      updateHeader(updated);
+      Sessions.setSession(updated, false);
+    } catch (err) {
+      console.error('Failed to toggle research mode:', err);
+      alert(`Failed to update research mode: ${err.message}`);
+    } finally {
+      researchBtn.disabled = !_session;
+    }
+  });
 
   function formatSessionTime(value) {
     if (!value) return '';

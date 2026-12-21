@@ -192,7 +192,7 @@ object FilesReadPDFToMarkdown extends Tool[FilesReadPDFToMarkdownInput, FilesRea
                 path                 = resolved,
                 format               = DocumentFormat.PDF,
                 enrichImages         = input.enrichImages,
-                allowPdfTextFallback = false,
+                allowPDFTextFallback = false,
                 context              = DocumentIngestionContext(
                     toolName        = name,
                     llmProvider     = ctx.models.llm,

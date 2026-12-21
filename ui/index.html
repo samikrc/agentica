@@ -38,6 +38,7 @@
             <span id="chat-path"></span>
             <span id="chat-created"></span>
           </div>
+          <button id="btn-research-mode" type="button" title="Allow all public web domains for this session">Research mode: off</button>
         </div>
 
         <div id="messages"></div>
@@ -59,7 +60,7 @@
         <button type="button" class="settings-tab active" data-tab="general">General</button>
         <button type="button" class="settings-tab" data-tab="llm">LLM</button>
         <button type="button" class="settings-tab" data-tab="vlm">VLM</button>
-        <button type="button" class="settings-tab" data-tab="websearch">Web Search</button>
+        <button type="button" class="settings-tab" data-tab="websearch">Web</button>
       </div>
       <form id="settings-form">
         <!-- General tab -->
@@ -135,6 +136,13 @@
             <input type="checkbox" id="settings-web-fetch-pdf-text-fallback" style="width:auto" />
             Allow PDF text-layer fallback when no vision-capable model is configured
           </label>
+          <label style="display:flex;align-items:center;gap:8px;margin-top:12px">
+            <input type="checkbox" id="settings-web-trust-popular" style="width:auto" />
+            Trust popular sites (Tranco top 10,000) without a first-seen-domain prompt
+          </label>
+          <label for="settings-web-trusted-domains" style="margin-top:12px">Trusted web domains</label>
+          <textarea id="settings-web-trusted-domains" rows="4" placeholder="sec.gov&#10;arxiv.org&#10;docs.python.org"></textarea>
+          <p class="settings-hint">One domain per line or comma-separated. Subdomains are included. These domains skip the first-seen-domain prompt; downloads and suspicious URLs still require approval.</p>
           <button type="button" id="settings-test-web-search" style="align-self:flex-start;margin-top:12px">Test and save</button>
           <p class="settings-hint" id="settings-web-search-test-result"></p>
         </div>
@@ -186,22 +194,31 @@
   <div id="permission-modal">
     <div class="modal-box">
       <h2>Permission Required</h2>
-      <p id="permission-message">A tool is requesting access to a file.</p>
+      <p id="permission-message">A tool is requesting access.</p>
       <div id="permission-details">
         <div class="permission-detail-row">
           <span class="permission-label">Tool:</span>
           <span id="permission-tool" class="permission-value"></span>
         </div>
-        <div class="permission-detail-row">
-          <span class="permission-label">Path:</span>
+        <div class="permission-detail-row" id="permission-target-row">
+          <span class="permission-label">Target:</span>
           <span id="permission-path" class="permission-value"></span>
         </div>
+        <details id="permission-url-details" class="permission-url-details permission-hidden">
+          <summary>Full URL</summary>
+          <div id="permission-url" class="permission-url"></div>
+        </details>
+        <div id="permission-target-list" class="permission-target-list"></div>
       </div>
       <div id="permission-actions">
         <button type="button" class="permission-btn permission-deny" id="btn-permission-deny">Deny</button>
         <button type="button" class="permission-btn permission-allow" id="btn-permission-once">Allow once</button>
-        <button type="button" class="permission-btn permission-allow" id="btn-permission-session">Allow for session</button>
-        <button type="button" class="permission-btn permission-allow permission-primary" id="btn-permission-always">Allow always</button>
+        <button type="button" class="permission-btn permission-allow permission-primary" id="btn-permission-session">Allow for session</button>
+        <button type="button" class="permission-btn permission-allow" id="btn-permission-always">Allow always</button>
+      </div>
+      <div id="permission-review-actions" class="permission-hidden">
+        <button type="button" class="permission-btn permission-deny" id="btn-permission-cancel">Cancel</button>
+        <button type="button" class="permission-btn permission-primary" id="btn-permission-ok">OK</button>
       </div>
     </div>
   </div>

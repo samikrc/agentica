@@ -1,8 +1,8 @@
 package agentica.tools.web
 
 import agentica.agent.AgentEvent
-import agentica.shell.{Presentation, ScratchEntry}
-import agentica.tools.{ArgError, ArgSpec, CommandSchema, ErrorCode, ExecutionContext, Tool, ToolBody, ToolResult, ToolStatus}
+import agentica.shell.{Presentation, ScratchEntry, ScratchProvenance}
+import agentica.tools.{ArgError, ArgSpec, CommandSchema, ErrorCode, ExecutionContext, Tool, ToolBody, ToolResult, ToolStatus, UntrustedContent}
 import agentica.web.search.{EngineHealth, SearchAttempt, SearchCoordinator, SearchDomain, SearchEngineOutcome, SearchResponse}
 
 import java.security.MessageDigest
@@ -299,6 +299,7 @@ class WebSearch(coordinator: SearchCoordinator = new SearchCoordinator()) extend
             "maxResults"     -> output.maxResults,
             "domain"         -> nullable(output.domain),
             "timestamp"      -> Instant.ofEpochMilli(timestampMs).toString,
+            "untrusted"      -> true,
             "servingEngine"  -> nullable(response.servingEngine),
             "fallbackReason" -> nullable(response.fallbackReason),
             "results"        -> response.results.map(result => ujson.Obj(
@@ -331,7 +332,8 @@ class WebSearch(coordinator: SearchCoordinator = new SearchCoordinator()) extend
             lineCount    = json.count(_ == '\n') + 1,
             sourcePath   = key,
             lastModified = timestampMs,
-            storedAt     = timestampMs
+            storedAt     = timestampMs,
+            provenance   = ScratchProvenance.UntrustedWeb
         )
         (key, ctx.data.scratchpad.store(key, entry), entry)
     }
@@ -346,12 +348,13 @@ class WebSearch(coordinator: SearchCoordinator = new SearchCoordinator()) extend
         if (response.results.isEmpty) "No web results found."
         else
         {
-            response.results.zipWithIndex.map { case (result, index) =>
+            val results = response.results.zipWithIndex.map { case (result, index) =>
                 val lines = ListBuffer(s"${index + 1}. ${result.title}")
                 lines += s"   URL: ${result.url}"
                 if (result.snippet.nonEmpty) lines += s"   Snippet: ${result.snippet}"
                 lines.toList.mkString("\n")
             }.mkString("\n")
+            UntrustedContent.mark(results, "web_search")
         }
     }
 
@@ -383,7 +386,8 @@ class WebSearch(coordinator: SearchCoordinator = new SearchCoordinator()) extend
                     "engine"   -> engine,
                     "results"  -> response.results.size.toString,
                     "stored"   -> ref,
-                    "attempts" -> attemptSummary
+                    "attempts" -> attemptSummary,
+                    UntrustedContent.MetadataKey -> "true"
                 )
                 output.domain.foreach(value => metadataParts += ("domain" -> value))
                 response.fallbackReason.foreach(reason => metadataParts += ("fallback" -> reason))

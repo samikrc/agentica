@@ -4,8 +4,8 @@ import agentica.agent.AgentEvent
 import agentica.llm.{LLMProvider, LLMResponse, ToolSpec}
 import agentica.permissions.{GrantDecision, PermissionCoordinator, ScopeStore}
 import agentica.session.{MemoryStore, Message, Session}
-import agentica.shell.{Command, CommandRegistry, ScratchEntry, SessionScratchpad, ToolCall, ToolMiddleware, VirtualShell}
-import agentica.tools.{ArgError, ArgSpec, CommandSchema, DataServices, ExecutionContext, ModelProviders, PermissionServices, Tool, ToolBody, ToolResult, ToolStatus}
+import agentica.shell.{Command, CommandRegistry, ScratchEntry, ScratchProvenance, SessionScratchpad, ToolCall, ToolMiddleware, VirtualShell}
+import agentica.tools.{ArgError, ArgSpec, CommandSchema, DataServices, ExecutionContext, ModelProviders, PermissionServices, Tool, ToolBody, ToolResult, ToolStatus, UntrustedContent}
 import org.scalatest.funsuite.AnyFunSuite
 import scala.collection.immutable.ListMap
 import scala.collection.mutable.ListBuffer
@@ -97,6 +97,29 @@ class CompressionMiddlewareTest extends AnyFunSuite
         }
         assert(result.metadata("stored") == "$scratch/source.txt")
         assert(result.metadata("compressed").startsWith("lines"))
+    }
+
+    test("compressed untrusted ScratchRef keeps the provenance marker") {
+        val c = ctx()
+        val entry = ScratchEntry(
+            content      = bigLines,
+            sizeBytes    = bigLines.length.toLong,
+            lineCount    = bigLines.count(_ == '\n') + 1,
+            sourcePath   = "web_fetch_test.txt",
+            lastModified = 0L,
+            storedAt     = System.currentTimeMillis(),
+            provenance   = ScratchProvenance.UntrustedWeb
+        )
+        val ref = c.data.scratchpad.store("web_fetch_test.txt", entry)
+        val result = ToolResult(ToolStatus.Ok,
+            body = Some(ToolBody.ScratchRef(ref, "web_fetch_test.txt", bigLines.length, entry.lineCount)))
+
+        val compressed = new CompressionMiddleware().after(call(c), result)
+        compressed.body match
+        {
+            case Some(ToolBody.Inline(text)) => assert(text.startsWith(UntrustedContent.Marker))
+            case other => fail(s"expected compressed inline, got $other")
+        }
     }
 
     test("uncompressible ScratchRef passes through unchanged") {
