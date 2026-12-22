@@ -23,6 +23,7 @@ class DocumentIngestionTest extends AnyFunSuite
             VisionResult("## Stub page\n\n" + "transcribed content ".repeat(8), Some(100), Some(20), 5L, Some("stop"))
         }
 
+        /** Throws because chat completions are not used by this test double. */
         def streamChatCompletions(messages: List[Message], onToken: String => Unit,
                                   tools: List[ToolSpec] = Nil): LLMResponse =
             throw UnsupportedOperationException("not used")

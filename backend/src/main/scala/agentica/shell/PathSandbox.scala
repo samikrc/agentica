@@ -91,6 +91,9 @@ object PathSandbox
     /**
      *  Returns `true` if `argPath` resolves to a location inside `rootPath`.
      *  Convenience wrapper around [[resolve]] for boolean checks.
+     *  @param rootPath  Workspace or allowed-root directory.
+     *  @param argPath   User-supplied path to test.
+     *  @return          Whether the resolved path remains within the root.
      */
     def isWithin(rootPath: String, argPath: String): Boolean =
         resolve(rootPath, argPath).isRight

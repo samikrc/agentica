@@ -52,6 +52,7 @@ object DocToolDetector
 
     /**
      *  Convenience accessor: `true` iff LibreOffice is available.
+     *  @return  Whether LibreOffice document conversion is available.
      */
     def available: Boolean = status.available
 

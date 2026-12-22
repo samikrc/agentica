@@ -25,6 +25,7 @@ class PermissionTargetsTest extends AnyFunSuite
     private class VisionStub(override val supportsVision: Boolean) extends LLMProvider
     {
         val modelName: String = "vision-stub"
+        /** Throws because chat completions are not used by this test double. */
         def streamChatCompletions(messages: List[Message], onToken: String => Unit,
                                   tools: List[ToolSpec] = Nil): LLMResponse =
             throw UnsupportedOperationException("not used")

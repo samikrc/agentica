@@ -62,6 +62,7 @@ object MemoryStore
      */
     object Empty extends MemoryStore
     {
+        /** Throws the fail-fast placeholder error used by every empty-store operation. */
         private def fail(): Nothing = throw new IllegalStateException(
             "MemoryStore.Empty is a test placeholder; provide a real or stub store")
 

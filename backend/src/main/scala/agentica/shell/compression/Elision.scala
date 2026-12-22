@@ -320,7 +320,11 @@ private[compression] object Elision
     def finiteNumber(s: String): Option[Double] =
         s.toDoubleOption.filter(_.isFinite)
 
-    /** Whether most line breaks in `text` are CRLF. */
+    /**
+     *  Whether most line breaks in `text` are CRLF.
+     *  @param text  Text whose line endings should be sampled.
+     *  @return      `true` when CRLF is the majority line ending.
+     */
     def majorityCRLF(text: String): Boolean =
     {
         val lf = text.count(_ == '\n')

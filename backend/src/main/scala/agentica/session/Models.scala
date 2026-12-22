@@ -49,7 +49,10 @@ object MessageRole extends agentica.dal.utils.OpaqueStringTypeHelper[MessageRole
 
     extension (r: MessageRole)
     {
-        /** Returns the underlying string value for JDBC writes and JSON serialisation. */
+        /**
+         *  Returns the underlying string value for JDBC writes and JSON serialisation.
+         *  @return  Raw string representation of this role.
+         */
         def value: String = r
     }
 
@@ -97,7 +100,10 @@ object RunStatus extends agentica.dal.utils.OpaqueStringTypeHelper[RunStatus]
 
     extension (r: RunStatus)
     {
-        /** Returns the underlying string value for JDBC writes and JSON serialisation. */
+        /**
+         *  Returns the underlying string value for JDBC writes and JSON serialisation.
+         *  @return  Raw string representation of this status.
+         */
         def value: String = r
     }
 
@@ -142,7 +148,10 @@ object StepType extends agentica.dal.utils.OpaqueStringTypeHelper[StepType]
 
     extension (r: StepType)
     {
-        /** Returns the underlying string value for JDBC writes and JSON serialisation. */
+        /**
+         *  Returns the underlying string value for JDBC writes and JSON serialisation.
+         *  @return  Raw string representation of this step type.
+         */
         def value: String = r
     }
 

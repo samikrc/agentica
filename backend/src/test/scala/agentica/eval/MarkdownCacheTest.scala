@@ -35,6 +35,7 @@ class MarkdownCacheTest extends AnyFunSuite
             VisionResult(markdown, Some(1), Some(1), 0L)
         }
 
+        /** Returns an empty chat completion for tests that do not exercise chat content. */
         def streamChatCompletions(messages: List[Message], onToken: String => Unit,
                                   tools: List[ToolSpec] = Nil): LLMResponse =
             LLMResponse(modelName, 0, 0, 0L)

@@ -31,6 +31,7 @@ class DBManager(val dataSource: DataSource)
      *  Unlike a shared auto-commit connection this is safe under concurrency,
      *  because JDBC connections are not thread-safe and must not be shared.
      *  @param f  The database operations to execute.
+     *  @tparam T  Result type produced by the unit of work.
      *  @return   The result of `f`.
      */
     def withDb[T](f: DbApi => T): T =
@@ -44,6 +45,7 @@ class DBManager(val dataSource: DataSource)
      *  Runs one or more operations inside a single transaction.
      *  The transaction commits when `f` returns normally and rolls back on error.
      *  @param f  The database operations to execute atomically.
+     *  @tparam T  Result type produced by the transaction.
      *  @return   The result of `f`.
      */
     def inTransaction[T](f: DbApi => T): T = dbClient.transaction(db => f(db))

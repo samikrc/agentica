@@ -15,7 +15,10 @@ package agentica.shell.compression
  */
 trait Compressor
 {
-    /** The content type this compressor handles, e.g. `"tabular"` (reported in result metadata). */
+    /**
+     *  The content type this compressor handles, e.g. `"tabular"` (reported in result metadata).
+     *  @return  Stable content-type label.
+     */
     def contentType: String
 
     /**

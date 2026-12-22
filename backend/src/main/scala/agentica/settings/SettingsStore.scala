@@ -95,6 +95,7 @@ class SettingsStore(path: Path)
     /** 
      *  Loads settings from disk, creating a default file if none exists.
      *  Invalid or unreadable JSON falls back to default settings.
+     *  @return  Persisted settings or defaults when the file is absent or invalid.
      */
     def load(): AppSettings =
     {

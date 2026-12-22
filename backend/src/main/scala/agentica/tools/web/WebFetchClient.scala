@@ -345,6 +345,7 @@ case class URLGuard(allowPrivateAddresses: Boolean = false)
     private case class CIDR4(network: Long, mask: Long)
     private case class CIDR6(network: Array[Byte], prefix: Int)
     {
+        /** Tests whether sixteen IPv6 address bytes fall inside this CIDR range. */
         def matches(bytes: Array[Byte]): Boolean =
         {
             val full = prefix / 8

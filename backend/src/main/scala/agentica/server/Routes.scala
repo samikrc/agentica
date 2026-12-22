@@ -124,33 +124,63 @@ class Routes(
     }
 
     // --- Static UI ---
-    /** Redirects `/` to `/index.html`, preserving the optional query-token. */
+    /**
+     *  Redirects `/` to `/index.html`, preserving the optional query-token.
+     *  @param token    Optional authentication token supplied as a query parameter.
+     *  @param request  HTTP request for the root route.
+     *  @return         Redirect response to the browser UI entrypoint.
+     */
     @cask.get("/")
     def root(token: String = "", request: Request): Response[Response.Data] =
         val loc = if (token.nonEmpty) s"/index.html?token=$token" else "/index.html"
         Response("", statusCode = 302, headers = Seq("Location" -> loc))
 
-    /** Serves the browser UI entrypoint. */
+    /**
+     *  Serves the browser UI entrypoint.
+     *  @param token    Optional authentication token supplied as a query parameter.
+     *  @param request  HTTP request for the entrypoint.
+     *  @return         HTML response for the browser UI.
+     */
     @cask.get("/index.html")
     def indexHTML(token: String = "", request: Request): Response[Response.Data] =
         serveFile("index.html")
 
-    /** Serves stylesheet assets from the UI root. */
+    /**
+     *  Serves stylesheet assets from the UI root.
+     *  @param file     Stylesheet filename path segment.
+     *  @param request  HTTP request for the asset.
+     *  @return         Stylesheet response bytes.
+     */
     @cask.get("/css/:file")
     def cssFile(file: String, request: Request): Response[Response.Data] =
         serveFile(s"css/$file")
 
-    /** Serves JavaScript assets from the UI root. */
+    /**
+     *  Serves JavaScript assets from the UI root.
+     *  @param file     JavaScript filename path segment.
+     *  @param request  HTTP request for the asset.
+     *  @return         JavaScript response bytes.
+     */
     @cask.get("/js/:file")
     def jsFile(file: String, request: Request): Response[Response.Data] =
         serveFile(s"js/$file")
 
-    /** Serves font assets from the UI root. */
+    /**
+     *  Serves font assets from the UI root.
+     *  @param file     Font filename path segment.
+     *  @param request  HTTP request for the asset.
+     *  @return         Font response bytes.
+     */
     @cask.get("/fonts/:file")
     def fontFile(file: String, request: Request): Response[Response.Data] =
         serveFile(s"fonts/$file")
 
-    /** Serves icon assets from the UI root. */
+    /**
+     *  Serves icon assets from the UI root.
+     *  @param file     Icon filename path segment.
+     *  @param request  HTTP request for the asset.
+     *  @return         Icon response bytes.
+     */
     @cask.get("/icons/:file")
     def iconFile(file: String, request: Request): Response[Response.Data] =
         serveFile(s"icons/$file")
@@ -203,6 +233,8 @@ class Routes(
     // --- Settings ---
     /** 
      *  Returns persisted application settings.
+     *  @param request  Authenticated HTTP request.
+     *  @return         JSON response containing the current application settings.
      */
     @cask.get("/settings")
     def getSettings(request: Request): Response[Response.Data] =
@@ -214,6 +246,8 @@ class Routes(
 
     /** 
      *  Saves application settings, notifies [[onSettingsSaved]], and returns the normalized value.
+     *  @param request  Authenticated HTTP request whose JSON body contains the settings.
+     *  @return         JSON response containing the normalized persisted settings.
      */
     @cask.route("/settings", methods = Seq("post", "options"))
     def saveSettings(request: Request): Response[Response.Data] =
@@ -312,6 +346,8 @@ class Routes(
     // --- Health ---
     /** 
      *  Returns `{"status":"ok"}` for launchers and smoke checks.
+     *  @param request  HTTP health-check request.
+     *  @return         Health JSON response, or an empty CORS preflight response.
      */
     @cask.route("/health", methods = Seq("get", "options"))
     def health(request: Request): Response[Response.Data] =
@@ -329,6 +365,8 @@ class Routes(
     // --- Sessions ---
     /** 
      *  Lists all sessions ordered by most-recently-updated first.
+     *  @param request  Authenticated HTTP request.
+     *  @return         JSON response containing the sessions.
      */
     @cask.get("/sessions")
     def listSessions(request: Request): Response[Response.Data] =
@@ -340,7 +378,9 @@ class Routes(
     }
 
     /** 
-     *  Creates a new session from a JSON body `{title, model, rootPath?}`. Returns 201 with the created session.
+     *  Creates a new session from a JSON body `{title, model, rootPath?}`.
+     *  @param request  Authenticated HTTP request containing the creation payload.
+     *  @return         201 JSON response with the created session, or an error response for an invalid root.
      */
     @cask.route("/sessions", methods = Seq("post", "options"))
     def createSession(request: Request): Response[Response.Data] =
@@ -367,6 +407,9 @@ class Routes(
 
     /** 
      *  Returns the session with the given `id`, or 404 if not found.
+     *  @param id       Session identifier from the route.
+     *  @param request  Authenticated HTTP request.
+     *  @return         JSON response containing the session or a 404 error.
      */
     @cask.get("/sessions/:id")
     def getSession(id: String, request: Request): Response[Response.Data] =
@@ -453,7 +496,10 @@ class Routes(
     }
 
     /**
-     *  Deletes a session and all its messages. Returns 204 on success.
+     *  Deletes a session and all its messages.
+     *  @param id       Session identifier from the route.
+     *  @param request  Authenticated HTTP request.
+     *  @return         Empty 204 response after deletion.
      */
     @cask.route("/sessions/:id", methods = Seq("delete", "options"))
     def deleteSession(id: String, request: Request): Response[Response.Data] =
@@ -485,6 +531,9 @@ class Routes(
      *  associated agent turns, tool runs, and token usage.
      *  The frontend re-submits the message text as a fresh new turn after this call.
      *  Returns 204 on success.
+     *  @param id       Session identifier from the route.
+     *  @param request  Authenticated HTTP request whose JSON body identifies the restart message.
+     *  @return         Empty 204 response after the restart boundary is applied.
      */
     @cask.route("/sessions/:id/restart", methods = Seq("post", "options"))
     def restartSession(id: String, request: Request): Response[Response.Data] =
@@ -507,6 +556,9 @@ class Routes(
     // --- Messages ---
     /** 
      *  Returns all messages for session `id` in chronological order.
+     *  @param id       Session identifier from the route.
+     *  @param request  Authenticated HTTP request.
+     *  @return         JSON response containing the messages.
      */
     @cask.get("/sessions/:id/messages")
     def listMessages(id: String, request: Request): Response[Response.Data] =
@@ -521,6 +573,9 @@ class Routes(
      *  Appends a user message and starts an agent run on a virtual thread.
      *  Returns 202 immediately with `{runId, traceId, userMessageId}`.
      *  The caller polls the SSE stream at `/sessions/:id/stream/:runId` for events.
+     *  @param id       Session identifier from the route.
+     *  @param request  Authenticated HTTP request containing the user-message payload.
+     *  @return         202 JSON response with run identifiers, or an error response.
      */
     @cask.route("/sessions/:id/messages", methods = Seq("post", "options"))
     def postMessage(id: String, request: Request): Response[Response.Data] =
@@ -665,6 +720,10 @@ class Routes(
      * Opens an SSE stream for the given `runId`.
      *  Blocks (on a virtual thread) on the run's event queue and emits each event as it arrives.
      *  Closes the stream when a `done`, `final`, or `cancelled` frame is dequeued.
+     *  @param id       Session identifier from the route.
+     *  @param runId    Run identifier whose event queue should be streamed.
+     *  @param request  HTTP SSE request.
+     *  @return         SSE response stream or a CORS preflight response.
      */
     @cask.route("/sessions/:id/stream/:runId", methods = Seq("get", "options"))
     def streamRun(id: String, runId: String, request: Request): Response[Response.Data] =
@@ -729,6 +788,9 @@ class Routes(
     /** 
      *  Sets the cancellation flag for the given `runId`; the agent loop checks it between tokens.
      *  Returns 204 regardless of whether the run exists.
+     *  @param runId    Run identifier to cancel.
+     *  @param request  Authenticated HTTP request.
+     *  @return         Empty 204 response.
      */
     @cask.route("/runs/:runId", methods = Seq("delete", "options"))
     def cancelRun(runId: String, request: Request): Response[Response.Data] =
@@ -748,6 +810,9 @@ class Routes(
      *  Per-target body JSON additionally carries `targets:[{"key":"...","ttl":"Once"|"ForSession"|"Always"|null}]`.
      *  An explicit top-level `denied` wins even when `targets` is present.
      *  Returns 204 on success, 404 for an unknown request, or 409 if already completed.
+     *  @param runId    Run identifier that owns the permission request.
+     *  @param request  Authenticated HTTP request containing the decision payload.
+     *  @return         Empty success response or a JSON error response.
      */
     @cask.route("/permissions/:runId", methods = Seq("post", "options"))
     def resolvePermission(runId: String, request: Request): Response[Response.Data] =
@@ -793,6 +858,9 @@ class Routes(
 
     /**
      *  Returns all token-usage records for session `id` in chronological order.
+     *  @param id       Session identifier from the route.
+     *  @param request  Authenticated HTTP request.
+     *  @return         JSON response containing token-usage records.
      */
     @cask.route("/sessions/:id/token-usage", methods = Seq("get", "options"))
     def tokenUsage(id: String, request: Request): Response[Response.Data] =
@@ -930,6 +998,9 @@ class Routes(
 
     /**
      *  Serves the log-viewer.html page.
+     *  @param token    Optional legacy query token; the viewer normally reads its ticket from the URL fragment.
+     *  @param request  HTTP request for the log viewer page.
+     *  @return         HTML response, or 404 when the asset is missing.
      */
     @cask.route("/log-viewer.html", methods = Seq("get"))
     def logViewerPage(token: String = "", request: Request): Response[Response.Data] =

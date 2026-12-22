@@ -34,6 +34,7 @@ class PermissionMiddlewareTest extends AnyFunSuite
             example  = """test_gated x=1"""
         )
 
+        /** Rejects only the sentinel `bad` argument and otherwise accepts the input. */
         def validate(args: Map[String, String]): Either[ArgError, Map[String, String]] =
             if (args.contains("bad")) Left(ArgError("bad args", Some("bad"))) else Right(args)
 
@@ -47,12 +48,14 @@ class PermissionMiddlewareTest extends AnyFunSuite
         override def permissionTargets(input: Map[String, String], ctx: ExecutionContext): List[PermissionTarget] =
             permissionTarget(input, ctx).toList ++ extraTargets
 
+        /** Records execution and returns the fixed stub output. */
         def execute(input: Map[String, String], ctx: ExecutionContext): String =
         {
             executeCalls += 1
             "executed"
         }
 
+        /** Returns a successful empty tool result for the stub. */
         def render(output: String, ctx: ExecutionContext): ToolResult = ToolResult(ToolStatus.Ok)
     }
 
@@ -63,18 +66,22 @@ class PermissionMiddlewareTest extends AnyFunSuite
         var lastDecision  = Option.empty[GrantDecision.Granted]
         val decisions     = ListBuffer.empty[GrantDecision.Granted]
         val checked       = ListBuffer.empty[String]
+        /** Records the checked path and returns this store's fixed grant result. */
         def hasGrant(sessionId: String, toolName: String, resolvedPath: String): Boolean =
         {
             checked += resolvedPath
             granted
         }
+        /** Records the grant decision for later assertions. */
         def addGrant(sessionId: String, toolName: String, decision: GrantDecision.Granted): Unit =
         {
             addGrantCalls += 1
             lastDecision = Some(decision)
             decisions += decision
         }
+        /** Ignores one-shot consumption because grant lifetimes are not modeled. */
         def consumeOnce(sessionId: String, toolName: String, resolvedPath: String): Unit = ()
+        /** Ignores session cleanup because grants are not session-scoped in the stub. */
         def deleteForSession(sessionId: String): Unit = ()
     }
 

@@ -17,6 +17,9 @@ case class Command(
     args:   Map[String, String]
 )
 {
-    /** Canonical `family_verb` identifier, e.g. `"files_read"`. */
+    /**
+     *  Canonical `family_verb` identifier, e.g. `"files_read"`.
+     *  @return  Tool identifier used in schemas, dispatch, and events.
+     */
     def fullName: String = s"${family}_$verb"
 }

@@ -48,12 +48,17 @@ object JSONCompressor extends Compressor
     private val ErrorValueRE: Regex =
         "(?i)\\b(error|errors|exception|failed|failure|critical|fatal|crash|panic|abort|timeout|denied|rejected)\\b".r
 
-    /** Content type reported in result metadata. */
+    /**
+     *  Content type reported in result metadata.
+     *  @return  Stable content-type label.
+     */
     def contentType: String = "json"
 
     /**
      *  Compresses a JSON document by array elision.
-     *  @inheritdoc Compressor.compress
+     *  @param text   Original JSON document text.
+     *  @param query  Optional relevance query; `""` means query-agnostic.
+     *  @return       Compressed JSON text, or `None` when parsing or compression fails.
      */
     def compress(text: String, query: String = ""): Option[String] =
     {

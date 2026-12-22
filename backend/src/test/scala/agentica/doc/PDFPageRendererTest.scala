@@ -34,6 +34,7 @@ class PDFPageRendererTest extends AnyFunSuite
             VisionResult("## Stub page\n\nThis is stub Markdown returned by the test double.",
                 Some(10), Some(5), 0L, Some("stop"))
 
+        /** Throws because chat completions are not used by this test double. */
         def streamChatCompletions(messages: List[Message], onToken: String => Unit,
                                   tools: List[ToolSpec] = Nil): LLMResponse =
             throw UnsupportedOperationException("not used in vision tests")

@@ -455,6 +455,7 @@ enum AnswerStatus
 
 object AnswerStatus
 {
+    /** Stable lowercase label used in eval reports. */
     extension (s: AnswerStatus) def label: String = s match
     {
         case AnswerStatus.Answered => "answered"
@@ -482,6 +483,7 @@ enum JudgeStatus
 
 object JudgeStatus
 {
+    /** Stable lowercase label used in eval reports. */
     extension (s: JudgeStatus) def label: String = s match
     {
         case JudgeStatus.Judged       => "judged"
@@ -507,6 +509,7 @@ enum JudgeVerdict
 
 object JudgeVerdict
 {
+    /** Stable lowercase verdict label used in eval reports. */
     extension (v: JudgeVerdict) def label: String = v match
     {
         case JudgeVerdict.Correct          => "correct"
@@ -565,6 +568,7 @@ enum SweepStatus
 
 object SweepStatus
 {
+    /** Stable lowercase label used in eval reports. */
     extension (s: SweepStatus) def label: String = s match
     {
         case SweepStatus.Ok            => "ok"
@@ -751,6 +755,7 @@ object EvalHarness
             runs.append(run)
         }
 
+        /** Returns captured tool runs associated with one trace. */
         def forTrace(traceId: String): List[ToolRun] = this.synchronized {
             runs.filter(_.traceId == traceId).toList
         }
@@ -829,9 +834,13 @@ object EvalHarness
      */
     private class AutoGrantScopeStore extends ScopeStore
     {
+        /** Reports every permission target as already granted. */
         def hasGrant(sessionId: String, toolName: String, resolvedPath: String): Boolean = true
+        /** Ignores inserted grants because this store auto-grants every request. */
         def addGrant(sessionId: String, toolName: String, decision: GrantDecision.Granted): Unit = ()
+        /** Ignores one-shot consumption because no grants are tracked. */
         def consumeOnce(sessionId: String, toolName: String, resolvedPath: String): Unit = ()
+        /** Ignores session cleanup because no grants are tracked. */
         def deleteForSession(sessionId: String): Unit = ()
     }
 
@@ -882,8 +891,10 @@ object EvalHarness
     {
         private val data = mutable.Map.empty[(String, String), MemoryEntry]
 
+        /** Initializes the in-memory store, which needs no setup. */
         def init(): Unit = ()
 
+        /** Stores one memory entry and returns the stored representation. */
         def set(sessionId: String, key: String, value: String): MemoryEntry =
         {
             val entry = MemoryEntry(sessionId, key, value, Instant.now().toString)
@@ -891,11 +902,14 @@ object EvalHarness
             entry
         }
 
+        /** Looks up one memory entry by session and key. */
         def get(sessionId: String, key: String): Option[MemoryEntry] = data.get((sessionId, key))
 
+        /** Returns the session memory entries ordered by key. */
         def list(sessionId: String): List[MemoryEntry] =
             data.filter(_._1._1 == sessionId).values.toList.sortBy(_.key)
 
+        /** Removes all in-memory memory entries for the session. */
         def deleteForSession(sessionId: String): Unit =
             data.filterInPlace((k, _) => k._1 != sessionId)
     }

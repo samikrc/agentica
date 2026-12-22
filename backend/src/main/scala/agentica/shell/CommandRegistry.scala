@@ -43,6 +43,7 @@ class CommandRegistry
      *  Returns a [[ToolResult]] with `ToolStatus.Err("not_found")` if no tool matches.
      *  @param cmd  Parsed command, typically from [[commandFromNative]].
      *  @param ctx  Runtime execution context.
+     *  @return      Render-ready typed tool result or a structured unknown-command error.
      */
     def dispatch(cmd: Command, ctx: ExecutionContext): ToolResult =
     {
@@ -91,6 +92,7 @@ class CommandRegistry
     /**
      *  Returns the help index: one line per tool verb, formatted for the system prompt.
      *  Format: `  family_verb — summary`
+     *  @return  Newline-separated help index.
      */
     def helpIndex: String =
     {
@@ -124,6 +126,7 @@ class CommandRegistry
     /**
      *  Returns all registered [[CommandSchema]] objects.
      *  Used for generating test fixtures and system-prompt variants.
+     *  @return  Registered command schemas.
      */
     def allSchemas: List[CommandSchema] =
     {
@@ -139,6 +142,7 @@ class CommandRegistry
      *  All argument values are strings; the JSON schemas therefore declare
      *  every parameter `"type": "string"`. Numeric/boolean coercion happens in
      *  `Tool.validate`.
+     *  @return  Native function-calling tool schemas.
      */
     def nativeToolSchemas: List[ToolSpec] =
     {

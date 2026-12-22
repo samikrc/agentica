@@ -145,6 +145,7 @@ object FilesWrite extends Tool[FilesWriteInput, FilesWriteOutput]
     /**
      *  Converts raw write output to a [[ToolResult]].
      *  @param output  Raw output from [[execute]].
+     *  @param ctx     Runtime execution context for scratchpad storage.
      *  @return        Typed [[ToolResult]] ready for [[agentica.shell.Presentation]].
      */
     def render(output: FilesWriteOutput, ctx: ExecutionContext): ToolResult =
