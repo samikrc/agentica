@@ -40,6 +40,7 @@ class FilesReadToMarkdownTest extends AnyFunSuite
                 "output file satisfies the cache-freshness minimum size check.", Some(100), Some(20), 5L, Some("stop"))
         }
 
+        /** Throws because chat completions are not used by this test double. */
         def streamChatCompletions(messages: List[agentica.session.Message], onToken: String => Unit,
                                   tools: List[ToolSpec] = Nil): LLMResponse =
             throw UnsupportedOperationException("not used in vision tests")
@@ -56,9 +57,13 @@ class FilesReadToMarkdownTest extends AnyFunSuite
     /** ScopeStore stub granting every permission check. */
     private val allGrants: ScopeStore = new ScopeStore
     {
+        /** Reports every permission target as already granted. */
         def hasGrant(sessionId: String, toolName: String, resolvedPath: String): Boolean = true
+        /** Ignores inserted grants because this store already grants everything. */
         def addGrant(sessionId: String, toolName: String, decision: GrantDecision.Granted): Unit = ()
+        /** Ignores one-shot consumption because no grants are tracked. */
         def consumeOnce(sessionId: String, toolName: String, resolvedPath: String): Unit = ()
+        /** Ignores session cleanup because no grants are tracked. */
         def deleteForSession(sessionId: String): Unit = ()
     }
 
@@ -67,11 +72,15 @@ class FilesReadToMarkdownTest extends AnyFunSuite
     {
         var addGrantCalls    = 0
         var consumeOnceCalls = 0
+        /** Denies every grant check in the recording store. */
         def hasGrant(sessionId: String, toolName: String, resolvedPath: String): Boolean = false
+        /** Counts grant insertion without storing the decision. */
         def addGrant(sessionId: String, toolName: String, decision: GrantDecision.Granted): Unit =
             addGrantCalls += 1
+        /** Counts one-shot grant consumption for assertions. */
         def consumeOnce(sessionId: String, toolName: String, resolvedPath: String): Unit =
             consumeOnceCalls += 1
+        /** Ignores session cleanup because no grants are stored. */
         def deleteForSession(sessionId: String): Unit = ()
     }
 

@@ -78,9 +78,13 @@ class GoldenScenarioRunner(scenarioPath: Path, workspaceFiles: Map[String, Strin
      */
     private class AutoGrantScopeStore extends ScopeStore
     {
+        /** Reports every permission target as already granted. */
         def hasGrant(sessionId: String, toolName: String, resolvedPath: String): Boolean = true
+        /** Ignores inserted grants because golden runs auto-grant permissions. */
         def addGrant(sessionId: String, toolName: String, decision: GrantDecision.Granted): Unit = ()
+        /** Ignores one-shot consumption because no grants are tracked. */
         def consumeOnce(sessionId: String, toolName: String, resolvedPath: String): Unit = ()
+        /** Ignores session cleanup because no grants are tracked. */
         def deleteForSession(sessionId: String): Unit = ()
     }
 
@@ -189,21 +193,25 @@ class GoldenScenarioRunner(scenarioPath: Path, workspaceFiles: Map[String, Strin
 
     /**
      *  Returns the captured events for inspection.
+     *  @return  Events in the order they were emitted.
      */
     def capturedEvents: List[AgentEvent] = events.toList
 
     /**
      *  Returns the captured tool calls (raw command strings) in order.
+     *  @return  Canonical display strings for captured calls.
      */
     def capturedToolCalls: List[String] = toolCalls.toList
 
     /**
      *  Returns the captured ToolRun records in order.
+     *  @return  Captured tool-run records.
      */
     def capturedToolRuns: List[ToolRun] = toolRuns.toList
 
     /**
      *  Returns the final answer text, if any.
+     *  @return  Final assistant answer, or `None` when no final message was captured.
      */
     def finalAnswerText: Option[String] = finalAnswer
 
@@ -214,6 +222,7 @@ class GoldenScenarioRunner(scenarioPath: Path, workspaceFiles: Map[String, Strin
      *  as a set, so argument order in hand-written expectations does not matter.
      *
      *  @param expected  Expected command strings in order.
+     *  @return          This runner for fluent chaining.
      *  @throws AssertionError  if the sequence does not match.
      */
     def assertToolSequence(expected: String*): GoldenScenarioRunner =
@@ -281,6 +290,7 @@ class GoldenScenarioRunner(scenarioPath: Path, workspaceFiles: Map[String, Strin
      *  Asserts that the final answer contains the expected substring.
      *
      *  @param expected  Substring expected in the final answer.
+     *  @return          This runner for fluent chaining.
      *  @throws AssertionError  if the final answer does not contain the substring.
      */
     def assertFinalAnswerContains(expected: String): GoldenScenarioRunner =
@@ -296,6 +306,7 @@ class GoldenScenarioRunner(scenarioPath: Path, workspaceFiles: Map[String, Strin
      *  Asserts that the final answer equals the expected string (trimmed).
      *
      *  @param expected  Expected final answer text.
+     *  @return          This runner for fluent chaining.
      *  @throws AssertionError  if the final answer does not match.
      */
     def assertFinalAnswerEquals(expected: String): GoldenScenarioRunner =

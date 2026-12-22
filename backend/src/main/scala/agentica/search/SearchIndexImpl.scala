@@ -292,6 +292,8 @@ class SearchIndexImpl(conn: () => Connection) extends SearchIndex
      *  @param matchExpr   FTS5 match expression, already sanitised by the caller.
      *  @param limit       Maximum hits to return.
      *  @param pathPrefix  Optional workspace-relative path constraint pushed into the query.
+     *  @param nameLike    Optional filename glob constraint pushed into the query as a loose `LIKE` filter.
+     *  @param maxDepth    Optional maximum path depth relative to the searched root.
      *  @return            Hits ordered best-first by BM25.
      */
     def search(scope: IndexScope, matchExpr: String, limit: Int,

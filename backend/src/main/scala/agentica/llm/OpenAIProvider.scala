@@ -227,6 +227,7 @@ class OpenAIProvider(
      *  response content to `onToken`.
      *  @param messages  Full conversation history to send as context.
      *  @param onToken   Callback invoked with the returned assistant content.
+     *  @param tools     Tool definitions to advertise to the model.
      *  @return          [[LLMResponse]] capturing provider usage and latency.
      */
     def streamChatCompletions(messages: List[Message], onToken: String => Unit, tools: List[ToolSpec] = Nil): LLMResponse =

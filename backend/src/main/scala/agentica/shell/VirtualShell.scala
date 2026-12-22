@@ -89,6 +89,7 @@ class VirtualShell(
 
     /**
      *  All advertised tool schemas for native function calling (including `help`).
+     *  @return  Provider-facing tool schemas.
      */
     def toolSchemas: List[ToolSpec] = registry.nativeToolSchemas
 

@@ -34,12 +34,17 @@ object TabularCompressor extends Compressor
     /** Tables nested inside prose compress with a lower row threshold. */
     private[compression] val EmbeddedMinRows = 6
 
-    /** Content type reported in result metadata. */
+    /**
+     *  Content type reported in result metadata.
+     *  @return  Stable content-type label.
+     */
     def contentType: String = "tabular"
 
     /**
      *  Compresses a standalone table document.
-     *  @inheritdoc Compressor.compress
+     *  @param text   Original table text.
+     *  @param query  Optional relevance query; `""` means query-agnostic.
+     *  @return       Compressed table text, or `None` when the document is not compressible.
      */
     def compress(text: String, query: String = ""): Option[String] =
         compressTable(text, query, MinRows)
@@ -147,6 +152,7 @@ object TabularCompressor extends Compressor
         def renderMarker(text: String): String =
             renderRow(Vector(text) ++ Vector.fill(math.max(0, width - 1))(""))
 
+        /** Maximum cell count across the header and data rows. */
         private def width: Int = header.size.max(rows.map(_.size).max)
 
         /** Joins delimited fields, quoting only when the delimiter, a quote, or a newline demands it. */

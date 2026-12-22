@@ -99,6 +99,7 @@ object DesktopLauncher
 {
     /** 
      *  Starts JavaFX, optionally using the first argument as the URL to load.
+     *  @param args  Command-line arguments; the optional first value overrides the backend UI URL.
      */
     def main(args: Array[String]): Unit =
     {

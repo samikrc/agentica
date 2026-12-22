@@ -19,16 +19,20 @@ class MemorySetTest extends AnyFunSuite
     {
         var grants = List.empty[GrantDecision.Granted]
 
+        /** Reports a grant when a stored prefix covers the resolved path. */
         def hasGrant(sessionId: String, toolName: String, resolvedPath: String): Boolean =
             grants.exists(grant => grant.pathPrefix.forall(resolvedPath.startsWith))
 
+        /** Prepends a granted decision to the in-memory grant list. */
         def addGrant(sessionId: String, toolName: String, decision: GrantDecision.Granted): Unit =
             grants = decision :: grants
 
+        /** Removes matching one-shot grants while retaining longer-lived grants. */
         def consumeOnce(sessionId: String, toolName: String, resolvedPath: String): Unit =
             grants = grants.filterNot(grant =>
                 grant.ttl == GrantTTL.Once && grant.pathPrefix.forall(resolvedPath.startsWith))
 
+        /** Clears all grants recorded by the test store. */
         def deleteForSession(sessionId: String): Unit = grants = Nil
     }
 
@@ -37,16 +41,21 @@ class MemorySetTest extends AnyFunSuite
     {
         val values = mutable.LinkedHashMap.empty[String, String]
 
+        /** Initializes the recording memory store, which needs no setup. */
         def init(): Unit = ()
+        /** Records a memory value and returns its entry representation. */
         def set(sessionId: String, key: String, value: String): agentica.session.MemoryEntry =
         {
             values.update(key, value)
             agentica.dal.MemoryEntry(sessionId, key, value, java.time.Instant.now().toString)
         }
+        /** Looks up a recorded memory value by key. */
         def get(sessionId: String, key: String): Option[agentica.session.MemoryEntry] =
             values.get(key).map(value => agentica.dal.MemoryEntry(sessionId, key, value, ""))
+        /** Returns all recorded memory entries in insertion order. */
         def list(sessionId: String): List[agentica.session.MemoryEntry] =
             values.toList.map((key, value) => agentica.dal.MemoryEntry(sessionId, key, value, ""))
+        /** Clears all recorded memory values. */
         def deleteForSession(sessionId: String): Unit = values.clear()
     }
 

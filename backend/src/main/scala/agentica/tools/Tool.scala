@@ -235,16 +235,21 @@ trait Tool[I, O]
     /**
      *  Canonical `family_verb` name, e.g. `"files_read"`.
      *  Must match the key used when registering with [[agentica.shell.CommandRegistry]].
+     *  @return  Canonical tool identifier.
      */
     def name: String
 
-    /** Full argument schema; used by [[agentica.shell.CommandRegistry]] for help and system prompt generation. */
+    /**
+     *  Full argument schema; used by [[agentica.shell.CommandRegistry]] for help and system prompt generation.
+     *  @return  Tool argument schema.
+     */
     def schema: CommandSchema
 
     /**
      *  Validates raw argument strings from the parsed [[agentica.shell.Command]].
      *  Returns a typed input value or a structured error without touching the filesystem.
      *  @param args  Raw key-value argument map from the tokenizer.
+     *  @return      Validated typed input or a structured argument error.
      */
     def validate(args: Map[String, String]): Either[ArgError, I]
 
@@ -280,6 +285,7 @@ trait Tool[I, O]
      *  May perform I/O; must respect `ctx.session.rootPath` via [[agentica.shell.PathSandbox]].
      *  @param input  Validated input produced by `validate`.
      *  @param ctx    Runtime execution context.
+     *  @return       Raw typed execution output.
      */
     def execute(input: I, ctx: ExecutionContext): O
 
@@ -287,6 +293,7 @@ trait Tool[I, O]
      *  Converts the raw execution output to a typed [[ToolResult]] ready for [[agentica.shell.Presentation]].
      *  @param output  Raw output produced by `execute`.
      *  @param ctx     Runtime execution context for scratchpad storage.
+     *  @return        Render-ready typed tool result.
      */
     def render(output: O, ctx: ExecutionContext): ToolResult
 }

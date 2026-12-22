@@ -124,6 +124,7 @@ trait LLMProvider
     /**
      *  Returns true if this provider supports vision (image input).
      *  Used by document tools to return a structured error if vision is unavailable.
+     *  @return  Whether image input is supported.
      */
     def supportsVision: Boolean = false
 }

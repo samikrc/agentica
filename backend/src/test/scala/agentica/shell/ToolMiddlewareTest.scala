@@ -31,14 +31,17 @@ class ToolMiddlewareTest extends AnyFunSuite
             example  = """test_echo x=1"""
         )
 
+        /** Accepts all arguments unchanged for middleware tests. */
         def validate(args: Map[String, String]): Either[ArgError, Map[String, String]] = Right(args)
 
+        /** Records execution and returns the fixed middleware-test output. */
         def execute(input: Map[String, String], ctx: ExecutionContext): String =
         {
             executeCalls += 1
             "executed"
         }
 
+        /** Returns a successful empty tool result for the middleware-test tool. */
         def render(output: String, ctx: ExecutionContext): ToolResult = ToolResult(ToolStatus.Ok)
     }
 

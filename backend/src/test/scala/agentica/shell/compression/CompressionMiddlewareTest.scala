@@ -82,6 +82,7 @@ class CompressionMiddlewareTest extends AnyFunSuite
     private class StubCompressor(seen: ListBuffer[String], ret: Option[String]) extends Compressor
     {
         val contentType: String = "stub"
+        /** Records the query and returns the compressor's configured fixed result. */
         def compress(text: String, query: String = ""): Option[String] = { seen += query; ret }
     }
 
@@ -211,8 +212,11 @@ class CompressionMiddlewareTest extends AnyFunSuite
         val name: String = "test_bigref"
         val schema: CommandSchema = CommandSchema(
             fullName = name, summary = "Big-result stub", args = Nil, example = "test_bigref")
+        /** Accepts all arguments unchanged for the large-result test tool. */
         def validate(args: Map[String, String]): Either[ArgError, Map[String, String]] = Right(args)
+        /** Returns the fixed large payload used to force scratchpad storage. */
         def execute(input: Map[String, String], ctx: ExecutionContext): String = bigLines
+        /** Stores the large output and returns its scratchpad-reference result. */
         def render(output: String, ctx: ExecutionContext): ToolResult = refResult(ctx, output)
     }
 

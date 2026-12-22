@@ -5,13 +5,22 @@ import org.jsoup.Jsoup
 /** Common contract implemented by every keyless or keyed web-search engine. */
 trait SearchEngine
 {
-    /** Stable lower-case engine name used in diagnostics and configuration. */
+    /**
+     *  Stable lower-case engine name used in diagnostics and configuration.
+     *  @return  Engine identifier.
+     */
     def name: String
 
-    /** Whether this engine is anonymous/keyless or requires an API key. */
+    /**
+     *  Whether this engine is anonymous/keyless or requires an API key.
+     *  @return  Engine access mode.
+     */
     def access: SearchAccess
 
-    /** Whether this engine can honor an external domain restriction. */
+    /**
+     *  Whether this engine can honor an external domain restriction.
+     *  @return  `true` when domain-restricted search is supported.
+     */
     def supportsDomain: Boolean = true
 
     /**

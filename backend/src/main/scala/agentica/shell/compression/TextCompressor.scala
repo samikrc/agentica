@@ -29,12 +29,17 @@ object TextCompressor extends Compressor
 
     private val FenceRE: Regex = "^\\s{0,3}(`{3,}|~{3,})".r
 
-    /** Content type reported in result metadata. */
+    /**
+     *  Content type reported in result metadata.
+     *  @return  Stable content-type label.
+     */
     def contentType: String = "text"
 
     /**
      *  Compresses a prose document by section-level elision.
-     *  @inheritdoc Compressor.compress
+     *  @param text   Original prose document text.
+     *  @param query  Optional relevance query; `""` means query-agnostic.
+     *  @return       Compressed prose text, or `None` when the document is not compressible.
      */
     def compress(text: String, query: String = ""): Option[String] =
     {

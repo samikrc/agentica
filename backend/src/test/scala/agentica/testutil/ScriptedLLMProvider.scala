@@ -8,7 +8,14 @@ case class ScriptedResponse(content: String = "", toolCalls: List[NativeToolCall
 
 object ScriptedResponse
 {
-    /** Creates a scripted response containing one native tool call. */
+    /**
+     *  Creates a scripted response containing one native tool call.
+     *  @param name           Canonical tool name for the call.
+     *  @param argumentsJson  JSON argument object encoded as a string.
+     *  @param id             Provider-style tool-call identifier.
+     *  @param content        Optional assistant content accompanying the call.
+     *  @return               Scripted response containing the tool call.
+     */
     def toolCall(name: String, argumentsJson: String, id: String = "call-1", content: String = ""): ScriptedResponse =
         ScriptedResponse(content, List(NativeToolCall(id, name, argumentsJson)))
 }
@@ -19,7 +26,10 @@ object ScriptedResponse
  */
 class ScriptedLLMProvider(responses: Seq[ScriptedResponse]) extends LLMProvider
 {
-    /** Creates a scripted provider from plain content-only responses. */
+    /**
+     *  Creates a scripted provider from plain content-only responses.
+     *  @param responses  Assistant text responses emitted in order.
+     */
     def this(responses: List[String]) = this(responses.map(ScriptedResponse(_)))
 
     private val queue = scala.collection.mutable.Queue(responses*)
@@ -45,7 +55,13 @@ class ScriptedLLMProvider(responses: Seq[ScriptedResponse]) extends LLMProvider
 
     val modelName: String = "scripted-test-model"
 
-    /** Emits the next scripted Chat Completions response. */
+    /**
+     *  Emits the next scripted Chat Completions response.
+     *  @param messages  Conversation messages sent by the caller.
+     *  @param onToken   Callback receiving scripted content fragments.
+     *  @param tools     Tool definitions advertised for the call.
+     *  @return          Synthetic response metadata for the scripted call.
+     */
     def streamChatCompletions(
         messages: List[Message],
         onToken: String => Unit,
@@ -93,6 +109,9 @@ class ScriptedLLMProvider(responses: Seq[ScriptedResponse]) extends LLMProvider
         streamChatCompletions(input, onToken, tools)
     }
 
-    /** Returns the number of scripted responses not yet emitted. */
+    /**
+     *  Returns the number of scripted responses not yet emitted.
+     *  @return  Remaining response count.
+     */
     def remainingResponses: Int = queue.size
 }

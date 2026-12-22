@@ -174,6 +174,7 @@ object FilesList extends Tool[FilesListInput, FilesListOutput]
     /**
      *  Converts raw listing output to a [[ToolResult]].
      *  @param output  Raw output from [[execute]].
+     *  @param ctx     Runtime execution context for scratchpad storage.
      *  @return        Typed [[ToolResult]] ready for [[agentica.shell.Presentation]].
      */
     def render(output: FilesListOutput, ctx: ExecutionContext): ToolResult =

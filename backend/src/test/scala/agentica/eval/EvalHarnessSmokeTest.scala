@@ -29,6 +29,7 @@ class EvalHarnessSmokeTest extends AnyFunSuite
         override def completeVision(base64Image: String, prompt: String): VisionResult =
             VisionResult(markdown, None, None, 0L)
 
+        /** Returns an empty chat completion for tests that do not exercise chat content. */
         def streamChatCompletions(messages: List[Message], onToken: String => Unit,
                                   tools: List[ToolSpec] = Nil): LLMResponse =
             LLMResponse(modelName, 0, 0, 0L)
@@ -452,6 +453,7 @@ class EvalHarnessSmokeTest extends AnyFunSuite
     {
         val modelName: String = "hanging-model"
 
+        /** Blocks the caller to simulate a hung model endpoint. */
         def streamChatCompletions(messages: List[Message], onToken: String => Unit,
                                   tools: List[ToolSpec] = Nil): LLMResponse =
         {
@@ -580,6 +582,7 @@ class EvalHarnessSmokeTest extends AnyFunSuite
         val modelName: String = "always-throwing"
         val calls = new java.util.concurrent.atomic.AtomicInteger(0)
 
+        /** Always fails the judge call after recording an invocation. */
         def streamChatCompletions(messages: List[Message], onToken: String => Unit,
                                   tools: List[ToolSpec] = Nil): LLMResponse =
         {

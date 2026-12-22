@@ -98,7 +98,7 @@ class EphemeralWorkspaceCleanupTaskTest extends AnyFunSuite
 
     /**
      *  Overrides a session's updated_at timestamp.
-     *  @param sessions  Session store.
+     *  @param dbm       Database access coordinator.
      *  @param sessionId Session identifier.
      *  @param timestamp New timestamp.
      */

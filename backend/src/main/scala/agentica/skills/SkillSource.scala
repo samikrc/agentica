@@ -13,7 +13,10 @@ import scala.util.control.NonFatal
  */
 trait SkillSource
 {
-    /** Stable source identifier used in [[SkillMetadata]]. */
+    /**
+     *  Stable source identifier used in [[SkillMetadata]].
+     *  @return  Source identifier.
+     */
     def id: String
 
     /**

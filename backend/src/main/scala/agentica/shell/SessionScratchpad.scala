@@ -127,12 +127,14 @@ class SessionScratchpad(
      *  Returns a unique counter-based key for a computed result (search, LLM output, etc.).
      *  Key format: `"__result_N__"` where `N` is a monotonically-increasing integer.
      *  Each call increments the counter; refs are stable within the scratchpad entry lifetime.
+     *  @return  Fresh computed-result key.
      */
     def nextComputedKey(): String = s"__result_${computedCounter.incrementAndGet()}__"
 
     /**
      *  Returns the number of entries currently held in the scratchpad.
      *  Primarily useful for tests.
+     *  @return  Number of stored scratchpad entries.
      */
     def size: Int = this.synchronized(entries.size)
 

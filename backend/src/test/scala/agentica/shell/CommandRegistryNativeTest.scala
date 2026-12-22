@@ -17,8 +17,11 @@ class CommandRegistryNativeTest extends AnyFunSuite
             ),
             example = "files_search query=term path=."
         )
+        /** Accepts all arguments unchanged for schema-generation tests. */
         def validate(args: Map[String, String]): Either[ArgError, Map[String, String]] = Right(args)
+        /** Echoes the validated input without side effects. */
         def execute(input: Map[String, String], ctx: ExecutionContext): Map[String, String] = input
+        /** Returns a successful empty tool result for the schema test tool. */
         def render(output: Map[String, String], ctx: ExecutionContext): ToolResult = ToolResult(ToolStatus.Ok)
     }
 

@@ -115,7 +115,7 @@ object BackendServer extends cask.Main
      *  Constructs the primary [[LLMProvider]] from the given settings.
      *  When `LLM_PROVIDER=ollama`, uses [[OllamaProvider]] with env-supplied base URL and model.
      *  Otherwise defaults to [[OpenAIProvider]] using the settings' server URL, model, and API key.
-     *  @param s  Application settings to read server URL, model name, and API key from.
+     *  @param settings  Application settings to read server URL, model name, and API key from.
      *  @return   A freshly constructed [[LLMProvider]] instance.
      */
     def buildLLMProvider(settings: AppSettings): LLMProvider = llmProviderType match

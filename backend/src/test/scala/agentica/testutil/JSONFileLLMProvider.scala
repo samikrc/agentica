@@ -49,7 +49,13 @@ class JSONFileLLMProvider(path: Path) extends LLMProvider
         case other => throw IllegalArgumentException(s"Invalid scripted response in $path: ${ujson.write(other)}")
     }
 
-    /** Emits the next scripted Chat Completions response. */
+    /**
+     *  Emits the next scripted Chat Completions response.
+     *  @param messages  Conversation messages sent by the caller.
+     *  @param onToken   Callback receiving scripted content fragments.
+     *  @param tools     Tool definitions advertised for the call.
+     *  @return          Synthetic response metadata for the scripted call.
+     */
     def streamChatCompletions(
         messages: List[Message],
         onToken: String => Unit,
@@ -78,6 +84,9 @@ class JSONFileLLMProvider(path: Path) extends LLMProvider
         tools: List[ToolSpec]
     ): LLMResponse = streamChatCompletions(Nil, onToken, tools)
 
-    /** Returns the number of scripted responses not yet emitted. */
+    /**
+     *  Returns the number of scripted responses not yet emitted.
+     *  @return  Remaining response count.
+     */
     def remainingResponses: Int = queue.size
 }

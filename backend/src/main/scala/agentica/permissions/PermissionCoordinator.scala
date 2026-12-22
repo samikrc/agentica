@@ -30,7 +30,16 @@ final class PermissionCoordinator private[permissions] (
 
 
 
-    /** Emits a uniquely identified request and waits for its decision. */
+    /**
+     *  Emits a uniquely identified permission request and waits for its decision.
+     *  A timeout, interruption, closure, or dispatcher failure is fail-closed and returns `Denied`.
+     *  @param tool     Canonical tool or permission-domain identifier being requested.
+     *  @param path     Optional primary path or resource shown in the prompt.
+     *  @param options  Grant-duration labels offered to the user.
+     *  @param onEvent  Agent-event sink used to emit the permission request.
+     *  @param targets  Fine-grained per-target choices shown in the prompt.
+     *  @return         The user's grant decision, or `Denied` when no decision can be obtained.
+     */
     def request(
         tool:    String,
         path:    Option[String],
@@ -68,7 +77,12 @@ final class PermissionCoordinator private[permissions] (
         finally PermissionCoordinator.unregister(runId, requestId, future)
     }
 
-    /** Resolves one request owned by this run; primarily used by HTTP adapters and tests. */
+    /**
+     *  Resolves one request owned by this run; primarily used by HTTP adapters and tests.
+     *  @param requestId  Unique permission-request identifier originally emitted to the UI.
+     *  @param decision   User decision to complete the pending request with.
+     *  @return           Whether the request was found and completed.
+     */
     def resolve(requestId: String, decision: GrantDecision): PermissionCoordinator.ResolveResult =
         PermissionCoordinator.resolve(runId, requestId, decision)
 

@@ -27,12 +27,17 @@ object LinesCompressor extends Compressor
     /** Lines a query-aware pass may additionally keep. */
     private val QueryLimit = 16
 
-    /** Content type reported in result metadata. */
+    /**
+     *  Content type reported in result metadata.
+     *  @return  Stable content-type label.
+     */
     def contentType: String = "lines"
 
     /**
      *  Compresses a line-oriented payload by run elision.
-     *  @inheritdoc Compressor.compress
+     *  @param text   Original line-oriented text.
+     *  @param query  Optional relevance query; `""` means query-agnostic.
+     *  @return       Compressed text, or `None` when the payload is not compressible.
      */
     def compress(text: String, query: String = ""): Option[String] =
     {

@@ -111,6 +111,7 @@ object ScopeStore
      */
     object Empty extends ScopeStore
     {
+        /** Throws the fail-fast placeholder error used by every empty-store operation. */
         private def fail(): Nothing = throw new IllegalStateException(
             "ScopeStore.Empty is a test placeholder; provide a real or stub store")
 
