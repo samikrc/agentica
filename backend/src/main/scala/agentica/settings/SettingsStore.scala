@@ -28,7 +28,7 @@ object APIMode
  *  @param serverURL            Base URL of the OpenAI-compatible LLM server.
  *  @param apiKey               API key for the LLM server (empty string means no auth / local server).
  *  @param modelName            Model identifier sent to the LLM server.
- *  @param maxIterations        Maximum number of plan→act→observe loop iterations per agent run.
+ *  @param maxAgentLoopIterations  Maximum number of plan→act→observe loop iterations per agent run.
  *  @param contextBudgetTokens  Approximate token budget for the sliding context window.
  *  @param apiMode              LLM API to use: [[APIMode.ChatCompletions]] (default) or [[APIMode.Responses]].
  *  @param vlmServerURL         Base URL of the Vision LLM server (empty = use primary LLM).
@@ -56,7 +56,7 @@ case class AppSettings(
     serverURL:            String  = "http://172.23.64.1:1234",
     apiKey:               String  = "",
     modelName:            String  = "mistralai/ministral-3-14b-reasoning",
-    maxIterations:        Int     = 20,
+    maxAgentLoopIterations: Int  = 20,
     contextBudgetTokens:  Int     = 8000,
     apiMode:              APIMode = APIMode.ChatCompletions,
     vlmServerURL:         String  = "",
@@ -80,6 +80,32 @@ object AppSettings:
     {
         import APIMode.given
         macroRW[AppSettings]
+    }
+
+    /**
+     *  Merges a partial settings JSON object over existing settings.
+     *  Fields absent from `patchText` retain their current values, while present
+     *  fields replace them. Malformed JSON and type mismatches propagate the
+     *  underlying parse failure.
+     *  @param current   Currently persisted settings.
+     *  @param patchText Partial JSON object submitted by the client.
+     *  @return          Merged settings ready for normalization and persistence.
+     *  @throws IllegalArgumentException When the patch is valid JSON but not an object.
+     */
+    def mergePatch(current: AppSettings, patchText: String): AppSettings =
+    {
+        val patch = ujson.read(patchText) match
+        {
+            case obj: ujson.Obj => obj
+            case _              => throw new IllegalArgumentException("settings patch must be a JSON object")
+        }
+        val merged = writeJs(current) match
+        {
+            case obj: ujson.Obj => obj
+            case _              => ujson.Obj()
+        }
+        patch.obj.foreach { case (key, value) => merged.obj(key) = value }
+        read[AppSettings](ujson.write(merged))
     }
 
 /** 
@@ -139,7 +165,7 @@ class SettingsStore(path: Path)
                 "serverURL"           -> ujson.Str(normalized.serverURL),
                 "apiKey"              -> ujson.Str(normalized.apiKey),
                 "modelName"           -> ujson.Str(normalized.modelName),
-                "maxIterations"       -> ujson.Num(normalized.maxIterations),
+                "maxAgentLoopIterations" -> ujson.Num(normalized.maxAgentLoopIterations),
                 "contextBudgetTokens" -> ujson.Num(normalized.contextBudgetTokens),
                 "apiMode"             -> ujson.Str(normalized.apiMode.toString.toLowerCase),
                 "vlmServerURL"        -> ujson.Str(normalized.vlmServerURL),

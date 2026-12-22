@@ -58,7 +58,7 @@ AgentLoop.run(session, history, userMsg, traceId, cancelFlag, onToken, onEvent):
   iteration = 1
 
   loop:
-    if iteration > maxIterations:
+    if iteration > maxAgentLoopIterations:
       emit AgentError("max_iterations_exceeded")
       return
 
@@ -113,14 +113,14 @@ Rationale: the cancel flag is a run-scoped input, conceptually identical to `tra
 
 ### 3.4 Max Iterations
 
-**Decision (Q-2): `maxIterations` is a global setting in `AppSettings` / `settings.json`, exposed in the Settings dialog alongside LLM URL and model.** Default value: **20**. The loop reads it from the injected settings at run start — it is not re-read mid-run.
+**Decision (Q-2): `maxAgentLoopIterations` is a global advanced setting in `AppSettings` / `settings.json`; it is intentionally not exposed in the Settings dialog.** Default value: **20**. The loop reads it from the injected settings at run start — it is not re-read mid-run.
 
 The `AppSettings` model gains:
 ```scala
-maxIterations: Int = 20
+maxAgentLoopIterations: Int = 20
 ```
 
-This means it appears in the Settings modal under an "Agent" section (or alongside the LLM settings), is persisted in `settings.json`, and is loaded by `AgentLoop` on construction. Per-session override is deferred.
+This means it is persisted in `settings.json` and loaded by `AgentLoop` on construction, but remains an advanced hand-edited setting rather than a Settings-modal control. `POST /settings` uses patch semantics so UI saves preserve it. Per-session override is deferred.
 
 ### 3.5 Tool Result Injection and Tool Call Format
 
@@ -664,7 +664,7 @@ Phase 2 `ContextManager` needs:
 4. **Current user message**: always included.
 5. **Tool result messages**: always included if they are part of the current run's loop (they're ephemeral and essential for the current turn).
 
-**Decision (Q-11):** `contextBudgetTokens: Int = 8000` added to `AppSettings`, exposed in the Settings dialog alongside LLM URL and model name. Conservative default (8000) is safe for smallest common local models (Mistral 7B at 4K–8K window); users with 32K+ models raise it once. Token estimation uses `text.length / 4` (fast, good enough for windowing). Model-derived context length is not used — unreliable for local providers.
+**Decision (Q-11):** `contextBudgetTokens: Int = 8000` added to `AppSettings` as an advanced hidden setting rather than a raw Settings-dialog token box. Conservative default (8000) is safe for smallest common local models (Mistral 7B at 4K–8K window); users with 32K+ models raise it once. Token estimation uses `text.length / 4` (fast, good enough for windowing). Model-derived context length is not used — unreliable for local providers.
 
 Priority within the budget (highest to lowest):
 1. System prompt — always included, outside the budget.
@@ -1270,7 +1270,7 @@ enum AgentEvent:
 | # | Question | Impact |
 |---|---|---|
 | ~~**Q-1**~~ | ~~How should the `cancelFlag: AtomicBoolean` be threaded into `AgentLoop`?~~ | **Decided**: add to `AgentEngine.run()` signature |
-| ~~**Q-2**~~ | ~~Is `maxIterations` hardcoded, global setting, or per-session?~~ | **Decided**: global `AppSettings` field, default 20, exposed in Settings UI |
+| ~~**Q-2**~~ | ~~Is `maxAgentLoopIterations` hardcoded, global setting, or per-session?~~ | **Decided**: global advanced `AppSettings` field, default 20, not exposed in Settings UI |
 | ~~**Q-3/Q-4/Q-13**~~ | ~~Tool result injection and tool call format~~ | **Decided**: plain `assistant`/`user` turns; inline `run(command="...")` text; `ToolCallParser` extracts and logs all calls |
 | ~~**Q-5**~~ | ~~Final answer: absence of `run()` sufficient, or require explicit marker?~~ | **Decided**: explicit `<done>` marker required; soft fallback (accept without marker, log warning) if absent |
 | ~~**Q-6**~~ | ~~Token budget for a single tool result body?~~ | **Decided**: fixed constant in `Presentation.scala` — 8000 originally, **15,000 since Oct 2026** (§4.5); overflow → `SessionScratchpad` with path-keyed stable refs + staleness check + LRU eviction (max 20 entries, true LRU since AG-31) |
@@ -1332,11 +1332,11 @@ Given the dependency graph, the recommended order is:
 - `server/Routes.scala` — add `cancelFlag` to `agentEngine.run()` call; add the `PermissionCoordinator` `TrieMap[(runId, requestId), CompletableFuture[GrantDecision]]` registry; add `POST /permissions/:runId`; **upgrade `GET /log/stream` to WebSocket (`@cask.websocket`, `WsHandler`/`WsActor`)** (Phase 2); **add `GET /sessions/:id/agent-turns`** (Phase 2.5); serve `log-viewer.html` static route
 - `agent/AgentEngine.scala` — add `cancelFlag: AtomicBoolean` parameter to `run()`; add `PermissionRequired` to `AgentEvent` enum
 - `agent/AgentLoop.scala` — **add `agentTurnStore: AgentTurnStore` constructor parameter; accumulate `thinking`/`tool_call` steps in `ListBuffer`; persist `AgentTurn` on `Final`** (Phase 2.5)
-- `settings/SettingsStore.scala` — add `maxIterations: Int = 20` and `contextBudgetTokens: Int = 8000` to `AppSettings`
+- `settings/SettingsStore.scala` — add `maxAgentLoopIterations: Int = 20` and `contextBudgetTokens: Int = 8000` to `AppSettings`
 - `observability/TraceLogger.scala` — add file output to `AppDirs.dataDir/logs/agentica.log` alongside stdout; expand structured field set
 - `ui/index.html` — add "Debug log" button; add permission modal
 - `ui/js/chat.js` — handle `permission_required` SSE event, show modal, POST decision; **Markdown rendering via `marked.js`; live step rendering via `onIteration`/`onToolStart`/`onToolResult`; `loadHistory` with agent-turn interleaving** (Phase 2 / 2.5)
-- `ui/js/settings.js` — expose `maxIterations` and `contextBudgetTokens` in settings modal
+- `ui/js/settings.js` — omit `maxAgentLoopIterations` and `contextBudgetTokens` from the settings modal; backend patch semantics preserve these advanced settings on save
 - `ui/css/main.css` — **add agent step styles (`.agent-steps`, `.agent-iter`, `.agent-thinking`, `.agent-tool-chip`)** (Phase 2.5)
 
 ### New resources:

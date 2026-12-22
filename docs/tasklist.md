@@ -133,7 +133,7 @@ Goal: replace the Phase 1 single-call loop with a safe plan→act→observe agen
 
 ### Step 4 — Context Management
 
-- [x] Add `contextBudgetTokens: Int = 8000` to `AppSettings`; expose in Settings dialog.
+- [x] Add `contextBudgetTokens: Int = 8000` to `AppSettings` as an advanced hidden setting (not exposed in the Settings dialog).
 - [x] Implement token estimation in `ContextManager`: `text.length / 4` per message.
 - [x] Implement budget-aware history window: include messages newest-first until budget exhausted; system prompt, current user message, and in-flight tool results always included regardless of budget.
 - [x] Log truncation events at `TraceLogger.debug` (`messagesDropped`, `budgetTokens`) when messages are dropped.
@@ -154,7 +154,7 @@ Goal: replace the Phase 1 single-call loop with a safe plan→act→observe agen
 *All of the above must be in place before the loop can be wired end-to-end*
 
 - [x] Add `cancelFlag: AtomicBoolean` parameter to `AgentEngine.run()` and update `AgentLoop` and `Routes.scala`.
-- [x] Add `maxIterations: Int` (default 20) to `AppSettings` and expose in Settings UI.
+- [x] Add `maxAgentLoopIterations: Int` (default 20) to `AppSettings` as an advanced hidden setting (not exposed in the Settings UI).
 - [x] Implement `ToolCallParser`: scan model response text for all `run(command="...")` occurrences; return `List[ToolCallResult]` (sum of `Success(ParsedToolCall)` and `Failure(ParseFailure)`); log parse failures as `TraceLogger.warn`; inject a structured `parse_failed` error result into `[TOOL RESULT]` for each failure so the model can self-correct (never silently drop — see `agent_loop_runtime.md` §3.6).
 - [x] Implement multi-iteration plan→act→observe loop with cancellation check and max-iteration cap.
 - [x] Inject tool results back as plain `user`-role turns prefixed with `[TOOL RESULT]`.

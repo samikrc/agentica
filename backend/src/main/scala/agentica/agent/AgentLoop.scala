@@ -22,7 +22,7 @@ import scala.util.control.NonFatal
 
 /**
  *  Full Phase 2 plan→act→observe agent loop.
- *  Iterates up to `settings.maxIterations` times, dispatching the native function
+ *  Iterates up to `settings.maxAgentLoopIterations` times, dispatching the native function
  *  calls (`tool_calls`) in each LLM response through [[VirtualShell]], injecting
  *  results as `tool`-role messages correlated by `tool_call_id`, until the model
  *  responds with no further tool calls.
@@ -33,7 +33,7 @@ import scala.util.control.NonFatal
  *  @param agentTurnStore           Persistence layer for turn step trajectories.
  *  @param tokenAccounting          Records LLM token usage per call.
  *  @param virtualShell             Dispatches tool calls through the command registry.
- *  @param initialSettings          Application settings applied at construction (maxIterations, etc.);
+ *  @param initialSettings          Application settings applied at construction (maxAgentLoopIterations, etc.);
  *                                  replaced for later runs by [[updateSettings]].
  *  @param scopeStore               Permission grant store for sensitive tools.
  *  @param memoryStore              Session-scoped key-value memory store.
@@ -116,7 +116,7 @@ class AgentLoop(
         TraceLogger.info("-", "settings_updated",
             Map("apiMode"             -> settings.apiMode.toString,
                 "contextBudgetTokens" -> settings.contextBudgetTokens.toString,
-                "maxIterations"       -> settings.maxIterations.toString))
+                "maxAgentLoopIterations" -> settings.maxAgentLoopIterations.toString))
     }
 
     /**
@@ -363,11 +363,11 @@ class AgentLoop(
         {
             // --- Safety guards (checked before every LLM call) ---
 
-            if (iteration > settings.maxIterations)
+            if (iteration > settings.maxAgentLoopIterations)
             {
                 // Hard cap: prevents runaway loops on models that keep requesting tools.
                 TraceLogger.warn(traceId, "max_iterations_exceeded",
-                    Map("maxIterations" -> settings.maxIterations.toString))
+                    Map("maxAgentLoopIterations" -> settings.maxAgentLoopIterations.toString))
                 // Terminal path (runaway loop): drop this run's computed rows.
                 purgeRunIndex(traceId)
                 emitEvent(AgentEvent.AgentError("max_iterations_exceeded"))

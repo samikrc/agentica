@@ -838,7 +838,7 @@ Rationale: the references (§20) repeatedly note that long-horizon completion �
 - Per-OS packaging exploration deferred until Phase 5
 
 ### Phase 2 *(Complete)*
-- Full plan→act→observe agent loop with native `tool_calls` dispatch (`ToolCallParser` from the initial text protocol has since been removed), cancellation, and `maxIterations` cap — see `agent_loop_runtime.md` §3
+- Full plan→act→observe agent loop with native `tool_calls` dispatch (`ToolCallParser` from the initial text protocol has since been removed), cancellation, and `maxAgentLoopIterations` cap — see `agent_loop_runtime.md` §3
 - Context management: token-budget-aware sliding window, newest-first truncation, system prompt with `{{TOOL_INDEX}}` / `{{ROOT_PATH}}` / `{{TODAY}}` substitution
 - Virtual shell runtime: `Tokenizer`, `CommandRegistry`, `VirtualShell`, `Presentation` layer (15,000-char body budget, `$scratch/<path>` scratchpad for overflow)
 - Action families implemented: `files_*` (`read`, `write`, `list`, `search`, `stat`), `memory_*` (`get`, `set`, `list`). `llm_*` (`summarize`, `extract`, `classify`) remain stubs — Phase 2 Step 5 incomplete

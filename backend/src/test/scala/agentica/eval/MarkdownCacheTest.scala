@@ -50,7 +50,7 @@ class MarkdownCacheTest extends AnyFunSuite
 
     private val settings = AppSettings(
         apiMode        = agentica.settings.APIMode.ChatCompletions,
-        maxIterations  = 5,
+        maxAgentLoopIterations = 5,
         vlmParallelism = 1
     )
 

@@ -120,7 +120,7 @@ class GoldenScenarioRunner(scenarioPath: Path, workspaceFiles: Map[String, Strin
         val messageStore  = new CapturingMessageStore()
         val runStore      = new CapturingRunStore()
         val accounting    = new StubTokenAccounting()
-        val settings      = AppSettings(maxIterations = 20, contextBudgetTokens = 8000)
+        val settings      = AppSettings(maxAgentLoopIterations = 20, contextBudgetTokens = 8000)
         val commandRegistry = CommandRegistry()
         // Register all standard tools
         List(FilesRead, FilesWrite, FilesList, FilesSearch, FilesStat).foreach(t => commandRegistry.register(t))
