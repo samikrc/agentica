@@ -57,7 +57,7 @@ class SettingsStoreTest extends AnyFunSuite
     }
 
     test("AppSettings with missing apiMode field falls back to ChatCompletions") {
-        val json   = """{"theme":"light","showStatusLine":false,"serverURL":"http://localhost:1234","modelName":"test-model","maxIterations":20,"contextBudgetTokens":8000}"""
+        val json   = """{"theme":"light","showStatusLine":false,"serverURL":"http://localhost:1234","modelName":"test-model","maxAgentLoopIterations":20,"contextBudgetTokens":8000}"""
         val parsed = read[AppSettings](json)
         assert(parsed.apiMode == APIMode.ChatCompletions)
     }
@@ -190,4 +190,67 @@ class SettingsStoreTest extends AnyFunSuite
         assert(loaded.serpAPIKey.isEmpty)
         path.toFile.delete()
     }
+
+    test("settings patch preserves hidden fields absent from the request body") {
+        val current = AppSettings(
+            theme = "dark",
+            maxAgentLoopIterations = 40,
+            contextBudgetTokens = 16000
+        )
+        val merged = AppSettings.mergePatch(current, """{"theme":"light"}""")
+        assert(merged.theme == "light")
+        assert(merged.maxAgentLoopIterations == 40)
+        assert(merged.contextBudgetTokens == 16000)
+    }
+
+    test("settings patch updates hidden fields when they are present") {
+        val merged = AppSettings.mergePatch(
+            AppSettings(maxAgentLoopIterations = 40, contextBudgetTokens = 16000),
+            """{"maxAgentLoopIterations":7,"contextBudgetTokens":12000}"""
+        )
+        assert(merged.maxAgentLoopIterations == 7)
+        assert(merged.contextBudgetTokens == 12000)
+    }
+
+    test("settings patch rejects a non-object body") {
+        assertThrows[IllegalArgumentException] {
+            AppSettings.mergePatch(AppSettings(), """["theme"]""")
+        }
+    }
+
+    test("SettingsStore ignores the removed legacy iteration key in older files") {
+        val path = java.nio.file.Files.createTempFile("settings-test", ".json")
+        java.nio.file.Files.writeString(path, """{"theme":"dark","modelName":"legacy-model","maxIterations":40}""")
+        val loaded = SettingsStore(path).load()
+        assert(loaded.theme == "dark")
+        assert(loaded.modelName == "legacy-model")
+        assert(loaded.maxAgentLoopIterations == 20)
+        path.toFile.delete()
+    }
+
+    test("SettingsStore writes only the renamed iteration setting") {
+        val path = java.nio.file.Files.createTempFile("settings-test", ".json")
+        val store = SettingsStore(path)
+        store.save(AppSettings(maxAgentLoopIterations = 40))
+        val raw = java.nio.file.Files.readString(path)
+        assert(raw.contains("\"maxAgentLoopIterations\""))
+        assert(!raw.contains("\"maxIterations\""))
+        path.toFile.delete()
+    }
+
+    test("saved settings patch preserves hidden values through normalization") {
+        val path = java.nio.file.Files.createTempFile("settings-test", ".json")
+        val store = SettingsStore(path)
+        store.save(AppSettings(maxAgentLoopIterations = 40, contextBudgetTokens = 16000))
+        val merged = AppSettings.mergePatch(store.load(), """{"theme":"neon","vlmParallelism":99}""")
+        val saved = store.save(merged)
+        assert(saved.theme == "light")
+        assert(saved.vlmParallelism == 32)
+        assert(saved.maxAgentLoopIterations == 40)
+        assert(saved.contextBudgetTokens == 16000)
+        assert(store.load().maxAgentLoopIterations == 40)
+        assert(store.load().contextBudgetTokens == 16000)
+        path.toFile.delete()
+    }
+
 }

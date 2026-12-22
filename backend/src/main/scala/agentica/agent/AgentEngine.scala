@@ -51,7 +51,7 @@ trait AgentEngine
     /**
      *  Replaces the settings used by future runs.
      *  Called when the user saves settings so non-provider changes (`apiMode`,
-     *  `contextBudgetTokens`, `maxIterations`, `debugMode`, `vlmParallelism`) take
+     *  `contextBudgetTokens`, `maxAgentLoopIterations`, `debugMode`, `vlmParallelism`) take
      *  effect without a server restart. Runs already in progress keep the settings
      *  snapshot they started with.
      *  @param settings  Settings to apply to subsequent runs.

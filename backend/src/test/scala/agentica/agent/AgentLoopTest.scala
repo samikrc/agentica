@@ -150,7 +150,7 @@ class AgentLoopTest extends AnyFunSuite
     private val userMsg = Message(id = "u1", sessionId = "s1", role = MessageRole.User,
                                   content = "Do something", timestamp = "")
 
-    private val defaultSettings = AppSettings(maxIterations = 5, contextBudgetTokens = 8000)
+    private val defaultSettings = AppSettings(maxAgentLoopIterations = 5, contextBudgetTokens = 8000)
 
     /**
      *  AgentLoop subclass that overrides the Phase 2B buildCtx placeholder
@@ -357,10 +357,10 @@ class AgentLoopTest extends AnyFunSuite
 
     // ── Max iterations cap ────────────────────────────────────────────────────
 
-    test("stops with AgentError after maxIterations with infinite tool calls") {
+    test("stops with AgentError after maxAgentLoopIterations with infinite tool calls") {
         // Every LLM response contains a tool call — loop should hit the cap.
         val infiniteToolCalls = List.fill(10)(toolCallResp("files_stat", """{"path":"x"}"""))
-        val settings          = AppSettings(maxIterations = 3, contextBudgetTokens = 8000)
+        val settings          = AppSettings(maxAgentLoopIterations = 3, contextBudgetTokens = 8000)
         val (loop, _, _, shell, _) = makeLoop(infiniteToolCalls, settings = settings)
 
         var errorEmitted = false
@@ -373,7 +373,7 @@ class AgentLoopTest extends AnyFunSuite
         )
 
         assert(errorEmitted,               "AgentError(max_iterations_exceeded) must be emitted")
-        assert(shell.dispatchCount == 3,   "tool calls dispatched for exactly maxIterations iterations")
+        assert(shell.dispatchCount == 3,   "tool calls dispatched for exactly maxAgentLoopIterations iterations")
     }
 
     // ── Parse failure injection ───────────────────────────────────────────────

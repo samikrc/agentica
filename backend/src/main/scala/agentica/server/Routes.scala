@@ -244,19 +244,31 @@ class Routes(
         }
     }
 
-    /** 
-     *  Saves application settings, notifies [[onSettingsSaved]], and returns the normalized value.
-     *  @param request  Authenticated HTTP request whose JSON body contains the settings.
-     *  @return         JSON response containing the normalized persisted settings.
+    /**
+     *  Merges a partial settings object over persisted settings, saves the result,
+     *  notifies [[onSettingsSaved]], and returns the normalized value. Fields absent
+     *  from the request body retain their persisted values.
+     *  @param request  Authenticated HTTP request whose JSON body contains a settings patch.
+     *  @return         JSON response containing the normalized persisted settings, or 400 for invalid JSON.
      */
     @cask.route("/settings", methods = Seq("post", "options"))
     def saveSettings(request: Request): Response[Response.Data] =
     {
         withAuth(request) {
-            val body    = read[AppSettings](request.text())
-            val saved   = settingsStore.save(body)
-            onSettingsSaved(saved)
-            Response(write(saved), headers = Seq("Content-Type" -> "application/json"))
+            val current = settingsStore.load()
+            val merged =
+                try Some(AppSettings.mergePatch(current, request.text()))
+                catch { case NonFatal(_) => None }
+            merged match
+            {
+                case Some(body) =>
+                    val saved = settingsStore.save(body)
+                    onSettingsSaved(saved)
+                    Response(write(saved), headers = Seq("Content-Type" -> "application/json"))
+                case None =>
+                    Response("""{"error":"invalid settings JSON"}""", statusCode = 400,
+                        headers = Seq("Content-Type" -> "application/json"))
+            }
         }
     }
 

@@ -265,7 +265,7 @@ The backend serves both the REST/SSE API **and** the static UI files:
 
 The bearer token is passed as an `Authorization: Bearer ...` header for most API calls and reaches the UI via a `#token=` URL fragment that is stripped after page load. The log viewer exchanges it for a single-use `?ticket=` since `WebSocket` cannot send headers.
 
-Settings changes via `POST /settings` take effect immediately: `BackendServer` rebuilds the LLM/VLM providers and passes them to `AgentLoop.updateProviders`, so no server restart is required.
+Settings changes via `POST /settings` take effect immediately: `BackendServer` rebuilds the LLM/VLM providers and passes them to `AgentLoop.updateProviders`, so no server restart is required. The endpoint accepts a partial JSON patch; fields omitted from the request retain their persisted values, including advanced settings not shown in the UI.
 
 ---
 
