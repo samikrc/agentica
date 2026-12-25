@@ -2,7 +2,7 @@ package agentica.eval
 
 import agentica.llm.{LLMProvider, LLMResponse, ToolSpec, VisionResult}
 import agentica.session.{Message, MessageRole}
-import agentica.settings.{APIMode, AppSettings}
+import agentica.settings.{APIMode, AppSettings, GeneralSettings, LLMSettings, VLMSettings}
 import agentica.testutil.{ScriptedLLMProvider, ScriptedResponse}
 import org.apache.pdfbox.pdmodel.{PDDocument, PDPage, PDPageContentStream}
 import org.apache.pdfbox.pdmodel.font.{PDType1Font, Standard14Fonts}
@@ -101,7 +101,7 @@ class EvalHarnessSmokeTest extends AnyFunSuite
         // Chat Completions: the second question's context must carry the first turn's tool output.
         val chatLlm = new ScriptedLLMProvider(qaResponses("smoke.md", questions))
         EvalHarness.runEvalBundles(docPath, questions, List(bundle("chat", chatLlm)),
-            AppSettings(apiMode = APIMode.ChatCompletions, maxAgentLoopIterations = 8, vlmParallelism = 1),
+            AppSettings(general = GeneralSettings(maxAgentLoopIterations = 8), llm = LLMSettings(apiMode = APIMode.ChatCompletions), vlm = VLMSettings(parallelism = 1)),
             30000L, 30000L)
         assert(chatLlm.recordedInputs.size > 5,
             s"expected both questions to reach the provider, got ${chatLlm.recordedInputs.size} calls")
@@ -112,7 +112,7 @@ class EvalHarnessSmokeTest extends AnyFunSuite
         val rspLlm = new ScriptedLLMProvider(qaResponses("smoke.md", questions))
         rspLlm.responseIdToReturn = Some("resp-smoke-1")
         EvalHarness.runEvalBundles(docPath, questions, List(bundle("rsp", rspLlm)),
-            AppSettings(apiMode = APIMode.Responses, maxAgentLoopIterations = 8, vlmParallelism = 1),
+            AppSettings(general = GeneralSettings(maxAgentLoopIterations = 8), llm = LLMSettings(apiMode = APIMode.Responses), vlm = VLMSettings(parallelism = 1)),
             30000L, 30000L)
         assert(rspLlm.recordedPrevIds.headOption.flatten.isEmpty,
             "first question must start with a cold chain")
@@ -257,9 +257,9 @@ class EvalHarnessSmokeTest extends AnyFunSuite
         )
 
         val settings = AppSettings(
-            apiMode        = agentica.settings.APIMode.ChatCompletions,
-            maxAgentLoopIterations = 8,
-            vlmParallelism = 1
+            general = GeneralSettings(maxAgentLoopIterations = 8),
+            llm = LLMSettings(apiMode = APIMode.ChatCompletions),
+            vlm = VLMSettings(parallelism = 1)
         )
 
         val (rootDir, results) = EvalHarness.runEvalBundles(
@@ -431,7 +431,7 @@ class EvalHarnessSmokeTest extends AnyFunSuite
             docPath           = docPath,
             questions         = questions,
             bundles           = List(bundle),
-            settings          = AppSettings(apiMode = agentica.settings.APIMode.ChatCompletions, maxAgentLoopIterations = 5, vlmParallelism = 1),
+            settings          = AppSettings(general = GeneralSettings(maxAgentLoopIterations = 5), llm = LLMSettings(apiMode = APIMode.ChatCompletions), vlm = VLMSettings(parallelism = 1)),
             conversionTimeoutMs = 30000L,
             questionTimeoutMs   = 30000L
         )
@@ -477,9 +477,9 @@ class EvalHarnessSmokeTest extends AnyFunSuite
     }
 
     private val smokeSettings = AppSettings(
-        apiMode        = agentica.settings.APIMode.ChatCompletions,
-        maxAgentLoopIterations = 8,
-        vlmParallelism = 1
+        general = GeneralSettings(maxAgentLoopIterations = 8),
+        llm = LLMSettings(apiMode = APIMode.ChatCompletions),
+        vlm = VLMSettings(parallelism = 1)
     )
 
     test("Timed-out agent turns are marked timeout and skipped by the judge") {

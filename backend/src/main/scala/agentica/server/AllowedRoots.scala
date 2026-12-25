@@ -1,5 +1,6 @@
 package agentica.server
 
+import agentica.platform.{Platform, PlatformOS}
 import java.io.File
 import java.nio.file.{Path, Paths}
 
@@ -15,8 +16,7 @@ import java.nio.file.{Path, Paths}
  */
 object AllowedRoots
 {
-    private val caseInsensitive: Boolean =
-        System.getProperty("os.name").toLowerCase.contains("win")
+    private val caseInsensitive: Boolean = Platform.os == PlatformOS.Windows
 
     /**
      *  Resolves a path to its absolute, normalized form for boundary comparison.

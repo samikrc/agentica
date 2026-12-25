@@ -19,7 +19,15 @@ const Settings = (() => {
     serpAPIKey: '',
     webFetchPDFTextFallback: true,
     webTrustedDomains: [],
-    webTrustPopularDomains: true
+    webTrustPopularDomains: true,
+    audioProvider: 'local',
+    audioWhisperExecutable: '',
+    audioWhisperVariant: 'auto',
+    audioFFmpegExecutable: '',
+    audioModel: 'large-v3-turbo',
+    audioModelPath: '',
+    audioUseGPU: true,
+    audioYtDlpExecutable: ''
   };
 
   const btnSettings = document.getElementById('btn-settings');
@@ -63,6 +71,15 @@ const Settings = (() => {
   // Debug tab
   const debugModeCheckbox = document.getElementById('settings-debug-mode');
 
+  // Audio tab
+  const audioWhisperPathInput = document.getElementById('settings-audio-whisper-path');
+  const audioWhisperVariantSelect = document.getElementById('settings-audio-whisper-variant');
+  const audioFFmpegPathInput = document.getElementById('settings-audio-ffmpeg-path');
+  const audioModelSelect = document.getElementById('settings-audio-model');
+  const audioModelPathInput = document.getElementById('settings-audio-model-path');
+  const audioYtDlpPathInput = document.getElementById('settings-audio-ytdlp-path');
+  const audioUseGPUCheckbox = document.getElementById('settings-audio-use-gpu');
+
   // Tab switching
   const tabs  = document.querySelectorAll('.settings-tab');
   const panes = document.querySelectorAll('.settings-tab-pane');
@@ -76,27 +93,40 @@ const Settings = (() => {
   });
 
   function apply(settings) {
+    const general = settings?.general || {};
+    const llm = settings?.llm || {};
+    const vlm = settings?.vlm || {};
+    const web = settings?.web || {};
+    const audio = settings?.audio || {};
     _settings = {
-      theme: settings?.theme === 'dark' ? 'dark' : 'light',
-      showStatusLine: !!settings?.showStatusLine,
-      serverURL: settings?.serverURL ?? _settings.serverURL,
-      apiKey: settings?.apiKey ?? '',
-      modelName: settings?.modelName ?? _settings.modelName,
-      apiMode: settings?.apiMode === 'responses' ? 'responses' : 'chatcompletions',
-      vlmServerURL: settings?.vlmServerURL ?? '',
-      vlmAPIKey: settings?.vlmAPIKey ?? '',
-      vlmModel: settings?.vlmModel ?? '',
-      debugMode: !!settings?.debugMode,
-      vlmParallelism: Math.max(1, Math.min(32, parseInt(settings?.vlmParallelism) || 4)),
-      allowedRoots: settings?.allowedRoots ?? '',
-      webSearchProvider: ['auto', 'brave', 'tavily', 'you', 'serpapi'].includes(settings?.webSearchProvider) ? settings.webSearchProvider : 'auto',
-      braveAPIKey: settings?.braveAPIKey ?? '',
-      tavilyAPIKey: settings?.tavilyAPIKey ?? '',
-      youAPIKey: settings?.youAPIKey ?? '',
-      serpAPIKey: settings?.serpAPIKey ?? '',
-      webFetchPDFTextFallback: settings?.webFetchPDFTextFallback !== false,
-      webTrustedDomains: Array.isArray(settings?.webTrustedDomains) ? settings.webTrustedDomains : [],
-      webTrustPopularDomains: settings?.webTrustPopularDomains !== false
+      theme: general.theme === 'dark' ? 'dark' : 'light',
+      showStatusLine: !!general.showStatusLine,
+      serverURL: llm.serverURL ?? _settings.serverURL,
+      apiKey: llm.apiKey ?? '',
+      modelName: llm.modelName ?? _settings.modelName,
+      apiMode: llm.apiMode === 'responses' ? 'responses' : 'chatcompletions',
+      vlmServerURL: vlm.serverURL ?? '',
+      vlmAPIKey: vlm.apiKey ?? '',
+      vlmModel: vlm.model ?? '',
+      debugMode: !!general.debugMode,
+      vlmParallelism: Math.max(1, Math.min(32, parseInt(vlm.parallelism) || 4)),
+      allowedRoots: general.allowedRoots ?? '',
+      webSearchProvider: ['auto', 'brave', 'tavily', 'you', 'serpapi'].includes(web.searchProvider) ? web.searchProvider : 'auto',
+      braveAPIKey: web.braveAPIKey ?? '',
+      tavilyAPIKey: web.tavilyAPIKey ?? '',
+      youAPIKey: web.youAPIKey ?? '',
+      serpAPIKey: web.serpAPIKey ?? '',
+      webFetchPDFTextFallback: web.fetchPDFTextFallback !== false,
+      webTrustedDomains: Array.isArray(web.trustedDomains) ? web.trustedDomains : [],
+      webTrustPopularDomains: web.trustPopularDomains !== false,
+      audioProvider: audio.provider === 'server' ? 'server' : 'local',
+      audioWhisperExecutable: audio.whisperExecutable ?? '',
+      audioWhisperVariant: ['auto', 'cpu', 'cuda118', 'cuda124'].includes(audio.whisperVariant) ? audio.whisperVariant : 'auto',
+      audioFFmpegExecutable: audio.ffmpegExecutable ?? '',
+      audioModel: audio.model || 'large-v3-turbo',
+      audioModelPath: audio.modelPath ?? '',
+      audioUseGPU: audio.useGPU !== false,
+      audioYtDlpExecutable: audio.ytDlpExecutable ?? ''
     };
     document.documentElement.dataset.theme = _settings.theme;
 
@@ -130,6 +160,23 @@ const Settings = (() => {
 
     // Debug
     if (debugModeCheckbox) debugModeCheckbox.checked = _settings.debugMode;
+
+    // Audio
+    if (audioWhisperPathInput) audioWhisperPathInput.value = _settings.audioWhisperExecutable;
+    if (audioWhisperVariantSelect) audioWhisperVariantSelect.value = _settings.audioWhisperVariant;
+    if (audioFFmpegPathInput) audioFFmpegPathInput.value = _settings.audioFFmpegExecutable;
+    if (audioModelSelect) {
+      if (!Array.from(audioModelSelect.options).some(o => o.value === _settings.audioModel)) {
+        const opt = document.createElement('option');
+        opt.value = _settings.audioModel;
+        opt.textContent = _settings.audioModel;
+        audioModelSelect.appendChild(opt);
+      }
+      audioModelSelect.value = _settings.audioModel;
+    }
+    if (audioModelPathInput) audioModelPathInput.value = _settings.audioModelPath;
+    if (audioYtDlpPathInput) audioYtDlpPathInput.value = _settings.audioYtDlpExecutable;
+    if (audioUseGPUCheckbox) audioUseGPUCheckbox.checked = _settings.audioUseGPU;
 
     // Status line visibility
     const statusLine = document.getElementById('status-line');
@@ -184,6 +231,15 @@ const Settings = (() => {
     if (webSearchTestResult) webSearchTestResult.textContent = '';
     // Debug
     if (debugModeCheckbox) debugModeCheckbox.checked = _settings.debugMode;
+    // Audio
+    if (audioWhisperPathInput) audioWhisperPathInput.value = _settings.audioWhisperExecutable;
+    if (audioWhisperVariantSelect) audioWhisperVariantSelect.value = _settings.audioWhisperVariant;
+    if (audioFFmpegPathInput) audioFFmpegPathInput.value = _settings.audioFFmpegExecutable;
+    if (audioModelSelect) audioModelSelect.value = _settings.audioModel;
+    if (audioModelPathInput) audioModelPathInput.value = _settings.audioModelPath;
+    if (audioYtDlpPathInput) audioYtDlpPathInput.value = _settings.audioYtDlpExecutable;
+    if (audioUseGPUCheckbox) audioUseGPUCheckbox.checked = _settings.audioUseGPU;
+    if (typeof AudioSettings !== 'undefined') AudioSettings.refresh();
 
     // Reset to General tab
     tabs.forEach(t => t.classList.toggle('active', t.dataset.tab === 'general'));
@@ -232,28 +288,46 @@ const Settings = (() => {
 
   function collectSettings() {
     return {
-      theme: themeSelect.value,
-      showStatusLine: showStatusLineCheckbox.checked,
-      serverURL: serverURLInput.value.trim(),
-      apiKey: apiKeyInput.value.trim(),
-      modelName: modelNameInput.value.trim(),
-      apiMode: apiModeSelect.value,
-      vlmServerURL: vlmServerURLInput.value.trim(),
-      vlmAPIKey: vlmAPIKeyInput.value.trim(),
-      vlmModel: vlmModelInput.value.trim(),
-      debugMode: debugModeCheckbox.checked,
-      vlmParallelism: vlmParallelCheckbox.checked ? Math.max(1, Math.min(32, parseInt(vlmParallelismInput.value) || 4)) : 1,
-      allowedRoots: allowedRootsInput ? allowedRootsInput.value.trim() : '',
-      webSearchProvider: webSearchProviderSelect ? webSearchProviderSelect.value : 'auto',
-      braveAPIKey: braveAPIKeyInput ? braveAPIKeyInput.value.trim() : '',
-      tavilyAPIKey: tavilyAPIKeyInput ? tavilyAPIKeyInput.value.trim() : '',
-      youAPIKey: youAPIKeyInput ? youAPIKeyInput.value.trim() : '',
-      serpAPIKey: serpAPIKeyInput ? serpAPIKeyInput.value.trim() : '',
-      webFetchPDFTextFallback: webFetchPDFTextFallbackCheckbox ? webFetchPDFTextFallbackCheckbox.checked : true,
-      webTrustedDomains: webTrustedDomainsInput
-        ? webTrustedDomainsInput.value.split(/[\n,]/).map(value => value.trim()).filter(Boolean)
-        : [],
-      webTrustPopularDomains: webTrustPopularCheckbox ? webTrustPopularCheckbox.checked : true
+      general: {
+        theme: themeSelect.value,
+        showStatusLine: showStatusLineCheckbox.checked,
+        debugMode: debugModeCheckbox.checked,
+        allowedRoots: allowedRootsInput ? allowedRootsInput.value.trim() : ''
+      },
+      llm: {
+        serverURL: serverURLInput.value.trim(),
+        apiKey: apiKeyInput.value.trim(),
+        modelName: modelNameInput.value.trim(),
+        apiMode: apiModeSelect.value
+      },
+      vlm: {
+        serverURL: vlmServerURLInput.value.trim(),
+        apiKey: vlmAPIKeyInput.value.trim(),
+        model: vlmModelInput.value.trim(),
+        parallelism: vlmParallelCheckbox.checked ? Math.max(1, Math.min(32, parseInt(vlmParallelismInput.value) || 4)) : 1
+      },
+      web: {
+        searchProvider: webSearchProviderSelect ? webSearchProviderSelect.value : 'auto',
+        braveAPIKey: braveAPIKeyInput ? braveAPIKeyInput.value.trim() : '',
+        tavilyAPIKey: tavilyAPIKeyInput ? tavilyAPIKeyInput.value.trim() : '',
+        youAPIKey: youAPIKeyInput ? youAPIKeyInput.value.trim() : '',
+        serpAPIKey: serpAPIKeyInput ? serpAPIKeyInput.value.trim() : '',
+        fetchPDFTextFallback: webFetchPDFTextFallbackCheckbox ? webFetchPDFTextFallbackCheckbox.checked : true,
+        trustedDomains: webTrustedDomainsInput
+          ? webTrustedDomainsInput.value.split(/[\n,]/).map(value => value.trim()).filter(Boolean)
+          : [],
+        trustPopularDomains: webTrustPopularCheckbox ? webTrustPopularCheckbox.checked : true
+      },
+      audio: {
+        provider: _settings.audioProvider || 'local',
+        whisperExecutable: audioWhisperPathInput ? audioWhisperPathInput.value.trim() : '',
+        whisperVariant: audioWhisperVariantSelect ? audioWhisperVariantSelect.value : 'auto',
+        ffmpegExecutable: audioFFmpegPathInput ? audioFFmpegPathInput.value.trim() : '',
+        model: audioModelSelect ? audioModelSelect.value : 'large-v3-turbo',
+        modelPath: audioModelPathInput ? audioModelPathInput.value.trim() : '',
+        useGPU: audioUseGPUCheckbox ? audioUseGPUCheckbox.checked : true,
+        ytDlpExecutable: audioYtDlpPathInput ? audioYtDlpPathInput.value.trim() : ''
+      }
     };
   }
 
@@ -350,5 +424,11 @@ const Settings = (() => {
   btnCancel.addEventListener('click', closeModal);
   modal.addEventListener('click', e => { if (e.target === modal) closeModal(); });
 
-  return { load, apply, save };
+  function openAudioTab() {
+    if (!modal.classList.contains('open')) openModal();
+    switchTab('audio');
+    if (typeof AudioSettings !== 'undefined') AudioSettings.refresh();
+  }
+
+  return { load, apply, save, openAudioTab };
 })();

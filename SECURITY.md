@@ -13,11 +13,12 @@ This document describes the security controls currently implemented in the repos
 5. [Web Fetch, SSRF, and Outbound Risk](#web-fetch-ssrf-and-outbound-risk)
 6. [Prompt Injection and Untrusted Content](#prompt-injection-and-untrusted-content)
 7. [Document Processing and Provenance](#document-processing-and-provenance)
-8. [Memory, Scratchpad, and Skills](#memory-scratchpad-and-skills)
-9. [Secrets, Logging, and Observability](#secrets-logging-and-observability)
-10. [Accepted Risks and Limitations](#accepted-risks-and-limitations)
-11. [Verification and Tests](#verification-and-tests)
-12. [Reporting a Vulnerability](#reporting-a-vulnerability)
+8. [Audio Transcription and External Tools](#audio-transcription-and-external-tools)
+9. [Memory, Scratchpad, and Skills](#memory-scratchpad-and-skills)
+10. [Secrets, Logging, and Observability](#secrets-logging-and-observability)
+11. [Accepted Risks and Limitations](#accepted-risks-and-limitations)
+12. [Verification and Tests](#verification-and-tests)
+13. [Reporting a Vulnerability](#reporting-a-vulnerability)
 
 ## Security Model and Trust Boundaries
 
@@ -306,6 +307,18 @@ Remote document handling:
 - Page attribution and citation verification use tool-supplied visible evidence. The citation gate checks that document claims cite a source/page actually shown to the model and retries missing or invalid citations a bounded number of times; it does not judge semantic support.
 
 Document conversion is treated as processing untrusted input. PDFBox and LibreOffice run locally under the Agentica account; vision transcription may use a configured local or remote VLM provider, with the limits described above.
+
+## Audio Transcription and External Tools
+
+- Audio transcription runs local executables (`whisper-cli`, `ffmpeg`, and optionally `yt-dlp`) through `ProcessBuilder` with argument lists, never a shell.
+- Executables are resolved from explicit Settings paths, Agentica-managed tools, `PATH`, or platform-specific common locations. Managed downloads use fixed manifest URLs with pinned sizes and SHA-256 verification; archives are extracted with path-traversal protection.
+- Downloads require explicit user approval before bytes are transferred. Partial files are removed on cancel/failure.
+- `ffmpeg` decodes inputs to a temporary 16 kHz mono WAV; temporary files and downloaded YouTube audio are removed after transcription.
+- Local audio paths are resolved through `PathSandbox`.
+- YouTube URLs are restricted to an allowlist of YouTube hosts and use the existing first-seen-domain permission flow. Only public content is supported; DRM and private-video bypasses are out of scope.
+- YouTube transcripts are marked as untrusted web content and stored with untrusted scratchpad provenance. Local audio transcripts follow the same local-file provenance rules as `files_read`.
+- Optional LLM cleanup/translation is opt-in, sends transcript text to the configured LLM provider, and records usage through `TokenAccounting`.
+- External executables and models are user-installed or downloaded from pinned upstream releases; users are responsible for complying with the relevant licenses and YouTube/copyright terms.
 
 ## Memory, Scratchpad, and Skills
 

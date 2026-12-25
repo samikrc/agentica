@@ -1,0 +1,190 @@
+{
+  "artifacts": [
+    {
+      "platform": "windows",
+      "arch": "x64",
+      "variant": "cuda124",
+      "id": "whisper-cli",
+      "component": "whisper-cli",
+      "label": "whisper-cli (CUDA 12.4 x64)",
+      "url": "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-win-cuda-12.4.0-x64.zip",
+      "fileName": "whisper-bin-win-cuda-12.4.0-x64.zip",
+      "sizeBytes": 735571214,
+      "sha256": "34f872ce724ca1ff0a4afca481853e5ee74250f8cb22153e499f953562846039",
+      "archive": true,
+      "destination": "tools/whisper-cli/b5907",
+      "version": "b5907"
+    },
+    {
+      "platform": "windows",
+      "arch": "x64",
+      "variant": "cuda118",
+      "id": "whisper-cli",
+      "component": "whisper-cli",
+      "label": "whisper-cli (CUDA 11.8 x64)",
+      "url": "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-win-cuda-11.8.0-x64.zip",
+      "fileName": "whisper-bin-win-cuda-11.8.0-x64.zip",
+      "sizeBytes": 766166703,
+      "sha256": "0ac127220f4f2f97b93a183327a67d177cdbd8c755f0d5c91b56fda7196eff77",
+      "archive": true,
+      "destination": "tools/whisper-cli/b5907",
+      "version": "b5907"
+    },
+    {
+      "platform": "windows",
+      "arch": "x64",
+      "variant": "cpu",
+      "id": "whisper-cli",
+      "component": "whisper-cli",
+      "label": "whisper-cli (CPU x64)",
+      "url": "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip",
+      "fileName": "whisper-bin-x64.zip",
+      "sizeBytes": 9168428,
+      "sha256": "ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b",
+      "archive": true,
+      "destination": "tools/whisper-cli/b5907",
+      "version": "b5907"
+    },
+    {
+      "platform": "windows",
+      "arch": "arm64",
+      "variant": "cpu",
+      "id": "whisper-cli",
+      "component": "whisper-cli",
+      "label": "whisper-cli (CPU ARM64)",
+      "url": "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-win-cpu-arm64.zip",
+      "fileName": "whisper-bin-win-cpu-arm64.zip",
+      "sizeBytes": 4379517,
+      "sha256": "4e522946827dcbc517d3cd7ee8d6cfe760e8143076924ac8513622694aa3ccfd",
+      "archive": true,
+      "destination": "tools/whisper-cli/b5907",
+      "version": "b5907"
+    },
+    {
+      "platform": "windows",
+      "arch": "x64",
+      "id": "ffmpeg",
+      "component": "ffmpeg",
+      "label": "FFmpeg full build (Windows x64, N-129410-g7deb6639f9)",
+      "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-N-129410-g7deb6639f9-win64-gpl-shared.zip",
+      "fileName": "ffmpeg-N-129410-g7deb6639f9-win64-gpl-shared.zip",
+      "sizeBytes": 92527455,
+      "sha256": "0cad1b18be7c4b2f33bca6f64d2218259a04758fce08b0f7ca590b128176000e",
+      "archive": true,
+      "destination": "tools/ffmpeg/N-129410-g7deb6639f9",
+      "version": "N-129410-g7deb6639f9"
+    },
+    {
+      "platform": "windows",
+      "arch": "x64",
+      "id": "yt-dlp",
+      "component": "yt-dlp",
+      "label": "yt-dlp (2026.12.12, Windows x64)",
+      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp.exe",
+      "fileName": "yt-dlp.exe",
+      "sizeBytes": 23676803,
+      "sha256": "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6",
+      "archive": false,
+      "destination": "tools/yt-dlp/2026.12.12",
+      "version": "2026.12.12"
+    },
+    {
+      "platform": "windows",
+      "arch": "arm64",
+      "id": "yt-dlp",
+      "component": "yt-dlp",
+      "label": "yt-dlp (2026.12.12, Windows ARM64)",
+      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_win_arm64.zip",
+      "fileName": "yt-dlp_win_arm64.zip",
+      "sizeBytes": 23269836,
+      "sha256": "90c1380673d50cf1e5d864328e04036c2199d08ea4205a165ddb386fa9364e1f",
+      "archive": true,
+      "destination": "tools/yt-dlp/2026.12.12",
+      "version": "2026.12.12"
+    },
+    {
+      "platform": "macos",
+      "arch": "any",
+      "id": "yt-dlp",
+      "component": "yt-dlp",
+      "label": "yt-dlp (2026.12.12, macOS)",
+      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_macos",
+      "fileName": "yt-dlp",
+      "sizeBytes": 37929376,
+      "sha256": "1f5896e8d8f6a29c97ce1b9831923284cbe852d086a52b9d7286065e5bbed619",
+      "archive": false,
+      "destination": "tools/yt-dlp/2026.12.12",
+      "version": "2026.12.12"
+    },
+    {
+      "platform": "linux",
+      "arch": "x64",
+      "id": "yt-dlp",
+      "component": "yt-dlp",
+      "label": "yt-dlp (2026.12.12, Linux x64)",
+      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp",
+      "fileName": "yt-dlp",
+      "sizeBytes": 3080686,
+      "sha256": "64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf",
+      "archive": false,
+      "destination": "tools/yt-dlp/2026.12.12",
+      "version": "2026.12.12"
+    }
+  ],
+  "models": [
+    {
+      "id": "large-v3-turbo-q5_0",
+      "label": "Large v3 Turbo (Q5_0, ~574 MB)",
+      "fileName": "ggml-large-v3-turbo-q5_0.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+      "sizeBytes": 574041195,
+      "sha256": "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+      "multilingual": true
+    },
+    {
+      "id": "large-v3-turbo-q8_0",
+      "label": "Large v3 Turbo (Q8_0, ~874 MB)",
+      "fileName": "ggml-large-v3-turbo-q8_0.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin",
+      "sizeBytes": 874188075,
+      "sha256": "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1",
+      "multilingual": true
+    },
+    {
+      "id": "large-v3-turbo",
+      "label": "Large v3 Turbo (full, ~1.62 GB, recommended)",
+      "fileName": "ggml-large-v3-turbo.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin",
+      "sizeBytes": 1624555275,
+      "sha256": "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+      "multilingual": true
+    },
+    {
+      "id": "small-q5_1",
+      "label": "Small (Q5_1, ~190 MB)",
+      "fileName": "ggml-small-q5_1.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
+      "sizeBytes": 190085487,
+      "sha256": "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+      "multilingual": true
+    },
+    {
+      "id": "base",
+      "label": "Base (~148 MB)",
+      "fileName": "ggml-base.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+      "sizeBytes": 147951465,
+      "sha256": "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+      "multilingual": true
+    },
+    {
+      "id": "tiny",
+      "label": "Tiny (~78 MB)",
+      "fileName": "ggml-tiny.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
+      "sizeBytes": 77691713,
+      "sha256": "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
+      "multilingual": true
+    }
+  ]
+}

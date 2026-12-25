@@ -3,7 +3,7 @@ package agentica.testutil
 import agentica.agent.{AgentEvent, AgentLoop}
 import agentica.observability.TokenAccounting
 import agentica.session.{AgentTurnStore, MemoryStore, Message, MessageRole, MessageStore, RunStore, Session, SessionStore, ToolRun}
-import agentica.settings.AppSettings
+import agentica.settings.{AppSettings, GeneralSettings}
 import agentica.shell.{CommandRegistry, SessionScratchpad, VirtualShell}
 import agentica.tools.ExecutionContext
 import agentica.tools.files.{FilesRead, FilesWrite, FilesList, FilesSearch, FilesStat}
@@ -120,7 +120,7 @@ class GoldenScenarioRunner(scenarioPath: Path, workspaceFiles: Map[String, Strin
         val messageStore  = new CapturingMessageStore()
         val runStore      = new CapturingRunStore()
         val accounting    = new StubTokenAccounting()
-        val settings      = AppSettings(maxAgentLoopIterations = 20, contextBudgetTokens = 8000)
+        val settings      = AppSettings(general = GeneralSettings(maxAgentLoopIterations = 20, contextBudgetTokens = 8000))
         val commandRegistry = CommandRegistry()
         // Register all standard tools
         List(FilesRead, FilesWrite, FilesList, FilesSearch, FilesStat).foreach(t => commandRegistry.register(t))

@@ -1,5 +1,6 @@
 package agentica.agent
 
+import agentica.setup.SetupProgress
 import agentica.llm.LLMProvider
 import agentica.permissions.{PermissionCoordinator, PermissionPromptTarget}
 import agentica.session.{Session, Message}
@@ -144,4 +145,28 @@ enum AgentEvent
      *  @param total    Total number of steps.
      */
     case ToolProgress(tool: String, message: String, current: Int, total: Int)
+
+    /**
+     *  Emitted when a tool needs user approval for a setup flow.
+     *  @param requestId  Setup request identifier.
+     *  @param kind       Setup flow identifier, e.g. `audio-transcription`.
+     *  @param tool       Tool requesting setup.
+     *  @param planJson   Serialized setup plan payload.
+     */
+    case SetupRequired(requestId: String, kind: String, tool: String, planJson: String)
+
+    /**
+     *  Emitted while an approved setup download is in progress.
+     *  @param progress  Per-item download progress update.
+     */
+    case SetupProgressEvent(progress: SetupProgress)
+
+    /**
+     *  Emitted when a setup download batch finishes or fails.
+     *  @param requestId  Setup request identifier.
+     *  @param kind       Setup flow identifier.
+     *  @param success    Whether all automatic downloads completed.
+     *  @param message    Status or error summary.
+     */
+    case SetupComplete(requestId: String, kind: String, success: Boolean, message: String)
 }

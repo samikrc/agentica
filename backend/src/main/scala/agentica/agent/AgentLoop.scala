@@ -1,6 +1,8 @@
 package agentica.agent
 
 import agentica.agent.AgentEvent
+import agentica.audio.AudioRuntimeSettings
+import agentica.setup.SetupCoordinator
 import agentica.llm.{LLMProvider, LLMResponse, NativeToolCall, PreviousResponseNotFound}
 import agentica.observability.{LLMCallUsage, OTelService, TokenAccounting, TraceLogger}
 import io.opentelemetry.api.trace.{Span, SpanKind, StatusCode, Tracer}
@@ -22,7 +24,7 @@ import scala.util.control.NonFatal
 
 /**
  *  Full Phase 2 plan→act→observe agent loop.
- *  Iterates up to `settings.maxAgentLoopIterations` times, dispatching the native function
+ *  Iterates up to `settings.general.maxAgentLoopIterations` times, dispatching the native function
  *  calls (`tool_calls`) in each LLM response through [[VirtualShell]], injecting
  *  results as `tool`-role messages correlated by `tool_call_id`, until the model
  *  responds with no further tool calls.
@@ -114,9 +116,9 @@ class AgentLoop(
     {
         currentSettings = settings
         TraceLogger.info("-", "settings_updated",
-            Map("apiMode"             -> settings.apiMode.toString,
-                "contextBudgetTokens" -> settings.contextBudgetTokens.toString,
-                "maxAgentLoopIterations" -> settings.maxAgentLoopIterations.toString))
+            Map("apiMode"             -> settings.llm.apiMode.toString,
+                "contextBudgetTokens" -> settings.general.contextBudgetTokens.toString,
+                "maxAgentLoopIterations" -> settings.general.maxAgentLoopIterations.toString))
     }
 
     /**
@@ -166,6 +168,7 @@ class AgentLoop(
             ))
 
         val effectiveRunId = if (runId.nonEmpty) runId else traceId
+        val setupCoordinator = new SetupCoordinator(effectiveRunId)
         val runSpan = otelTracer.spanBuilder("agent_run")
             .setSpanKind(SpanKind.SERVER)
             .setAttribute("session_id", session.id)
@@ -176,7 +179,7 @@ class AgentLoop(
 
         try
         {
-            runLoop(session, history, userMsg, traceId, cancelFlag, permissionCoordinator,
+            runLoop(session, history, userMsg, traceId, cancelFlag, permissionCoordinator, setupCoordinator,
                 emitToken, emitEvent, effectiveRunId, runSpan)
         }
         catch
@@ -188,6 +191,7 @@ class AgentLoop(
         }
         finally
         {
+            setupCoordinator.close()
             runSpan.end()
         }
     }
@@ -201,6 +205,7 @@ class AgentLoop(
      *  @param traceId     Trace ID for this run.
      *  @param cancelFlag       Polled between iterations and tool calls for external cancellation.
      *  @param permissionCoordinator  Coordinates one-shot UI permission requests for this run.
+     *  @param setupCoordinator  Coordinates one-shot setup requests for this run.
      *  @param emitToken        Called to emit each streamed text token from the LLM.
      *  @param emitEvent        Called to emit structured lifecycle SSE events.
      *  @param effectiveRunId   Run identifier recorded on every span.
@@ -213,6 +218,7 @@ class AgentLoop(
         traceId:         String,
         cancelFlag:      AtomicBoolean,
         permissionCoordinator: PermissionCoordinator,
+        setupCoordinator: SetupCoordinator,
         emitToken:       String => Unit,
         emitEvent:       AgentEvent => Unit,
         effectiveRunId:  String,
@@ -303,26 +309,29 @@ class AgentLoop(
             tokenAccounting = Some(tokenAccounting),
             runtimeSettings = ToolRuntimeSettings(
                 document = DocumentRuntimeSettings(
-                    debugMode      = settings.debugMode,
-                    vlmParallelism = settings.vlmParallelism
+                    debugMode      = settings.general.debugMode,
+                    vlmParallelism = settings.vlm.parallelism
                 ),
                 webSearch = WebSearchConfig.fromSettings(
-                    selectedEngine = settings.webSearchProvider,
-                    braveAPIKey    = settings.braveAPIKey,
-                    tavilyAPIKey   = settings.tavilyAPIKey,
-                    youAPIKey      = settings.youAPIKey,
-                    serpAPIKey     = settings.serpAPIKey
+                    selectedEngine = settings.web.searchProvider,
+                    braveAPIKey    = settings.web.braveAPIKey,
+                    tavilyAPIKey   = settings.web.tavilyAPIKey,
+                    youAPIKey      = settings.web.youAPIKey,
+                    serpAPIKey     = settings.web.serpAPIKey
                 ),
                 webFetch = agentica.tools.web.WebFetchConfig(
-                    allowPDFTextFallback = settings.webFetchPDFTextFallback,
-                    trustedDomains = settings.webTrustedDomains
+                    allowPDFTextFallback = settings.web.fetchPDFTextFallback,
+                    trustedDomains = settings.web.trustedDomains
                         .flatMap(DomainTrust.normalizeEntry).toSet,
-                    trustPopularDomains = settings.webTrustPopularDomains,
+                    trustPopularDomains = settings.web.trustPopularDomains,
                     researchMode = session.researchMode != 0,
                     userNamedDomains = (history.filter(_.role == MessageRole.User).map(_.content) :+ userMsg.content)
                         .flatMap(DomainTrust.domainsInText).toSet
-                )
-            )
+                ),
+                audio = AudioRuntimeSettings.fromAppSettings(settings)
+            ),
+            setup = Some(setupCoordinator),
+            cancelFlag = cancelFlag
         )
         var iteration = 1
         // Tracks the last Responses API response ID across all iterations in this run.
@@ -338,7 +347,7 @@ class AgentLoop(
                 history             = history,
                 userMsg             = userMsg,
                 session             = session,
-                contextBudgetTokens = settings.contextBudgetTokens,
+                contextBudgetTokens = settings.general.contextBudgetTokens,
                 traceId             = traceId
             )
             assembled ++ toolResultTurns.toList
@@ -363,11 +372,11 @@ class AgentLoop(
         {
             // --- Safety guards (checked before every LLM call) ---
 
-            if (iteration > settings.maxAgentLoopIterations)
+            if (iteration > settings.general.maxAgentLoopIterations)
             {
                 // Hard cap: prevents runaway loops on models that keep requesting tools.
                 TraceLogger.warn(traceId, "max_iterations_exceeded",
-                    Map("maxAgentLoopIterations" -> settings.maxAgentLoopIterations.toString))
+                    Map("maxAgentLoopIterations" -> settings.general.maxAgentLoopIterations.toString))
                 // Terminal path (runaway loop): drop this run's computed rows.
                 purgeRunIndex(traceId)
                 emitEvent(AgentEvent.AgentError("max_iterations_exceeded"))
@@ -435,7 +444,7 @@ class AgentLoop(
                         else lastTurnDelta.filter(_.role == MessageRole.Tool)
                 }
 
-                def callProvider(): LLMResponse = settings.apiMode match
+                def callProvider(): LLMResponse = settings.llm.apiMode match
                 {
                     case APIMode.Responses =>
                         llmProvider.streamResponses(llmInput, wrappedEmitToken, lastResponseId,

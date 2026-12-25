@@ -3,7 +3,7 @@ package agentica.eval
 import agentica.doc.PageVisionTranscriber
 import agentica.llm.{LLMProvider, LLMResponse, ToolSpec, VisionResult}
 import agentica.session.Message
-import agentica.settings.AppSettings
+import agentica.settings.{AppSettings, GeneralSettings, LLMSettings, VLMSettings}
 import agentica.testutil.{ScriptedLLMProvider, ScriptedResponse}
 import org.apache.pdfbox.pdmodel.{PDDocument, PDPage, PDPageContentStream}
 import org.apache.pdfbox.pdmodel.font.{PDType1Font, Standard14Fonts}
@@ -49,9 +49,9 @@ class MarkdownCacheTest extends AnyFunSuite
     }
 
     private val settings = AppSettings(
-        apiMode        = agentica.settings.APIMode.ChatCompletions,
-        maxAgentLoopIterations = 5,
-        vlmParallelism = 1
+        general = GeneralSettings(maxAgentLoopIterations = 5),
+        llm = LLMSettings(apiMode = agentica.settings.APIMode.ChatCompletions),
+        vlm = VLMSettings(parallelism = 1)
     )
 
     private val questions = List(EvalQuestion("What is the answer?", "42", "direct"))

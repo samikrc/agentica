@@ -1,6 +1,8 @@
 package agentica.server
 
 import agentica.agent.{AgentEngine, AgentEvent, ContextManager}
+import agentica.audio.{AudioArtifacts, AudioDependencyManager, AudioRuntimeSettings, AudioSetupJobManager}
+import agentica.setup.{SetupCoordinator, SetupDecision}
 import agentica.observability.TraceLogger
 import agentica.permissions.{GrantDecision, GrantTTL, PermissionCoordinator, PermissionPromptTarget, PermissionTargetDecision, ScopeStore}
 import agentica.session.{AgentTurn, AgentTurnStore, MemoryStore, MessageRole, MessageStore, RunStore, Session, SessionStore}
@@ -286,11 +288,11 @@ class Routes(
         withAuth(request) {
             val draft = read[AppSettings](request.text())
             val config = WebSearchConfig.fromSettings(
-                selectedEngine = draft.webSearchProvider,
-                braveAPIKey    = draft.braveAPIKey,
-                tavilyAPIKey   = draft.tavilyAPIKey,
-                youAPIKey      = draft.youAPIKey,
-                serpAPIKey     = draft.serpAPIKey
+                selectedEngine = draft.web.searchProvider,
+                braveAPIKey    = draft.web.braveAPIKey,
+                tavilyAPIKey   = draft.web.tavilyAPIKey,
+                youAPIKey      = draft.web.youAPIKey,
+                serpAPIKey     = draft.web.serpAPIKey
             )
             val started = System.nanoTime()
             val probeResult = new WebSearchProbe().probe("Scala programming language", 3, config)
@@ -402,7 +404,7 @@ class Routes(
             val title    = body.obj.get("title").map(_.str).getOrElse("New Session")
             val model    = body.obj.get("model").map(_.str).getOrElse("llama3.2")
             val rootPath = body.obj.get("rootPath").flatMap(v => if (v.isNull) None else Some(v.str))
-            val allowed  = AllowedRoots.roots(settingsValue = Option(settingsStore.load().allowedRoots))
+            val allowed  = AllowedRoots.roots(settingsValue = Option(settingsStore.load().general.allowedRoots))
             rootPath match
             {
                 case Some(p) if !AllowedRoots.isAllowed(p, allowed) =>
@@ -667,11 +669,23 @@ class Routes(
                                                 val toolJson = ujson.Str(tool).render()
                                                 val msgJson  = ujson.Str(msg).render()
                                                 sseEvent("tool_progress", s"""{"tool":$toolJson,"message":$msgJson,"current":$cur,"total":$total}""")
+                                            case AgentEvent.SetupRequired(requestId, kind, tool, planJson) =>
+                                                val requestJson = ujson.Str(requestId).render()
+                                                val kindJson    = ujson.Str(kind).render()
+                                                val toolJson    = ujson.Str(tool).render()
+                                                sseEvent("setup_required", s"""{"requestId":$requestJson,"kind":$kindJson,"tool":$toolJson,"plan":$planJson,"runId":"$runId"}""")
+                                            case AgentEvent.SetupProgressEvent(progress) =>
+                                                sseEvent("setup_progress", write(progress))
+                                            case AgentEvent.SetupComplete(requestId, kind, success, message) =>
+                                                val requestJson = ujson.Str(requestId).render()
+                                                val kindJson    = ujson.Str(kind).render()
+                                                val messageJson = ujson.Str(message).render()
+                                                sseEvent("setup_complete", s"""{"requestId":$requestJson,"kind":$kindJson,"success":$success,"message":$messageJson}""")
                                         }
                                         ev match
                                         {
-                                            case AgentEvent.ToolProgress(_, _, _, _) => queue.offerData(eventStr)
-                                            case _                                   => queue.offerControl(eventStr)
+                                            case AgentEvent.ToolProgress(_, _, _, _) | AgentEvent.SetupProgressEvent(_) => queue.offerData(eventStr)
+                                            case _                                                                             => queue.offerControl(eventStr)
                                         }
                                         ev match
                                         {
@@ -811,6 +825,185 @@ class Routes(
             cancelFlags.get(runId).foreach(_.set(true))
             permissionCoordinators.get(runId).foreach(_.close())
             Response("", statusCode = 204)
+        }
+    }
+
+    // --- Audio setup and transcription ---
+
+    /**
+     *  Returns detected audio tooling, GPU, model, and variant status.
+     *  @param request  Authenticated HTTP request.
+     *  @return         JSON status and available model registry.
+     */
+    @cask.get("/audio/status")
+    def audioStatus(request: Request): Response[Response.Data] =
+    {
+        withAuth(request) {
+            val settings = settingsStore.load()
+            val status = new AudioDependencyManager().detect(AudioRuntimeSettings.fromAppSettings(settings))
+            val models = AudioArtifacts.models.map { model =>
+                ujson.Obj(
+                    "id" -> model.id,
+                    "label" -> model.label,
+                    "sizeBytes" -> model.sizeBytes
+                )
+            }
+            val payload = ujson.Obj(
+                "status" -> writeJs(status),
+                "models" -> ujson.Arr(models*)
+            )
+            Response(payload.render(), headers = Seq("Content-Type" -> "application/json"))
+        }
+    }
+
+    /**
+     *  Builds an audio dependency setup plan without downloading anything.
+     *  @param request  Authenticated HTTP request with optional `components` array.
+     *  @return         Resolved setup plan JSON or a validation error.
+     */
+    @cask.route("/audio/setup/plan", methods = Seq("post", "options"))
+    def audioSetupPlan(request: Request): Response[Response.Data] =
+    {
+        withAuth(request) {
+            audioNeedsFromRequest(request) match
+            {
+                case Left(error) =>
+                    Response(s"""{"error":${ujson.Str(error).render()}}""", statusCode = 400,
+                        headers = Seq("Content-Type" -> "application/json"))
+                case Right(needs) =>
+                    val settings = settingsStore.load()
+                    val manager = new AudioDependencyManager()
+                    val status = manager.detect(AudioRuntimeSettings.fromAppSettings(settings))
+                    val plan = manager.buildPlan("settings", AudioRuntimeSettings.fromAppSettings(settings), status, needs)
+                    Response(write(plan), headers = Seq("Content-Type" -> "application/json"))
+            }
+        }
+    }
+
+    /**
+     *  Starts an approved audio setup download job.
+     *  @param request  Authenticated HTTP request with `components` array.
+     *  @return         JSON containing the new job identifier.
+     */
+    @cask.route("/audio/setup/download", methods = Seq("post", "options"))
+    def audioSetupDownload(request: Request): Response[Response.Data] =
+    {
+        withAuth(request) {
+            audioNeedsFromRequest(request) match
+            {
+                case Left(error) =>
+                    Response(s"""{"error":${ujson.Str(error).render()}}""", statusCode = 400,
+                        headers = Seq("Content-Type" -> "application/json"))
+                case Right(needs) =>
+                    val settings = settingsStore.load()
+                    val manager = new AudioDependencyManager()
+                    val runtime = AudioRuntimeSettings.fromAppSettings(settings)
+                    val status = manager.detect(runtime)
+                    val plan = manager.buildPlan("settings", runtime, status, needs)
+                    val jobId = AudioSetupJobManager.start(plan)
+                    Response(ujson.Obj("jobId" -> jobId).render(), statusCode = 202,
+                        headers = Seq("Content-Type" -> "application/json"))
+            }
+        }
+    }
+
+    /**
+     *  Returns the current state of an audio setup download job.
+     *  @param id       Job identifier.
+     *  @param request  Authenticated HTTP request.
+     *  @return         Job state JSON or 404.
+     */
+    @cask.get("/audio/setup/jobs/:id")
+    def audioSetupJob(id: String, request: Request): Response[Response.Data] =
+    {
+        withAuth(request) {
+            AudioSetupJobManager.get(id) match
+            {
+                case Some(job) => Response(write(job), headers = Seq("Content-Type" -> "application/json"))
+                case None => Response("""{"error":"job not found"}""", statusCode = 404,
+                    headers = Seq("Content-Type" -> "application/json"))
+            }
+        }
+    }
+
+    /**
+     *  Requests cancellation of a Settings audio setup job.
+     *  @param id       Job identifier.
+     *  @param request  Authenticated HTTP request.
+     *  @return         204 when the job was found, otherwise 404.
+     */
+    @cask.route("/audio/setup/jobs/:id/cancel", methods = Seq("post", "options"))
+    def cancelAudioSetupJob(id: String, request: Request): Response[Response.Data] =
+    {
+        withAuth(request) {
+            if (AudioSetupJobManager.cancel(id)) Response("", statusCode = 204)
+            else Response("""{"error":"job not found"}""", statusCode = 404,
+                headers = Seq("Content-Type" -> "application/json"))
+        }
+    }
+
+    /**
+     *  Resolves a generic setup approval prompt.
+     *  @param runId    Run identifier that owns the setup request.
+     *  @param request  Authenticated HTTP request with `requestId` and `decision`.
+     *  @return         204 on success, 404 for unknown requests, 409 if completed, or 400 for invalid decisions.
+     */
+    @cask.route("/setup/:runId", methods = Seq("post", "options"))
+    def resolveSetup(runId: String, request: Request): Response[Response.Data] =
+    {
+        withAuth(request) {
+            val body = ujson.read(request.text())
+            val requestId = body.objOpt.flatMap(_.get("requestId")).flatMap(_.strOpt).getOrElse("")
+            val decision = body.objOpt.flatMap(_.get("decision")).flatMap(_.strOpt).flatMap(SetupDecision.fromWire)
+            decision match
+            {
+                case None =>
+                    Response("""{"error":"invalid setup decision"}""", statusCode = 400,
+                        headers = Seq("Content-Type" -> "application/json"))
+                case Some(value) =>
+                    SetupCoordinator.resolve(runId, requestId, value) match
+                    {
+                        case SetupCoordinator.ResolveResult.Completed =>
+                            Response("", statusCode = 204)
+                        case SetupCoordinator.ResolveResult.Unknown =>
+                            Response("""{"error":"setup request not found"}""", statusCode = 404,
+                                headers = Seq("Content-Type" -> "application/json"))
+                        case SetupCoordinator.ResolveResult.AlreadyCompleted =>
+                            Response("""{"error":"setup request already completed"}""", statusCode = 409,
+                                headers = Seq("Content-Type" -> "application/json"))
+                    }
+            }
+        }
+    }
+
+    /**
+     *  Parses requested audio components from a setup request body.
+     *  @param request  Authenticated HTTP request.
+     *  @return         Component identifiers or a validation error.
+     */
+    private def audioNeedsFromRequest(request: Request): Either[String, Set[String]] =
+    {
+        val allowed = Set("whisper-cli", "ffmpeg", "model", "yt-dlp")
+        val body = request.text().trim
+        if (body.isEmpty) Right(allowed)
+        else
+        {
+            try
+            {
+                val json = ujson.read(body)
+                val values = json.objOpt.flatMap(_.get("components")).flatMap(_.arrOpt) match
+                {
+                    case None => allowed
+                    case Some(items) =>
+                        val parsed = items.flatMap(_.strOpt).map(_.trim).filter(_.nonEmpty).toSet
+                        if (parsed.subsetOf(allowed) && parsed.nonEmpty) parsed else Set.empty[String]
+                }
+                if (values.isEmpty) Left("invalid audio component list") else Right(values)
+            }
+            catch
+            {
+                case NonFatal(_) => Left("invalid JSON body")
+            }
         }
     }
 

@@ -23,18 +23,14 @@ object AppDirs
         {
             case Some(override_) => Paths.get(override_)
             case None =>
-                val os = sys.props("os.name").toLowerCase
-                if (os.contains("win"))
+                Platform.os match
                 {
-                    Paths.get(sys.env.getOrElse("APPDATA", sys.props("user.home")), appName)
-                }
-                else if (os.contains("mac"))
-                {
-                    Paths.get(sys.props("user.home"), "Library", "Application Support", appName)
-                }
-                else
-                {
-                    Paths.get(sys.props("user.home"), ".local", "share", appName)
+                    case PlatformOS.Windows =>
+                        Paths.get(sys.env.getOrElse("APPDATA", sys.props("user.home")), appName)
+                    case PlatformOS.MacOS =>
+                        Paths.get(sys.props("user.home"), "Library", "Application Support", appName)
+                    case _ =>
+                        Paths.get(sys.props("user.home"), ".local", "share", appName)
                 }
         }
         try Files.createDirectories(base)
@@ -62,6 +58,9 @@ object AppDirs
     /** Directory where locally-cached model artifacts (ONNX graphs, tokenizers) live. */
     val modelsDir: Path = Files.createDirectories(dataDir.resolve("models"))
 
+    /** Directory where Agentica-managed executable tools (whisper-cli, ffmpeg, yt-dlp) live. */
+    val toolsDir: Path = Files.createDirectories(dataDir.resolve("tools"))
+
     /** Default backend log file path. */
     val logFile: Path = logsDir.resolve("agentica.log")
 
@@ -80,18 +79,14 @@ object AppDirs
         {
             case Some(override_) => Paths.get(override_)
             case None =>
-                val os = sys.props("os.name").toLowerCase
-                if (os.contains("win"))
+                Platform.os match
                 {
-                    Paths.get(sys.env.getOrElse("APPDATA", sys.props("user.home")), appName, "state")
-                }
-                else if (os.contains("mac"))
-                {
-                    Paths.get(sys.props("user.home"), "Library", "Application Support", appName, "state")
-                }
-                else
-                {
-                    Paths.get(sys.props("user.home"), ".local", "state", appName)
+                    case PlatformOS.Windows =>
+                        Paths.get(sys.env.getOrElse("APPDATA", sys.props("user.home")), appName, "state")
+                    case PlatformOS.MacOS =>
+                        Paths.get(sys.props("user.home"), "Library", "Application Support", appName, "state")
+                    case _ =>
+                        Paths.get(sys.props("user.home"), ".local", "state", appName)
                 }
         }
         try Files.createDirectories(base)
