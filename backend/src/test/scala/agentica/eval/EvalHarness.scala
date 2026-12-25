@@ -140,18 +140,18 @@ object EvalProviderConfig
      */
     def fromSettings(settings: AppSettings): EvalProviderConfig =
     {
-        val hasVLM = settings.vlmServerURL.nonEmpty && settings.vlmModel.nonEmpty
+        val hasVLM = settings.vlm.serverURL.nonEmpty && settings.vlm.model.nonEmpty
         EvalProviderConfig(
-            label      = if (hasVLM) s"${settings.modelName}_${settings.vlmModel}"
-                         else settings.modelName,
-            llmBaseURL = settings.serverURL,
-            llmModel   = settings.modelName,
-            llmAPIKey  = if (settings.apiKey.nonEmpty) settings.apiKey
+            label      = if (hasVLM) s"${settings.llm.modelName}_${settings.vlm.model}"
+                         else settings.llm.modelName,
+            llmBaseURL = settings.llm.serverURL,
+            llmModel   = settings.llm.modelName,
+            llmAPIKey  = if (settings.llm.apiKey.nonEmpty) settings.llm.apiKey
                          else sys.env.getOrElse("LLM_API_KEY", "lm-studio"),
-            vlmBaseURL = if (hasVLM) Some(settings.vlmServerURL) else None,
-            vlmModel   = if (hasVLM) Some(settings.vlmModel) else None,
+            vlmBaseURL = if (hasVLM) Some(settings.vlm.serverURL) else None,
+            vlmModel   = if (hasVLM) Some(settings.vlm.model) else None,
             vlmAPIKey  = if (hasVLM) Some(
-                if (settings.vlmAPIKey.nonEmpty) settings.vlmAPIKey
+                if (settings.vlm.apiKey.nonEmpty) settings.vlm.apiKey
                 else sys.env.getOrElse("VLM_API_KEY", "lm-studio")
             ) else None
         )
@@ -1098,8 +1098,8 @@ object EvalHarness
             ),
             runtimeSettings = ToolRuntimeSettings(
                 document  = DocumentRuntimeSettings(
-                    debugMode      = settings.debugMode,
-                    vlmParallelism = settings.vlmParallelism
+                    debugMode      = settings.general.debugMode,
+                    vlmParallelism = settings.vlm.parallelism
                 )
             )
         )

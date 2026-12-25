@@ -93,6 +93,9 @@ const Api = (() => {
       case 'done':        handlers.onDone?.(); break;
       case 'permission_required': handlers.onPermissionRequired?.(JSON.parse(data)); break;
       case 'tool_progress': handlers.onToolProgress?.(JSON.parse(data)); break;
+      case 'setup_required': handlers.onSetupRequired?.(JSON.parse(data)); break;
+      case 'setup_progress': handlers.onSetupProgress?.(JSON.parse(data)); break;
+      case 'setup_complete': handlers.onSetupComplete?.(JSON.parse(data)); break;
     }
   }
 

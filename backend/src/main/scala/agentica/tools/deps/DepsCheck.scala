@@ -1,5 +1,6 @@
 package agentica.tools.deps
 
+import agentica.audio.{AudioDependencyManager, AudioDependencyStatus}
 import agentica.doc.{DocFontLoader, DocToolDetector}
 import agentica.tools.{ArgError, ArgSpec, CommandSchema, ExecutionContext, ToolBody, ToolResult, ToolStatus, Tool}
 
@@ -16,13 +17,15 @@ case class DepsCheckInput()
  *  @param sofficeVersion    Version string from `soffice --version`, if available.
  *  @param loadedFonts       Font family names successfully registered at startup.
  *  @param missingFonts      Proprietary font names that could not be bundled.
+ *  @param audio             Audio transcription dependency status.
  */
 case class DepsCheckOutput(
     sofficeAvailable: Boolean,
     sofficePath:      Option[String],
     sofficeVersion:   Option[String],
     loadedFonts:      List[String],
-    missingFonts:     List[String]
+    missingFonts:     List[String],
+    audio:            AudioDependencyStatus
 )
 
 /**
@@ -75,7 +78,8 @@ object DepsCheck extends Tool[DepsCheckInput, DepsCheckOutput]
             sofficePath      = status.path,
             sofficeVersion   = status.version,
             loadedFonts      = loadedFonts,
-            missingFonts     = missingFonts
+            missingFonts     = missingFonts,
+            audio            = new AudioDependencyManager().detect(ctx.runtimeSettings.audio)
         )
     }
 
@@ -116,6 +120,26 @@ object DepsCheck extends Tool[DepsCheckInput, DepsCheckOutput]
         lines += "## Proprietary Fonts (not bundled)"
         output.missingFonts.foreach { f =>
             lines += s"  ✗ $f — not bundled (proprietary licence); rendering falls back to Liberation substitute"
+        }
+
+        lines += ""
+        lines += "## Audio transcription"
+        output.audio.gpu.foreach { gpu =>
+            val cuda = gpu.cudaVersion.map(v => s", CUDA $v").getOrElse("")
+            lines += s"  GPU:     ${gpu.name} (driver ${gpu.driverVersion}, compute ${gpu.computeCapability}$cuda)"
+        }
+        lines += s"  Variant: ${output.audio.variant}"
+        output.audio.components.foreach { component =>
+            if (component.available)
+            {
+                val version = component.version.map(v => s" — $v").getOrElse("")
+                lines += s"  ✓ ${component.label}: ${component.path.getOrElse("available")}$version"
+            }
+            else
+            {
+                lines += s"  ✗ ${component.label}: not found"
+                component.manualHint.foreach(hint => lines += s"      $hint")
+            }
         }
 
         ToolResult(

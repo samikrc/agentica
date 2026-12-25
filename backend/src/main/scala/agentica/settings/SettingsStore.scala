@@ -22,70 +22,124 @@ object APIMode
 }
 
 /**
- *  User-configurable application settings persisted outside the SQLite database.
- *  @param theme                UI theme identifier, currently `"light"` or `"dark"`.
- *  @param showStatusLine       Whether to show the status line at the bottom of the chat pane.
- *  @param serverURL            Base URL of the OpenAI-compatible LLM server.
- *  @param apiKey               API key for the LLM server (empty string means no auth / local server).
- *  @param modelName            Model identifier sent to the LLM server.
+ *  General application and agent-loop settings from the General settings tab.
+ *  @param theme                   UI theme identifier, currently `"light"` or `"dark"`.
+ *  @param showStatusLine          Whether to show the status line at the bottom of the chat pane.
+ *  @param debugMode               When true, page images sent to the VLM are saved alongside the source
+ *                                 document in a `<stem>_debug/` subdirectory for inspection.
+ *  @param allowedRoots            Workspace roots permitted for session `rootPath`, joined by the OS
+ *                                 path separator (`:` on Linux/macOS, `;` on Windows). Empty means the
+ *                                 OS user home directory. `AGENTICA_ALLOWED_ROOTS` overrides this.
  *  @param maxAgentLoopIterations  Maximum number of plan→act→observe loop iterations per agent run.
- *  @param contextBudgetTokens  Approximate token budget for the sliding context window.
- *  @param apiMode              LLM API to use: [[APIMode.ChatCompletions]] (default) or [[APIMode.Responses]].
- *  @param vlmServerURL         Base URL of the Vision LLM server (empty = use primary LLM).
- *  @param vlmAPIKey            API key for the VLM server (empty string means no auth / local server).
- *  @param vlmModel             Model identifier for Vision LLM calls (empty = use primary model).
- *  @param debugMode            When true, page images sent to the VLM are saved alongside the source document
- *                              in a `<stem>_debug/` subdirectory for inspection.
- *  @param vlmParallelism       Number of concurrent VLM calls when transcribing document pages (default 4).
- *                              Values above 1 enable parallel page processing, useful with hosted APIs.
- *  @param allowedRoots         Workspace roots permitted for session `rootPath`, joined by the OS
- *                              path separator (`:` on Linux/macOS, `;` on Windows). Empty means the
- *                              OS user home directory. `AGENTICA_ALLOWED_ROOTS` overrides this.
- *  @param webSearchProvider    Keyed web-search provider selection: `auto`, `brave`, `tavily`, `you`, or `serpapi`.
- *  @param braveAPIKey          Brave Search API key (empty means use `BRAVE_API_KEY` when present).
- *  @param tavilyAPIKey         Tavily Search API key (empty means use `TAVILY_API_KEY` when present).
- *  @param youAPIKey            You.com Search API key (empty means use `YDC_API_KEY`/`YOU_API_KEY` when present).
- *  @param serpAPIKey           SerpApi API key (empty means use `SERPAPI_KEY`/`SERPAPI_API_KEY` when present).
- *  @param webFetchPDFTextFallback  Allow PDFBox text-layer fallback when no vision-capable provider exists.
- *  @param webTrustedDomains        User-configured domains that skip the first-seen-domain prompt.
- *  @param webTrustPopularDomains   Whether the embedded Tranco top-10,000 seed suppresses domain prompts.
+ *  @param contextBudgetTokens     Approximate token budget for the sliding context window.
+ */
+case class GeneralSettings(
+    theme:                   String  = "light",
+    showStatusLine:          Boolean = false,
+    debugMode:               Boolean = false,
+    allowedRoots:            String  = "",
+    maxAgentLoopIterations:  Int     = 20,
+    contextBudgetTokens:     Int     = 8000
+) derives ReadWriter
+
+/**
+ *  Primary LLM provider settings from the LLM settings tab.
+ *  @param serverURL  Base URL of the OpenAI-compatible LLM server.
+ *  @param apiKey     API key for the LLM server (empty string means no auth / local server).
+ *  @param modelName  Model identifier sent to the LLM server.
+ *  @param apiMode    LLM API to use: [[APIMode.ChatCompletions]] (default) or [[APIMode.Responses]].
+ */
+case class LLMSettings(
+    serverURL: String  = "http://172.23.64.1:1234",
+    apiKey:    String  = "",
+    modelName: String  = "mistralai/ministral-3-14b-reasoning",
+    apiMode:   APIMode = APIMode.ChatCompletions
+) derives ReadWriter
+
+/**
+ *  Vision LLM provider settings from the VLM settings tab.
+ *  @param serverURL    Base URL of the Vision LLM server (empty = use primary LLM).
+ *  @param apiKey       API key for the VLM server (empty string means no auth / local server).
+ *  @param model        Model identifier for Vision LLM calls (empty = use primary model).
+ *  @param parallelism  Number of concurrent VLM calls when transcribing document pages (default 4).
+ */
+case class VLMSettings(
+    serverURL:   String = "",
+    apiKey:      String = "",
+    model:       String = "",
+    parallelism: Int    = 4
+) derives ReadWriter
+
+/**
+ *  Web search and web fetch settings from the Web settings tab.
+ *  @param searchProvider          Keyed web-search provider selection: `auto`, `brave`, `tavily`, `you`, or `serpapi`.
+ *  @param braveAPIKey             Brave Search API key (empty means use `BRAVE_API_KEY` when present).
+ *  @param tavilyAPIKey            Tavily Search API key (empty means use `TAVILY_API_KEY` when present).
+ *  @param youAPIKey               You.com Search API key (empty means use `YDC_API_KEY`/`YOU_API_KEY` when present).
+ *  @param serpAPIKey              SerpApi API key (empty means use `SERPAPI_KEY`/`SERPAPI_API_KEY` when present).
+ *  @param fetchPDFTextFallback    Allow PDFBox text-layer fallback when no vision-capable provider exists.
+ *  @param trustedDomains          User-configured domains that skip the first-seen-domain prompt.
+ *  @param trustPopularDomains     Whether the embedded Tranco top-10,000 seed suppresses domain prompts.
+ */
+case class WebSettings(
+    searchProvider:        String       = "auto",
+    braveAPIKey:           String       = "",
+    tavilyAPIKey:          String       = "",
+    youAPIKey:             String       = "",
+    serpAPIKey:            String       = "",
+    fetchPDFTextFallback:  Boolean      = true,
+    trustedDomains:        List[String] = Nil,
+    trustPopularDomains:   Boolean      = true
+) derives ReadWriter
+
+/**
+ *  Audio transcription settings from the Audio settings tab.
+ *  @param provider             Audio transcription provider (`local` for now; server reserved).
+ *  @param whisperExecutable    Explicit `whisper-cli` path; empty means auto-detect or managed.
+ *  @param whisperVariant       Windows whisper.cpp variant: `auto`, `cpu`, `cuda118`, or `cuda124`.
+ *  @param ffmpegExecutable     Explicit `ffmpeg` path; empty means auto-detect or managed.
+ *  @param model                Whisper model identifier.
+ *  @param modelPath            Explicit Whisper model path; empty means managed model path.
+ *  @param useGPU               Whether to allow GPU acceleration in `whisper-cli`.
+ *  @param ytDlpExecutable      Explicit `yt-dlp` path; empty means auto-detect or managed.
+ */
+case class AudioSettings(
+    provider:          String  = "local",
+    whisperExecutable: String  = "",
+    whisperVariant:    String  = "auto",
+    ffmpegExecutable:  String  = "",
+    model:             String  = "large-v3-turbo",
+    modelPath:         String  = "",
+    useGPU:            Boolean = true,
+    ytDlpExecutable:   String  = ""
+) derives ReadWriter
+
+/**
+ *  User-configurable application settings persisted outside the SQLite database,
+ *  grouped by Settings UI section.
+ *  @param general  General application and agent-loop settings.
+ *  @param llm      Primary LLM provider settings.
+ *  @param vlm      Vision LLM provider settings.
+ *  @param web      Web search and fetch settings.
+ *  @param audio    Audio transcription settings.
  */
 case class AppSettings(
-    theme:                String  = "light",
-    showStatusLine:       Boolean = false,
-    serverURL:            String  = "http://172.23.64.1:1234",
-    apiKey:               String  = "",
-    modelName:            String  = "mistralai/ministral-3-14b-reasoning",
-    maxAgentLoopIterations: Int  = 20,
-    contextBudgetTokens:  Int     = 8000,
-    apiMode:              APIMode = APIMode.ChatCompletions,
-    vlmServerURL:         String  = "",
-    vlmAPIKey:            String  = "",
-    vlmModel:             String  = "",
-    debugMode:            Boolean = false,
-    vlmParallelism:       Int     = 4,
-    allowedRoots:         String  = "",
-    webSearchProvider:    String  = "auto",
-    braveAPIKey:          String  = "",
-    tavilyAPIKey:         String  = "",
-    youAPIKey:            String  = "",
-    serpAPIKey:           String  = "",
-    webFetchPDFTextFallback: Boolean = true,
-    webTrustedDomains:    List[String] = Nil,
-    webTrustPopularDomains: Boolean = true
+    general: GeneralSettings = GeneralSettings(),
+    llm:     LLMSettings     = LLMSettings(),
+    vlm:     VLMSettings     = VLMSettings(),
+    web:     WebSettings     = WebSettings(),
+    audio:   AudioSettings   = AudioSettings()
 )
 
 object AppSettings:
-    given ReadWriter[AppSettings] =
-    {
-        import APIMode.given
-        macroRW[AppSettings]
-    }
+    given ReadWriter[AppSettings] = macroRW[AppSettings]
+
+    private val KnownSections = Set("general", "llm", "vlm", "web", "audio")
 
     /**
-     *  Merges a partial settings JSON object over existing settings.
-     *  Fields absent from `patchText` retain their current values, while present
-     *  fields replace them. Malformed JSON and type mismatches propagate the
+     *  Merges a partial settings JSON object over existing settings. Known nested
+     *  sections are merged recursively, so omitted fields within a section retain
+     *  their current values. Malformed JSON and type mismatches propagate the
      *  underlying parse failure.
      *  @param current   Currently persisted settings.
      *  @param patchText Partial JSON object submitted by the client.
@@ -104,11 +158,29 @@ object AppSettings:
             case obj: ujson.Obj => obj
             case _              => ujson.Obj()
         }
-        patch.obj.foreach { case (key, value) => merged.obj(key) = value }
+        mergeSection(merged, patch)
         read[AppSettings](ujson.write(merged))
     }
 
-/** 
+    /**
+     *  Recursively merges known settings sections from a patch into a base JSON object.
+     *  @param base   Base settings JSON object to update in place.
+     *  @param patch  Patch JSON object.
+     */
+    private def mergeSection(base: ujson.Obj, patch: ujson.Obj): Unit =
+    {
+        patch.obj.foreach { case (key, value) =>
+            (base.obj.get(key), value) match
+            {
+                case (Some(existing: ujson.Obj), incoming: ujson.Obj) if KnownSections.contains(key) =>
+                    mergeSection(existing, incoming)
+                case _ =>
+                    base.obj(key) = value
+            }
+        }
+    }
+
+/**
  *  JSON-backed store for Agentica application settings.
  *  The settings file is stored under [[agentica.platform.AppDirs.dataDir]],
  *  next to the SQLite database, and is created with defaults on first read.
@@ -118,7 +190,7 @@ class SettingsStore(path: Path)
 {
     private val defaultSettings = AppSettings()
 
-    /** 
+    /**
      *  Loads settings from disk, creating a default file if none exists.
      *  Invalid or unreadable JSON falls back to default settings.
      *  @return  Persisted settings or defaults when the file is absent or invalid.
@@ -146,7 +218,7 @@ class SettingsStore(path: Path)
             }
         }
     }
-    
+
     /**
      *  Persists settings to disk after normalizing supported values.
      *  Writes every field explicitly via ujson.Obj so the file is always
@@ -160,28 +232,46 @@ class SettingsStore(path: Path)
         this.synchronized {
             val normalized = normalize(settings)
             val json = ujson.Obj(
-                "theme"               -> ujson.Str(normalized.theme),
-                "showStatusLine"      -> ujson.Bool(normalized.showStatusLine),
-                "serverURL"           -> ujson.Str(normalized.serverURL),
-                "apiKey"              -> ujson.Str(normalized.apiKey),
-                "modelName"           -> ujson.Str(normalized.modelName),
-                "maxAgentLoopIterations" -> ujson.Num(normalized.maxAgentLoopIterations),
-                "contextBudgetTokens" -> ujson.Num(normalized.contextBudgetTokens),
-                "apiMode"             -> ujson.Str(normalized.apiMode.toString.toLowerCase),
-                "vlmServerURL"        -> ujson.Str(normalized.vlmServerURL),
-                "vlmAPIKey"           -> ujson.Str(normalized.vlmAPIKey),
-                "vlmModel"            -> ujson.Str(normalized.vlmModel),
-                "debugMode"           -> ujson.Bool(normalized.debugMode),
-                "vlmParallelism"      -> ujson.Num(normalized.vlmParallelism),
-                "allowedRoots"        -> ujson.Str(normalized.allowedRoots),
-                "webSearchProvider"   -> ujson.Str(normalized.webSearchProvider),
-                "braveAPIKey"         -> ujson.Str(normalized.braveAPIKey),
-                "tavilyAPIKey"        -> ujson.Str(normalized.tavilyAPIKey),
-                "youAPIKey"           -> ujson.Str(normalized.youAPIKey),
-                "serpAPIKey"          -> ujson.Str(normalized.serpAPIKey),
-                "webFetchPDFTextFallback" -> ujson.Bool(normalized.webFetchPDFTextFallback),
-                "webTrustedDomains"   -> ujson.Arr(normalized.webTrustedDomains.map(ujson.Str(_))*),
-                "webTrustPopularDomains" -> ujson.Bool(normalized.webTrustPopularDomains)
+                "general" -> ujson.Obj(
+                    "theme"                  -> ujson.Str(normalized.general.theme),
+                    "showStatusLine"         -> ujson.Bool(normalized.general.showStatusLine),
+                    "debugMode"              -> ujson.Bool(normalized.general.debugMode),
+                    "allowedRoots"           -> ujson.Str(normalized.general.allowedRoots),
+                    "maxAgentLoopIterations" -> ujson.Num(normalized.general.maxAgentLoopIterations),
+                    "contextBudgetTokens"    -> ujson.Num(normalized.general.contextBudgetTokens)
+                ),
+                "llm" -> ujson.Obj(
+                    "serverURL" -> ujson.Str(normalized.llm.serverURL),
+                    "apiKey"    -> ujson.Str(normalized.llm.apiKey),
+                    "modelName" -> ujson.Str(normalized.llm.modelName),
+                    "apiMode"   -> ujson.Str(normalized.llm.apiMode.toString.toLowerCase)
+                ),
+                "vlm" -> ujson.Obj(
+                    "serverURL"   -> ujson.Str(normalized.vlm.serverURL),
+                    "apiKey"      -> ujson.Str(normalized.vlm.apiKey),
+                    "model"       -> ujson.Str(normalized.vlm.model),
+                    "parallelism" -> ujson.Num(normalized.vlm.parallelism)
+                ),
+                "web" -> ujson.Obj(
+                    "searchProvider"       -> ujson.Str(normalized.web.searchProvider),
+                    "braveAPIKey"          -> ujson.Str(normalized.web.braveAPIKey),
+                    "tavilyAPIKey"         -> ujson.Str(normalized.web.tavilyAPIKey),
+                    "youAPIKey"            -> ujson.Str(normalized.web.youAPIKey),
+                    "serpAPIKey"           -> ujson.Str(normalized.web.serpAPIKey),
+                    "fetchPDFTextFallback" -> ujson.Bool(normalized.web.fetchPDFTextFallback),
+                    "trustedDomains"       -> ujson.Arr(normalized.web.trustedDomains.map(ujson.Str(_))*),
+                    "trustPopularDomains"  -> ujson.Bool(normalized.web.trustPopularDomains)
+                ),
+                "audio" -> ujson.Obj(
+                    "provider"          -> ujson.Str(normalized.audio.provider),
+                    "whisperExecutable" -> ujson.Str(normalized.audio.whisperExecutable),
+                    "whisperVariant"    -> ujson.Str(normalized.audio.whisperVariant),
+                    "ffmpegExecutable"  -> ujson.Str(normalized.audio.ffmpegExecutable),
+                    "model"             -> ujson.Str(normalized.audio.model),
+                    "modelPath"         -> ujson.Str(normalized.audio.modelPath),
+                    "useGPU"            -> ujson.Bool(normalized.audio.useGPU),
+                    "ytDlpExecutable"   -> ujson.Str(normalized.audio.ytDlpExecutable)
+                )
             )
             Files.createDirectories(path.getParent)
             Files.writeString(
@@ -195,33 +285,56 @@ class SettingsStore(path: Path)
             normalized
         }
     }
-    
+
     /** Restricts settings values to supported options. */
     private def normalize(settings: AppSettings): AppSettings =
     {
-        val theme = settings.theme.toLowerCase match
+        val general = settings.general.copy(
+            theme = settings.general.theme.toLowerCase match
+            {
+                case "dark" => "dark"
+                case _      => "light"
+            }
+        )
+        val vlm = settings.vlm.copy(
+            parallelism = settings.vlm.parallelism.max(1).min(32)
+        )
+        val webSearchProvider = settings.web.searchProvider.trim.toLowerCase match
         {
-            case "dark" => "dark"
-            case _      => "light"
-        }
-        val vlmParallelism = settings.vlmParallelism.max(1).min(32)
-        val webSearchProvider = settings.webSearchProvider.trim.toLowerCase match
-        {
-            case "brave" | "tavily" | "you" | "serpapi" => settings.webSearchProvider.trim.toLowerCase
+            case "brave" | "tavily" | "you" | "serpapi" => settings.web.searchProvider.trim.toLowerCase
             case _                                      => "auto"
         }
-        settings.copy(
-            theme = theme,
-            vlmParallelism = vlmParallelism,
-            webSearchProvider = webSearchProvider,
-            braveAPIKey = settings.braveAPIKey.trim,
-            tavilyAPIKey = settings.tavilyAPIKey.trim,
-            youAPIKey = settings.youAPIKey.trim,
-            serpAPIKey = settings.serpAPIKey.trim,
-            webTrustedDomains = settings.webTrustedDomains
+        val web = settings.web.copy(
+            searchProvider = webSearchProvider,
+            braveAPIKey = settings.web.braveAPIKey.trim,
+            tavilyAPIKey = settings.web.tavilyAPIKey.trim,
+            youAPIKey = settings.web.youAPIKey.trim,
+            serpAPIKey = settings.web.serpAPIKey.trim,
+            trustedDomains = settings.web.trustedDomains
                 .map(_.trim.toLowerCase)
                 .filter(_.nonEmpty)
                 .distinct
         )
+        val audioProvider = settings.audio.provider.trim.toLowerCase match
+        {
+            case "server" => "server"
+            case _        => "local"
+        }
+        val audioWhisperVariant = settings.audio.whisperVariant.trim.toLowerCase match
+        {
+            case "cpu" | "cuda118" | "cuda124" => settings.audio.whisperVariant.trim.toLowerCase
+            case _                             => "auto"
+        }
+        val audioModel = Option(settings.audio.model.trim).filter(_.nonEmpty).getOrElse("large-v3-turbo")
+        val audio = settings.audio.copy(
+            provider = audioProvider,
+            whisperExecutable = settings.audio.whisperExecutable.trim,
+            whisperVariant = audioWhisperVariant,
+            ffmpegExecutable = settings.audio.ffmpegExecutable.trim,
+            model = audioModel,
+            modelPath = settings.audio.modelPath.trim,
+            ytDlpExecutable = settings.audio.ytDlpExecutable.trim
+        )
+        settings.copy(general = general, vlm = vlm, web = web, audio = audio)
     }
 }

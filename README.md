@@ -117,7 +117,7 @@ On memory-constrained GPUs, load models one at a time rather than keeping both r
 
 ### Configuration
 
-Most configuration lives in the **Settings** modal (gear/menu icon in the sidebar). Settings are persisted to `settings.json` in the OS app-data directory, next to the SQLite database.
+Most configuration lives in the **Settings** modal (gear/menu icon in the sidebar). Settings are persisted to `settings.json` in the OS app-data directory, next to the SQLite database. Audio transcription setup (local `whisper-cli`, `ffmpeg`, models, and `yt-dlp`) is documented in [docs/audio_transcription.md](docs/audio_transcription.md).
 
 #### Settings Modal Fields
 

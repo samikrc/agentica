@@ -13,6 +13,7 @@ import agentica.shell.{CommandRegistry, SessionScratchpad, VirtualShell}
 import agentica.skills.{ClasspathSkillSource, FilesystemSkillSource, SkillStore}
 import agentica.doc.{DocFontLoader, DocToolDetector}
 import agentica.tools.deps.DepsCheck
+import agentica.tools.audio.{DocsTranscribeAudio, MediaTranscribeYoutube}
 import agentica.tools.files.{FilesList, FilesRead, FilesReadDOCXToMarkdown, FilesReadPDFToMarkdown, FilesReadPPTXToMarkdown, FilesSearch, FilesStat, FilesWrite}
 import agentica.tools.memory.{MemoryGet, MemoryList, MemorySet}
 import agentica.tools.skills.{SkillsList, SkillsRead}
@@ -125,11 +126,11 @@ object BackendServer extends cask.Main
             val model   = sys.env.getOrElse("OLLAMA_MODEL", "llama3.2")
             OllamaProvider(baseURL = baseURL, modelName = model)
         case _ =>
-            val apiKey = if (settings.apiKey.nonEmpty) settings.apiKey
+            val apiKey = if (settings.llm.apiKey.nonEmpty) settings.llm.apiKey
                          else sys.env.getOrElse("LLM_API_KEY", "lm-studio")
             OpenAIProvider(
-                baseURL = settings.serverURL,
-                modelName = settings.modelName,
+                baseURL = settings.llm.serverURL,
+                modelName = settings.llm.modelName,
                 apiKey = apiKey
             )
     }
@@ -145,14 +146,14 @@ object BackendServer extends cask.Main
      *  @return          `Some` [[OpenAIProvider]] configured for vision calls, or `None` if VLM is not configured.
      */
     def buildVLMProvider(settings: AppSettings): Option[LLMProvider] =
-        val hasUrl   = settings.vlmServerURL.nonEmpty
-        val hasModel = settings.vlmModel.nonEmpty
+        val hasUrl   = settings.vlm.serverURL.nonEmpty
+        val hasModel = settings.vlm.model.nonEmpty
         if (hasUrl && hasModel)
-            val vlmAPIKey = if (settings.vlmAPIKey.nonEmpty) settings.vlmAPIKey
+            val vlmAPIKey = if (settings.vlm.apiKey.nonEmpty) settings.vlm.apiKey
                             else sys.env.getOrElse("VLM_API_KEY", "lm-studio")
             Some(OpenAIProvider(
-                baseURL = settings.vlmServerURL,
-                modelName = settings.vlmModel,
+                baseURL = settings.vlm.serverURL,
+                modelName = settings.vlm.model,
                 apiKey = vlmAPIKey,
                 reasoningEffort = Some("none")
             ))
@@ -160,7 +161,7 @@ object BackendServer extends cask.Main
             if (hasUrl || hasModel)
                 TraceLogger.warn("-", "vlm_provider_partial_config",
                     Map("hasUrl" -> hasUrl.toString, "hasModel" -> hasModel.toString,
-                        "vlmServerURL" -> settings.vlmServerURL, "vlmModel" -> settings.vlmModel))
+                        "vlmServerURL" -> settings.vlm.serverURL, "vlmModel" -> settings.vlm.model))
             None
 
     val llmProvider = buildLLMProvider(settings)
@@ -180,6 +181,8 @@ object BackendServer extends cask.Main
     commandRegistry.register(FilesReadPDFToMarkdown)
     commandRegistry.register(FilesReadDOCXToMarkdown)
     commandRegistry.register(FilesReadPPTXToMarkdown)
+    commandRegistry.register(new DocsTranscribeAudio())
+    commandRegistry.register(new MediaTranscribeYoutube())
     commandRegistry.register(new WebSearch())
     commandRegistry.register(new WebFetch())
     commandRegistry.register(SkillsList)

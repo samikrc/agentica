@@ -61,6 +61,7 @@
         <button type="button" class="settings-tab" data-tab="llm">LLM</button>
         <button type="button" class="settings-tab" data-tab="vlm">VLM</button>
         <button type="button" class="settings-tab" data-tab="websearch">Web</button>
+        <button type="button" class="settings-tab" data-tab="audio">Audio</button>
       </div>
       <form id="settings-form">
         <!-- General tab -->
@@ -146,6 +147,47 @@
           <button type="button" id="settings-test-web-search" style="align-self:flex-start;margin-top:12px">Test and save</button>
           <p class="settings-hint" id="settings-web-search-test-result"></p>
         </div>
+        <!-- Audio tab -->
+        <div class="settings-tab-pane" data-tab="audio">
+          <p class="settings-hint">Audio transcription uses a local <code>whisper-cli</code> executable and <code>ffmpeg</code>. Leave paths empty to auto-detect installed tools or use Agentica-managed downloads. For Hinglish, use <code>language=hi</code> and <code>translate=true</code> when transcribing.</p>
+          <div id="audio-status-summary" class="audio-status-summary">Checking audio setup...</div>
+          <div class="audio-settings-actions">
+            <button type="button" id="audio-auto-setup">Run automatic setup</button>
+            <button type="button" id="audio-recheck">Recheck</button>
+          </div>
+          <div id="audio-component-status" class="audio-component-status"></div>
+          <label for="settings-audio-whisper-path" style="margin-top:16px">Whisper CLI executable</label>
+          <input type="text" id="settings-audio-whisper-path" placeholder="Auto (managed or PATH)" />
+          <label for="settings-audio-whisper-variant" style="margin-top:12px">Windows Whisper variant</label>
+          <select id="settings-audio-whisper-variant">
+            <option value="auto">Auto (detect GPU/driver)</option>
+            <option value="cpu">CPU</option>
+            <option value="cuda118">CUDA 11.8</option>
+            <option value="cuda124">CUDA 12.4</option>
+          </select>
+          <label for="settings-audio-ffmpeg-path" style="margin-top:12px">FFmpeg executable</label>
+          <input type="text" id="settings-audio-ffmpeg-path" placeholder="Auto (managed or PATH)" />
+          <label for="settings-audio-model" style="margin-top:12px">Whisper model</label>
+          <select id="settings-audio-model">
+            <option value="large-v3-turbo" selected>Large v3 Turbo (full, ~1.62 GB) — recommended</option>
+            <option value="large-v3-turbo-q8_0">Large v3 Turbo (Q8_0, ~874 MB)</option>
+            <option value="large-v3-turbo-q5_0">Large v3 Turbo (Q5_0, ~574 MB)</option>
+            <option value="small-q5_1">Small (Q5_1, ~190 MB)</option>
+            <option value="base">Base (~148 MB)</option>
+            <option value="tiny">Tiny (~78 MB)</option>
+          </select>
+          <label for="settings-audio-model-path" style="margin-top:12px">Model path override</label>
+          <input type="text" id="settings-audio-model-path" placeholder="Auto (managed model path)" />
+          <label for="settings-audio-ytdlp-path" style="margin-top:12px">yt-dlp executable</label>
+          <input type="text" id="settings-audio-ytdlp-path" placeholder="Auto (managed or PATH)" />
+          <label style="display:flex;align-items:center;gap:8px;margin-top:12px">
+            <input type="checkbox" id="settings-audio-use-gpu" style="width:auto" />
+            Allow GPU acceleration in whisper-cli
+          </label>
+          <div class="audio-settings-actions">
+            <button type="button" id="audio-test-setup">Test setup</button>
+          </div>
+        </div>
         <div class="modal-actions">
           <button type="button" id="settings-cancel">Cancel</button>
           <button type="submit">Save</button>
@@ -223,9 +265,31 @@
     </div>
   </div>
 
+
+  <div id="setup-modal">
+    <div class="modal-box modal-box-wide">
+      <h2 id="setup-title">Audio transcription setup</h2>
+      <p id="setup-message">Agentica needs to download audio transcription components.</p>
+      <div id="setup-detected"></div>
+      <div id="setup-items"></div>
+      <div id="setup-manual"></div>
+      <div id="setup-progress"></div>
+      <div id="setup-actions" class="setup-actions">
+        <button type="button" id="btn-setup-cancel">Cancel</button>
+        <button type="button" id="btn-setup-manual">Set up manually</button>
+        <button type="button" id="btn-setup-download" class="setup-primary">Download and continue</button>
+      </div>
+      <div id="setup-close-row" class="setup-actions setup-hidden">
+        <button type="button" id="btn-setup-close">Close</button>
+      </div>
+    </div>
+  </div>
+
   <script src="js/marked.min.js"></script>
   <script src="js/api.js"></script>
   <script src="js/permissions.js"></script>
+  <script src="js/setup.js"></script>
+  <script src="js/audio-settings.js"></script>
   <script src="js/settings.js"></script>
   <script src="js/session.js"></script>
   <script src="js/chat.js"></script>

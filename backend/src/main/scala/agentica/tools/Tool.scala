@@ -1,6 +1,9 @@
 package agentica.tools
 
 import agentica.agent.AgentEvent
+import agentica.audio.AudioRuntimeSettings
+import agentica.setup.SetupCoordinator
+import java.util.concurrent.atomic.AtomicBoolean
 import agentica.llm.LLMProvider
 import agentica.permissions.{PermissionCoordinator, PermissionTargetKind, ScopeStore}
 import agentica.session.{MemoryStore, Session}
@@ -188,11 +191,13 @@ case class DocumentRuntimeSettings(
  *  @param document   Document-ingestion and vision-transcription settings.
  *  @param webSearch  Web-search settings snapshot.
  *  @param webFetch   Web-fetch settings snapshot.
+ *  @param audio      Audio-transcription settings snapshot.
  */
 case class ToolRuntimeSettings(
     document:  DocumentRuntimeSettings = DocumentRuntimeSettings(),
     webSearch: agentica.web.search.WebSearchConfig = agentica.web.search.WebSearchConfig(),
-    webFetch:  agentica.tools.web.WebFetchConfig = agentica.tools.web.WebFetchConfig()
+    webFetch:  agentica.tools.web.WebFetchConfig = agentica.tools.web.WebFetchConfig(),
+    audio:     AudioRuntimeSettings = AudioRuntimeSettings()
 )
 
 /**
@@ -206,6 +211,8 @@ case class ToolRuntimeSettings(
  *  @param tokenAccounting  Optional accounting sink for VLM transcription calls; `None` in tests
  *                          and harnesses that do not persist usage.
  *  @param runtimeSettings  Immutable tool-facing settings snapshot for the current run.
+ *  @param setup            Per-run generic setup approval coordinator, when available.
+ *  @param cancelFlag       Run cancellation flag, when available.
  */
 case class ExecutionContext(
     session:          Session,
@@ -215,7 +222,9 @@ case class ExecutionContext(
     data:             DataServices,
     models:           ModelProviders,
     tokenAccounting:  Option[agentica.observability.TokenAccounting] = None,
-    runtimeSettings:  ToolRuntimeSettings = ToolRuntimeSettings()
+    runtimeSettings:  ToolRuntimeSettings = ToolRuntimeSettings(),
+    setup:            Option[SetupCoordinator] = None,
+    cancelFlag:       AtomicBoolean = new AtomicBoolean(false)
 )
 
 // ─── Tool trait ───────────────────────────────────────────────────────────────
@@ -322,6 +331,15 @@ enum ErrorCode(val value: String)
 
     /** The user explicitly denied a permission request. */
     case PermissionDenied extends ErrorCode("permission_denied")
+
+    /** Audio dependency setup is required before the tool can run. */
+    case SetupRequired extends ErrorCode("setup_required")
+
+    /** The user cancelled audio dependency setup. */
+    case SetupCancelled extends ErrorCode("setup_cancelled")
+
+    /** Audio duration exceeds the configured limit. */
+    case AudioTooLong extends ErrorCode("audio_too_long")
 }
 
 // ─── Common Error Types ─────────────────────────────────────────────────────────

@@ -4,7 +4,7 @@ import agentica.llm.{LLMResponse, NativeToolCall, ToolSpec}
 import agentica.observability.TokenAccounting
 import agentica.permissions.{GrantDecision, ScopeStore}
 import agentica.session.{AgentTurn, AgentTurnStore, MemoryEntry, MemoryStore, Message, MessageRole, MessageStore, RunStatus, RunStore, Session, SessionStore, ToolRun}
-import agentica.settings.{APIMode, AppSettings}
+import agentica.settings.{APIMode, AppSettings, GeneralSettings, LLMSettings}
 import agentica.shell.{CommandRegistry, SessionScratchpad, VirtualShell}
 import agentica.testutil.{ScriptedLLMProvider, ScriptedResponse}
 import agentica.tools.ExecutionContext
@@ -150,7 +150,7 @@ class AgentLoopTest extends AnyFunSuite
     private val userMsg = Message(id = "u1", sessionId = "s1", role = MessageRole.User,
                                   content = "Do something", timestamp = "")
 
-    private val defaultSettings = AppSettings(maxAgentLoopIterations = 5, contextBudgetTokens = 8000)
+    private val defaultSettings = AppSettings(general = GeneralSettings(maxAgentLoopIterations = 5, contextBudgetTokens = 8000))
 
     /**
      *  AgentLoop subclass that overrides the Phase 2B buildCtx placeholder
@@ -360,7 +360,7 @@ class AgentLoopTest extends AnyFunSuite
     test("stops with AgentError after maxAgentLoopIterations with infinite tool calls") {
         // Every LLM response contains a tool call — loop should hit the cap.
         val infiniteToolCalls = List.fill(10)(toolCallResp("files_stat", """{"path":"x"}"""))
-        val settings          = AppSettings(maxAgentLoopIterations = 3, contextBudgetTokens = 8000)
+        val settings          = AppSettings(general = GeneralSettings(maxAgentLoopIterations = 3, contextBudgetTokens = 8000))
         val (loop, _, _, shell, _) = makeLoop(infiniteToolCalls, settings = settings)
 
         var errorEmitted = false
@@ -1381,7 +1381,7 @@ class AgentLoopTest extends AnyFunSuite
      *  @param store     Optional message store (defaults to a fresh [[StubMessageStore]]).
      *  @return          The constructed loop.
      */
-    private val responsesSettings = defaultSettings.copy(apiMode = APIMode.Responses)
+    private val responsesSettings = defaultSettings.copy(llm = defaultSettings.llm.copy(apiMode = APIMode.Responses))
 
     /** Builds an agent loop whose Responses API provider captures all inputs. */
     private def makeLoopWithCapturing(
@@ -1553,7 +1553,7 @@ class AgentLoopTest extends AnyFunSuite
     // ── apiMode routing ───────────────────────────────────────────────────────
 
     test("apiMode=Responses routes to streamResponses") {
-        val responsesSettings = defaultSettings.copy(apiMode = APIMode.Responses)
+        val responsesSettings = defaultSettings.copy(llm = defaultSettings.llm.copy(apiMode = APIMode.Responses))
         val provider          = CapturingResponsesProvider(List(ScriptedResponse("Answer.")))
         val loop = new AgentLoop(
             provider,
@@ -1578,7 +1578,7 @@ class AgentLoopTest extends AnyFunSuite
     }
 
     test("apiMode=ChatCompletions routes to streamChatCompletions and not streamResponses") {
-        val chatSettings  = defaultSettings.copy(apiMode = APIMode.ChatCompletions)
+        val chatSettings  = defaultSettings.copy(llm = defaultSettings.llm.copy(apiMode = APIMode.ChatCompletions))
         var chatCallCount = 0
         val trackingLLM   = new agentica.llm.LLMProvider
         {
@@ -1957,7 +1957,7 @@ class AgentLoopTest extends AnyFunSuite
             }
         }
         val loop = makeLoopWithStore(provider, new StubSessionStore(),
-            AppSettings(apiMode = APIMode.ChatCompletions))
+            AppSettings(llm = LLMSettings(apiMode = APIMode.ChatCompletions)))
 
         def runOnce(trace: String): Unit =
             loop.run(session, Nil, userMsg, trace, new AtomicBoolean(false),
@@ -1966,7 +1966,7 @@ class AgentLoopTest extends AnyFunSuite
         runOnce("switch-1")
         assert(chatCalls == 1 && rspCalls == 0, "first run must use Chat Completions")
 
-        loop.updateSettings(AppSettings(apiMode = APIMode.Responses))
+        loop.updateSettings(AppSettings(llm = LLMSettings(apiMode = APIMode.Responses)))
         runOnce("switch-2")
         assert(chatCalls == 1 && rspCalls == 1,
             "a saved settings change must switch the endpoint without a restart")
@@ -1997,7 +1997,7 @@ class AgentLoopTest extends AnyFunSuite
             }
         }
         val store = new StubSessionStore()
-        val loop  = makeLoopWithStore(provider, store, AppSettings(apiMode = APIMode.Responses))
+        val loop  = makeLoopWithStore(provider, store, AppSettings(llm = LLMSettings(apiMode = APIMode.Responses)))
         val stale = session.copy[scalasql.core.Sc](lastResponseId = Some("resp-stale"))
 
         loop.run(stale, Nil, userMsg, "stale-1", new AtomicBoolean(false),

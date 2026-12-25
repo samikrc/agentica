@@ -748,7 +748,10 @@ const Chat = (() => {
         setIdle();
       },
       onDone: () => setIdle(),
-      onPermissionRequired: data => Permissions.show(data, result.runId)
+      onPermissionRequired: data => Permissions.show(data, result.runId),
+      onSetupRequired: data => Setup.show(data, result.runId),
+      onSetupProgress: data => Setup.onProgress(data),
+      onSetupComplete: data => Setup.onComplete(data)
     });
   }
 
