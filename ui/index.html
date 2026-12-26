@@ -24,6 +24,9 @@
           <span class="app-name">Agentica</span>
           <button id="btn-new-session" title="New session">+</button>
         </div>
+        <div id="project-toolbar">
+          <button id="btn-new-project" type="button">+ New project</button>
+        </div>
         <ul id="session-list"></ul>
       </aside>
 
@@ -196,6 +199,34 @@
     </div>
   </div>
 
+  <div id="project-modal">
+    <div class="modal-box">
+      <h2 id="project-modal-title">New Project</h2>
+      <form id="project-form">
+        <label for="project-name-input">Project name</label>
+        <input id="project-name-input" type="text" required />
+        <div class="modal-actions">
+          <button type="button" id="project-modal-cancel">Cancel</button>
+          <button type="submit">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="move-session-modal">
+    <div class="modal-box">
+      <h2>Move to project</h2>
+      <form id="move-session-form">
+        <label for="move-session-project">Project</label>
+        <select id="move-session-project"></select>
+        <div class="modal-actions">
+          <button type="button" id="move-session-cancel">Cancel</button>
+          <button type="submit">Move</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <div id="rename-session-modal">
     <div class="modal-box">
       <h2>Rename Session</h2>
@@ -214,6 +245,7 @@
   <div id="new-session-modal">
     <div class="modal-box">
       <h2>New Session</h2>
+      <p id="new-session-project-hint" class="settings-hint setup-hidden"></p>
       <form id="new-session-form">
         <label for="new-session-title">Name</label>
         <input id="new-session-title" type="text" placeholder="My project" required />
@@ -223,6 +255,7 @@
           <button type="button" id="btn-browse-folder" title="Pick folder">Browse</button>
         </div>
         <p class="settings-hint">Leave the folder blank for a temporary workspace that expires after 7 days.</p>
+        <p id="new-session-folder-warning" class="folder-warning setup-hidden"></p>
         <input id="folder-picker" type="file" webkitdirectory style="display:none" />
         <div class="modal-actions">
           <button type="button" id="new-session-cancel">Cancel</button>

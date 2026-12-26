@@ -5,9 +5,10 @@ import agentica.audio.{AudioArtifacts, AudioDependencyManager, AudioRuntimeSetti
 import agentica.setup.{SetupCoordinator, SetupDecision}
 import agentica.observability.TraceLogger
 import agentica.permissions.{GrantDecision, GrantTTL, PermissionCoordinator, PermissionPromptTarget, PermissionTargetDecision, ScopeStore}
-import agentica.session.{AgentTurn, AgentTurnStore, MemoryStore, MessageRole, MessageStore, RunStore, Session, SessionStore}
+import agentica.session.{AgentTurn, AgentTurnStore, MemoryStore, MessageRole, MessageStore, ProjectStore, RunStore, Session, SessionStore}
 import agentica.settings.{AppSettings, SettingsStore}
-import agentica.shell.CommandRegistry
+import agentica.shell.{CommandRegistry, PathSandbox}
+import agentica.search.{FolderInspector, FolderInspection}
 import agentica.web.search.{SearchEngineOutcome, WebSearchConfig, WebSearchProbe, WebSearchProbeResult}
 import agentica.workspace.{EphemeralWorkspaceStore, WorkspaceKind}
 import cask.*
@@ -23,6 +24,7 @@ import scala.util.control.NonFatal
  *  All HTTP, static-file, and SSE routes for the Agentica backend.
  *  API routes validate bearer tokens before processing.
  *  @param sessionStore      Persistence layer for sessions.
+ *  @param projectStore      Persistence layer for project groups.
  *  @param messageStore      Persistence layer for chat messages.
  *  @param runStore          Persistence layer for tool runs and token usage.
  *  @param agentTurnStore    Persistence layer for agent turn trajectories.
@@ -38,6 +40,7 @@ import scala.util.control.NonFatal
  */
 class Routes(
     sessionStore:    SessionStore,
+    projectStore:    ProjectStore,
     messageStore:    MessageStore,
     runStore:        RunStore,
     agentTurnStore:  AgentTurnStore,
@@ -189,7 +192,7 @@ class Routes(
 
     private val corsHeaders: Seq[(String, String)] = Seq(
         "Access-Control-Allow-Origin"  -> "*",
-        "Access-Control-Allow-Methods" -> "GET, POST, DELETE, OPTIONS",
+        "Access-Control-Allow-Methods" -> "GET, POST, PATCH, DELETE, OPTIONS",
         "Access-Control-Allow-Headers" -> "Authorization, Content-Type"
     )
 
@@ -376,6 +379,114 @@ class Routes(
         }
     }
 
+    // --- Projects ---
+    /**
+     *  Lists all projects ordered by creation time.
+     *  @param request  Authenticated HTTP request.
+     *  @return         JSON response containing the projects.
+     */
+    @cask.get("/projects")
+    def listProjects(request: Request): Response[Response.Data] =
+    {
+        withAuth(request) {
+            Response(write(projectStore.list()), headers = Seq("Content-Type" -> "application/json"))
+        }
+    }
+
+    /**
+     *  Creates a project from a JSON body `{name}`.
+     *  @param request  Authenticated HTTP request containing the creation payload.
+     *  @return         201 JSON response with the created project, or 400 when the name is blank.
+     */
+    @cask.route("/projects", methods = Seq("post", "options"))
+    def createProject(request: Request): Response[Response.Data] =
+    {
+        withAuth(request) {
+            val body = ujson.read(request.text())
+            val name = body.objOpt.flatMap(_.get("name")).flatMap(_.strOpt).map(_.trim).getOrElse("")
+            if (name.isEmpty)
+            {
+                Response("""{"error":"name required"}""", statusCode = 400,
+                    headers = Seq("Content-Type" -> "application/json"))
+            }
+            else
+            {
+                val created = projectStore.create(name)
+                TraceLogger.info("-", "project_created", Map("projectId" -> created.id))
+                Response(write(created), statusCode = 201,
+                    headers = Seq("Content-Type" -> "application/json"))
+            }
+        }
+    }
+
+    /**
+     *  Renames a project from a JSON body `{name}`.
+     *  @param id       Project identifier.
+     *  @param request  Authenticated HTTP request containing the new name.
+     *  @return         Updated project JSON, 400 for a blank name, or 404 when missing.
+     */
+    @cask.route("/projects/:id", methods = Seq("patch"))
+    def renameProject(id: String, request: Request): Response[Response.Data] =
+    {
+        withAuth(request) {
+            val body = ujson.read(request.text())
+            val name = body.objOpt.flatMap(_.get("name")).flatMap(_.strOpt).map(_.trim).getOrElse("")
+            if (name.isEmpty)
+            {
+                Response("""{"error":"name required"}""", statusCode = 400,
+                    headers = Seq("Content-Type" -> "application/json"))
+            }
+            else
+            {
+                projectStore.updateName(id, name)
+                projectStore.get(id) match
+                {
+                    case Some(project) =>
+                        Response(write(project), headers = Seq("Content-Type" -> "application/json"))
+                    case None =>
+                        Response("""{"error":"not found"}""", statusCode = 404,
+                            headers = Seq("Content-Type" -> "application/json"))
+                }
+            }
+        }
+    }
+
+    /**
+     *  Deletes a project and moves its sessions to Ungrouped.
+     *  @param id       Project identifier.
+     *  @param request  Authenticated HTTP request.
+     *  @return         Empty 204 response after deletion.
+     */
+    @cask.route("/projects/:id", methods = Seq("delete", "options"))
+    def deleteProject(id: String, request: Request): Response[Response.Data] =
+    {
+        withAuth(request) {
+            projectStore.delete(id)
+            Response("", statusCode = 204)
+        }
+    }
+
+    /**
+     *  Parses an optional project identifier from a JSON value.
+     *  @param value  Optional JSON value from the request body.
+     *  @return       `Right(Some(id))`, `Right(None)` for null/blank/absent, or `Left` for a non-string value.
+     */
+    private def parseOptionalProjectId(value: Option[ujson.Value]): Either[String, Option[String]] =
+        value match
+        {
+            case None => Right(None)
+            case Some(v) if v.isNull => Right(None)
+            case Some(v) =>
+                v.strOpt match
+                {
+                    case None =>
+                        Left("invalid projectId")
+                    case Some(raw) =>
+                        val trimmed = raw.trim
+                        if (trimmed.isEmpty) Right(None) else Right(Some(trimmed))
+                }
+        }
+
     // --- Sessions ---
     /** 
      *  Lists all sessions ordered by most-recently-updated first.
@@ -405,16 +516,67 @@ class Routes(
             val model    = body.obj.get("model").map(_.str).getOrElse("llama3.2")
             val rootPath = body.obj.get("rootPath").flatMap(v => if (v.isNull) None else Some(v.str))
             val allowed  = AllowedRoots.roots(settingsValue = Option(settingsStore.load().general.allowedRoots))
-            rootPath match
+            parseOptionalProjectId(body.objOpt.flatMap(_.get("projectId"))) match
             {
-                case Some(p) if !AllowedRoots.isAllowed(p, allowed) =>
-                    Response("""{"error":"rootPath outside allowed roots"}""", statusCode = 403,
+                case Left(error) =>
+                    Response(s"""{"error":"$error"}""", statusCode = 400,
                         headers = Seq("Content-Type" -> "application/json"))
-                case _ =>
-                    val created = sessionStore.create(title, model, rootPath)
-                    val session = ensureWorkspace(created)
-                    TraceLogger.info("-", "session_created", Map("sessionId" -> session.id))
-                    Response(write(session), statusCode = 201, headers = Seq("Content-Type" -> "application/json"))
+                case Right(projectId) if projectId.exists(id => projectStore.get(id).isEmpty) =>
+                    Response("""{"error":"project not found"}""", statusCode = 404,
+                        headers = Seq("Content-Type" -> "application/json"))
+                case Right(projectId) =>
+                    rootPath match
+                    {
+                        case Some(p) if !AllowedRoots.isAllowed(p, allowed) =>
+                            Response("""{"error":"rootPath outside allowed roots"}""", statusCode = 403,
+                                headers = Seq("Content-Type" -> "application/json"))
+                        case _ =>
+                            val created = sessionStore.create(title, model, rootPath, projectId = projectId)
+                            val session = ensureWorkspace(created)
+                            TraceLogger.info("-", "session_created", Map("sessionId" -> session.id))
+                            Response(write(session), statusCode = 201,
+                                headers = Seq("Content-Type" -> "application/json"))
+                    }
+            }
+        }
+    }
+
+    /**
+     *  Moves a session into a project or to Ungrouped from a JSON body `{projectId | null}`.
+     *  @param id       Session identifier.
+     *  @param request  Authenticated HTTP request containing the project identifier or null.
+     *  @return         Updated session JSON, 404 for unknown session/project, or 400 for invalid input.
+     */
+    @cask.route("/sessions/:id/project", methods = Seq("post", "options"))
+    def moveSessionToProject(id: String, request: Request): Response[Response.Data] =
+    {
+        withAuth(request) {
+            val body = ujson.read(request.text())
+            parseOptionalProjectId(body.objOpt.flatMap(_.get("projectId"))) match
+            {
+                case Left(error) =>
+                    Response(s"""{"error":"$error"}""", statusCode = 400,
+                        headers = Seq("Content-Type" -> "application/json"))
+                case Right(projectId) if projectId.exists(pid => projectStore.get(pid).isEmpty) =>
+                    Response("""{"error":"project not found"}""", statusCode = 404,
+                        headers = Seq("Content-Type" -> "application/json"))
+                case Right(projectId) =>
+                    sessionStore.get(id) match
+                    {
+                        case None =>
+                            Response("""{"error":"not found"}""", statusCode = 404,
+                                headers = Seq("Content-Type" -> "application/json"))
+                        case Some(_) =>
+                            sessionStore.updateProject(id, projectId)
+                            sessionStore.get(id) match
+                            {
+                                case Some(updated) =>
+                                    Response(write(updated), headers = Seq("Content-Type" -> "application/json"))
+                                case None =>
+                                    Response("""{"error":"not found"}""", statusCode = 404,
+                                        headers = Seq("Content-Type" -> "application/json"))
+                            }
+                    }
             }
         }
     }
@@ -564,6 +726,70 @@ class Routes(
             // rehydrated into the ledger on later runs.
             agentEngine.discardSessionState(id)
             Response("", statusCode = 204)
+        }
+    }
+
+    // --- Folders ---
+    /**
+     *  Counts indexable files and bytes in a candidate session folder for the
+     *  large-folder warning. Paths are checked against the allowed workspace
+     *  roots and canonical containment before walking.
+     *  @param request  Authenticated HTTP request with `{path}`.
+     *  @return         Folder inspection JSON, 403 outside allowed roots, or 400 for an invalid path.
+     */
+    @cask.route("/folders/inspect", methods = Seq("post", "options"))
+    def inspectFolder(request: Request): Response[Response.Data] =
+    {
+        withAuth(request) {
+            val body = ujson.read(request.text())
+            val raw  = body.objOpt.flatMap(_.get("path")).flatMap(_.strOpt).map(_.trim).getOrElse("")
+            if (raw.isEmpty)
+            {
+                Response(write(FolderInspection(false, false, 0L, 0L, false, false)),
+                    headers = Seq("Content-Type" -> "application/json"))
+            }
+            else
+            {
+                try
+                {
+                    val allowed = AllowedRoots.roots(settingsValue = Option(settingsStore.load().general.allowedRoots))
+                    if (!AllowedRoots.isAllowed(raw, allowed))
+                    {
+                        Response("""{"error":"path outside allowed roots"}""", statusCode = 403,
+                            headers = Seq("Content-Type" -> "application/json"))
+                    }
+                    else
+                    {
+                        val requested = Paths.get(raw).toAbsolutePath.normalize()
+                        if (!Files.exists(requested))
+                        {
+                            Response(write(FolderInspection(false, false, 0L, 0L, false, false)),
+                                headers = Seq("Content-Type" -> "application/json"))
+                        }
+                        else
+                        {
+                            val contained = allowed.iterator
+                                .flatMap(root => PathSandbox.resolve(root.toString, requested.toString).toOption)
+                                .nextOption()
+                            contained match
+                            {
+                                case None =>
+                                    Response("""{"error":"path outside allowed roots"}""", statusCode = 403,
+                                        headers = Seq("Content-Type" -> "application/json"))
+                                case Some(real) =>
+                                    Response(write(FolderInspector.inspect(real)),
+                                        headers = Seq("Content-Type" -> "application/json"))
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    case NonFatal(_) =>
+                        Response("""{"error":"invalid path"}""", statusCode = 400,
+                            headers = Seq("Content-Type" -> "application/json"))
+                }
+            }
         }
     }
 

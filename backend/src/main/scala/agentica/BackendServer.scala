@@ -7,7 +7,7 @@ import agentica.permissions.ScopeStoreImpl
 import agentica.platform.{AppDirs, StartupMaintenance}
 import agentica.search.SearchIndexImpl
 import agentica.server.Routes
-import agentica.session.{AgentTurnStore, MemoryStoreImpl, MessageStore, RunStore, SessionStore}
+import agentica.session.{AgentTurnStore, MemoryStoreImpl, MessageStore, ProjectStore, RunStore, SessionStore}
 import agentica.settings.{AppSettings, SettingsStore}
 import agentica.shell.{CommandRegistry, SessionScratchpad, VirtualShell}
 import agentica.skills.{ClasspathSkillSource, FilesystemSkillSource, SkillStore}
@@ -77,6 +77,7 @@ object BackendServer extends cask.Main
     val conn = () => dbm.dataSource.getConnection()
 
     val sessionStore   = SessionStore(dbm)
+    val projectStore   = ProjectStore(dbm)
     val messageStore   = MessageStore(dbm)
     val runStore       = RunStore(dbm)
     val agentTurnStore = AgentTurnStore(dbm)
@@ -90,6 +91,7 @@ object BackendServer extends cask.Main
         new ClasspathSkillSource("skills", "skills/index.txt", "bundled")
     ))
 
+    projectStore.init()
     sessionStore.init()
     messageStore.init()
     runStore.init()
@@ -228,6 +230,7 @@ object BackendServer extends cask.Main
     // --- Start HTTP server ---
     override val allRoutes = Seq(Routes(
         sessionStore    = sessionStore,
+        projectStore    = projectStore,
         messageStore    = messageStore,
         runStore        = runStore,
         agentTurnStore  = agentTurnStore,

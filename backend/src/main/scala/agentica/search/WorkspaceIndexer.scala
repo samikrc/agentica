@@ -4,7 +4,6 @@ import agentica.doc.DocumentProvenance
 import agentica.observability.TraceLogger
 import java.nio.file.{Files, Path}
 import scala.collection.mutable.ListBuffer
-import scala.jdk.CollectionConverters.*
 import scala.util.control.NonFatal
 
 /**
@@ -101,26 +100,13 @@ class WorkspaceIndexer(index: SearchIndex)
         // 1. Walk the whole scope, collecting candidate files. Discovery is
         //    metadata-only and cheap; extraction is budgeted separately below.
         val candidates = ListBuffer.empty[Path]
-        var walkTruncated = false
-        val stream     = Files.walk(scopeAbs)
-        try
-        {
-            val it = stream.iterator().asScala
-            while (it.hasNext && !walkTruncated)
-            {
-                val path = it.next()
-                if (candidates.size >= MaxFilesPerPass) walkTruncated = true
-                else if (isCandidate(rootAbs, scopeAbs, path) &&
-                    Files.size(path) <= TextExtractor.MaxFileBytes)
-                {
-                    candidates += path
-                }
-            }
-        }
-        finally
-        {
-            stream.close()
-        }
+        val walk = WorkspaceWalker.walk(
+            root          = scopeAbs,
+            workspaceRoot = Some(rootAbs),
+            stopAfter     = MaxFilesPerPass.toLong + 1L,
+            onFile        = (path, _) => if (candidates.size < MaxFilesPerPass) candidates += path
+        )
+        val walkTruncated = walk.count > MaxFilesPerPass.toLong
 
         // 2. Classify every candidate against the persisted metadata in memory.
         //    Currency includes the supersede state: a row whose alias no longer
@@ -213,34 +199,6 @@ class WorkspaceIndexer(index: SearchIndex)
     }
 
     /**
-     *  Whether a walked path should be considered for indexing.
-     *
-     *  Skips directories, dotfiles, symlinks, and excluded directory names.
-     *  Textual eligibility is content-based: known extensions are a fast path,
-     *  unknown and extensionless files pass when they sniff as non-binary, so
-     *  `.rs`, `.toml`, `Dockerfile` and scripts are indexed too.
-     *
-     *  @param rootAbs   Absolute workspace root.
-     *  @param scopeAbs  Absolute refresh scope.
-     *  @param path      Walked path.
-     *  @return          `true` when the path is a regular indexable file.
-     */
-    private def isCandidate(rootAbs: Path, scopeAbs: Path, path: Path): Boolean =
-    {
-        if (!Files.isRegularFile(path)) return false
-        if (Files.isSymbolicLink(path)) return false
-        val rel = rootAbs.relativize(path)
-        // Hidden files *and files under hidden directories* are excluded:
-        // `.aws/credentials` has a visible leaf but must never be crawled into
-        // a persistent index. The check uses root-relative segments so a
-        // workspace that itself lives under a dotted or skipped parent
-        // directory is unaffected.
-        if (TextExtractor.hasHiddenSegment(rel)) return false
-        if (rel.iterator().asScala.exists(seg => TextExtractor.isSkippedDir(seg.toString))) return false
-        TextExtractor.mayContainText(path)
-    }
-
-    /**
      *  Purges rows for files that disappeared from the refreshed scope **or
      *  are no longer indexable**. Eligibility is re-evaluated per row rather
      *  than derived from the walk, so it is unaffected by walk truncation: a
@@ -261,7 +219,7 @@ class WorkspaceIndexer(index: SearchIndex)
         {
             val abs = rootAbs.resolve(rel)
             val inScope = abs.startsWith(scopeAbs)
-            if (inScope && !isStillEligible(rootAbs, scopeAbs, abs))
+            if (inScope && !isStillEligible(rootAbs, abs))
             {
                 index.deleteSource(SourceKey(IndexKind.Workspace, rootId, None, None, rel))
                 deleted += 1
@@ -275,20 +233,12 @@ class WorkspaceIndexer(index: SearchIndex)
      *  candidate rules — including the root-relative hidden/skipped-segment
      *  policy — so legacy rows that violate it are purged on the next refresh.
      *  Missing files are ineligible by definition.
-     *  @param rootAbs   Absolute workspace root.
-     *  @param scopeAbs  Absolute refresh scope.
-     *  @param path      Absolute file path inside the workspace.
-     *  @return          `true` when a refresh pass would index this file today.
+     *  @param rootAbs  Absolute workspace root.
+     *  @param path     Absolute file path inside the workspace.
+     *  @return         `true` when a refresh pass would index this file today.
      */
-    private def isStillEligible(rootAbs: Path, scopeAbs: Path, path: Path): Boolean =
-        try
-            Files.exists(path) &&
-                Files.size(path) <= TextExtractor.MaxFileBytes &&
-                isCandidate(rootAbs, scopeAbs, path)
-        catch
-        {
-            case NonFatal(_) => false
-        }
+    private def isStillEligible(rootAbs: Path, path: Path): Boolean =
+        WorkspaceWalker.isIndexableFile(rootAbs, path)
 
     /**
      *  Converted Markdown sibling for a raw office document, if the naming

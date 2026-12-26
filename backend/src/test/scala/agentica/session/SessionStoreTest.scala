@@ -14,6 +14,7 @@ class SessionStoreTest extends AnyFunSuite with BeforeAndAfterEach
 {
 
     private var store: SessionStore = uninitialized
+    private var projects: ProjectStore = uninitialized
 
     /**
      *  Opens a fresh in-memory SQLite database before each test and initialises
@@ -24,6 +25,9 @@ class SessionStoreTest extends AnyFunSuite with BeforeAndAfterEach
     {
         Class.forName("org.sqlite.JDBC")
         val realConn = DriverManager.getConnection("jdbc:sqlite::memory:")
+        val pragma = realConn.createStatement()
+        try pragma.execute("PRAGMA foreign_keys = ON")
+        finally pragma.close()
         // Proxy that ignores close() calls so the in-memory DB stays alive
         // for the duration of the test across multiple store method calls.
         val proxy = java.lang.reflect.Proxy.newProxyInstance(
@@ -35,6 +39,7 @@ class SessionStoreTest extends AnyFunSuite with BeforeAndAfterEach
                 else method.invoke(realConn, args*)
         ).asInstanceOf[Connection]
         store = SessionStore(() => proxy)
+        projects = ProjectStore(() => proxy)
         store.init()
     }
 
@@ -89,6 +94,17 @@ class SessionStoreTest extends AnyFunSuite with BeforeAndAfterEach
 
         store.updateResearchMode(session.id, enabled = false)
         assert(store.get(session.id).exists(_.researchMode == 0))
+    }
+
+    test("project assignment persists and serializes projectId") {
+        val projectId = projects.create("Grouped Project").id
+        val session = store.create("Grouped", "test-model", None, projectId = Some(projectId))
+        assert(session.projectId.contains(projectId))
+        assert(store.get(session.id).get.projectId.contains(projectId))
+        assert(upickle.default.write(store.get(session.id).get).contains(s"\"projectId\":\"$projectId\""))
+
+        store.updateProject(session.id, None)
+        assert(store.get(session.id).get.projectId.isEmpty)
     }
 
     test("get returns None for non-existent session") {

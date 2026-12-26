@@ -18,6 +18,7 @@ import upickle.default.*
  *                         stateful multi-turn conversations within the session.
  *  @param workspaceKind   Workspace ownership kind: `user` or `ephemeral`.
  *  @param researchMode    Whether this session allows all public web domains without domain prompts.
+ *  @param projectId       Optional project grouping identifier; `None` means Ungrouped.
  *  @tparam T  Column type constructor: [[scalasql.core.Sc]] for rows, `Expr` for queries.
  */
 case class Session[T[_]](
@@ -29,7 +30,8 @@ case class Session[T[_]](
     rootPath:       T[Option[String]],
     lastResponseId: T[Option[String]],
     workspaceKind:  T[String],
-    researchMode:   T[Int]
+    researchMode:   T[Int],
+    projectId:      T[Option[String]]
 )
 
 /**
@@ -50,6 +52,7 @@ object Session extends Table[Session]
      *  @param lastResponseId  Optional Responses API response id.
      *  @param workspaceKind   Workspace ownership kind.
      *  @param researchMode    Whether this session allows all public web domains without domain prompts.
+     *  @param projectId       Optional project grouping identifier; `None` means Ungrouped.
      *  @return                The constructed [[Session]] row.
      */
     def apply(
@@ -61,8 +64,9 @@ object Session extends Table[Session]
         rootPath:       Option[String],
         lastResponseId: Option[String] = None,
         workspaceKind:  String = agentica.workspace.WorkspaceKind.User.value,
-        researchMode:   Int = 0
-    ): Session[Sc] = new Session[Sc](id, title, createdAt, updatedAt, model, rootPath, lastResponseId, workspaceKind, researchMode)
+        researchMode:   Int = 0,
+        projectId:      Option[String] = None
+    ): Session[Sc] = new Session[Sc](id, title, createdAt, updatedAt, model, rootPath, lastResponseId, workspaceKind, researchMode, projectId)
 
     /**
      *  upickle codec preserving the historical camelCase JSON field names.
@@ -79,7 +83,8 @@ object Session extends Table[Session]
             "rootPath"       -> s.rootPath.map(ujson.Str(_)).getOrElse(ujson.Null),
             "lastResponseId" -> s.lastResponseId.map(ujson.Str(_)).getOrElse(ujson.Null),
             "workspaceKind"  -> s.workspaceKind,
-            "researchMode"   -> ujson.Bool(s.researchMode != 0)
+            "researchMode"   -> ujson.Bool(s.researchMode != 0),
+            "projectId"      -> s.projectId.map(ujson.Str(_)).getOrElse(ujson.Null)
         ),
         json => Session(
             id             = json("id").str,
@@ -92,7 +97,8 @@ object Session extends Table[Session]
             workspaceKind  = json.obj.get("workspaceKind").flatMap(_.strOpt)
                 .map(agentica.workspace.WorkspaceKind.normalize)
                 .getOrElse(agentica.workspace.WorkspaceKind.User.value),
-            researchMode   = json.obj.get("researchMode").flatMap(_.boolOpt).map(if (_) 1 else 0).getOrElse(0)
+            researchMode   = json.obj.get("researchMode").flatMap(_.boolOpt).map(if (_) 1 else 0).getOrElse(0),
+            projectId      = json.obj.get("projectId").flatMap(_.strOpt)
         )
     )
 }

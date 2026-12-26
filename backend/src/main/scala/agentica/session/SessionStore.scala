@@ -29,9 +29,10 @@ class SessionStore(private val dbm: DBManager)
     def this() = this(() => throw new IllegalStateException(
         "test-stub store has no database; override the methods under test"))
 
-    /** Creates the `sessions` table if it does not already exist. */
+    /** Creates the `projects` and `sessions` tables if they do not already exist. */
     def init(): Unit =
     {
+        new ProjectStore(dbm).init()
         dbm.withDb { db =>
             db.updateRaw("""
                 CREATE TABLE IF NOT EXISTS sessions (
@@ -43,7 +44,8 @@ class SessionStore(private val dbm: DBManager)
                     root_path        TEXT,
                     last_response_id TEXT,
                     workspace_kind   TEXT NOT NULL DEFAULT 'user',
-                    research_mode    INTEGER NOT NULL DEFAULT 0
+                    research_mode    INTEGER NOT NULL DEFAULT 0,
+                    project_id       TEXT REFERENCES projects(id) ON DELETE SET NULL
                 )
             """)
         }
@@ -54,13 +56,15 @@ class SessionStore(private val dbm: DBManager)
      *  @param model         LLM model name to associate with the session.
      *  @param rootPath      Optional working-directory path for the session.
      *  @param workspaceKind Workspace ownership kind.
+     *  @param projectId     Optional project grouping identifier.
      *  @return              The persisted [[Session]] with its generated UUID and timestamps.
      */
     def create(
         title: String,
         model: String,
         rootPath: Option[String],
-        workspaceKind: String = WorkspaceKind.User.value
+        workspaceKind: String = WorkspaceKind.User.value,
+        projectId: Option[String] = None
     ): Session =
     {
         val session = Session(
@@ -70,7 +74,8 @@ class SessionStore(private val dbm: DBManager)
             updatedAt     = Instant.now().toString,
             model         = model,
             rootPath      = rootPath,
-            workspaceKind = WorkspaceKind.normalize(workspaceKind)
+            workspaceKind = WorkspaceKind.normalize(workspaceKind),
+            projectId     = projectId
         )
         dbm.withDb { db =>
             db.run(SessionRow.insert.columns(
@@ -82,7 +87,8 @@ class SessionStore(private val dbm: DBManager)
                 _.rootPath       := session.rootPath,
                 _.lastResponseId := session.lastResponseId,
                 _.workspaceKind  := session.workspaceKind,
-                _.researchMode   := session.researchMode
+                _.researchMode   := session.researchMode,
+                _.projectId      := session.projectId
             ))
         }
         session
@@ -113,6 +119,18 @@ class SessionStore(private val dbm: DBManager)
             db.run(SessionRow.update(_.id === id).set(
                 _.researchMode := (if (enabled) 1 else 0),
                 _.updatedAt    := Instant.now().toString
+            ))
+        }
+
+    /**
+     *  Moves a session into a project or to Ungrouped without changing its ordering timestamp.
+     *  @param id         Session identifier.
+     *  @param projectId  Target project identifier, or `None` for Ungrouped.
+     */
+    def updateProject(id: String, projectId: Option[String]): Unit =
+        dbm.withDb { db =>
+            db.run(SessionRow.update(_.id === id).set(
+                _.projectId := projectId
             ))
         }
 
