@@ -192,4 +192,34 @@ class AudioDependencyManagerTest extends AnyFunSuite
         assert(settings.maxContext == 0)
     }
 
+    test("invalid explicit executable path is not offered a managed download") {
+        val dataDir = Files.createTempDirectory("agentica-audio-explicit-")
+        try
+        {
+            val manager = new AudioDependencyManager(
+                dataDir = dataDir,
+                platform = Platform("Windows 11", "amd64"),
+                pathEnv = "",
+                env = Map.empty
+            )
+            val status = AudioDependencyStatus(
+                components = List(
+                    AudioComponentStatus("whisper-cli", "Whisper CLI", available = false),
+                    AudioComponentStatus("ffmpeg", "FFmpeg", available = false)
+                ),
+                variant = "cpu",
+                ready = false
+            )
+            val settings = AudioRuntimeSettings(
+                whisperExecutable = "/missing/whisper-cli",
+                ffmpegExecutable = "/missing/ffmpeg"
+            )
+            val plan = manager.buildPlan("docs_transcribe_audio", settings, status, Set("whisper-cli", "ffmpeg"))
+            assert(plan.items.isEmpty)
+            assert(plan.manualSteps.map(_.component).toSet == Set("whisper-cli", "ffmpeg"))
+            assert(plan.manualSteps.exists(_.detail.contains("Configured path")))
+        }
+        finally deleteTree(dataDir)
+    }
+
 }

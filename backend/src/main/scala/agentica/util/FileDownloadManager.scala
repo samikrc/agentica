@@ -7,6 +7,7 @@ import java.net.http.{HttpClient, HttpRequest, HttpResponse}
 import java.nio.file.{AtomicMoveNotSupportedException, Files, Path, StandardCopyOption, StandardOpenOption}
 import java.security.MessageDigest
 import java.time.Duration
+import java.util.concurrent.{CancellationException, ExecutionException, TimeUnit, TimeoutException}
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipInputStream
 import scala.jdk.CollectionConverters.*
@@ -112,7 +113,7 @@ class FileDownloadManager(
      *  @param request     Download request.
      *  @param cancelFlag  Cancellation flag.
      *  @param onProgress  Progress callback.
-     *  @return            Downloaded/extracted target path or failure.
+     *  @return            Downloaded file, extraction destination directory, or failure.
      */
     def download(
         request:    FileDownloadRequest,
@@ -130,6 +131,8 @@ class FileDownloadManager(
             if (request.sizeBytes > usableSpace(baseDir))
                 return Left(FileDownloadFailure("insufficient_disk_space",
                     s"Not enough disk space for ${request.label} (${request.sizeBytes} bytes required)"))
+            if (cancelFlag.get())
+                return Left(FileDownloadFailure("cancelled", "Download was cancelled"))
             val partFile = baseDir.resolve(request.fileName + ".part")
             val httpRequest = HttpRequest.newBuilder()
                 .uri(URI.create(request.url))
@@ -138,7 +141,11 @@ class FileDownloadManager(
                 .GET()
                 .build()
             onProgress(FileDownloadProgress(request.id, request.label, 0L, request.sizeBytes, "downloading"))
-            val response = httpClient.send(httpRequest, HttpResponse.BodyHandlers.ofInputStream())
+            val response = sendCancellable(httpRequest, request.label, cancelFlag) match
+            {
+                case Left(error)   => return Left(error)
+                case Right(value)  => value
+            }
             if (response.statusCode() < 200 || response.statusCode() >= 300)
             {
                 response.body().close()
@@ -148,6 +155,8 @@ class FileDownloadManager(
             val digest = MessageDigest.getInstance("SHA-256")
             var downloaded = 0L
             var lastReported = 0L
+            var cancelledDuringStream = false
+            var sizeExceeded = false
             val input = response.body()
             try
             {
@@ -156,26 +165,42 @@ class FileDownloadManager(
                 {
                     val buffer = new Array[Byte](64 * 1024)
                     var read = input.read(buffer)
-                    while (read >= 0)
+                    while (read >= 0 && !cancelledDuringStream && !sizeExceeded)
                     {
-                        if (cancelFlag.get()) return Left(FileDownloadFailure("cancelled", "Download was cancelled"))
-                        if (read > 0)
+                        if (cancelFlag.get()) cancelledDuringStream = true
+                        else if (read > 0)
                         {
-                            out.write(buffer, 0, read)
-                            digest.update(buffer, 0, read)
-                            downloaded += read
-                            if (downloaded - lastReported >= 512 * 1024 || downloaded == request.sizeBytes)
+                            if (downloaded + read > request.sizeBytes) sizeExceeded = true
+                            else
                             {
-                                lastReported = downloaded
-                                onProgress(FileDownloadProgress(request.id, request.label, downloaded, request.sizeBytes, "downloading"))
+                                out.write(buffer, 0, read)
+                                digest.update(buffer, 0, read)
+                                downloaded += read
+                                if (downloaded - lastReported >= 512 * 1024 || downloaded == request.sizeBytes)
+                                {
+                                    lastReported = downloaded
+                                    onProgress(FileDownloadProgress(request.id, request.label, downloaded, request.sizeBytes, "downloading"))
+                                }
                             }
                         }
-                        read = input.read(buffer)
+                        if (!cancelledDuringStream && !sizeExceeded) read = input.read(buffer)
                     }
                 }
                 finally out.close()
             }
             finally input.close()
+
+            if (cancelledDuringStream)
+            {
+                Files.deleteIfExists(partFile)
+                return Left(FileDownloadFailure("cancelled", "Download was cancelled"))
+            }
+            if (sizeExceeded)
+            {
+                Files.deleteIfExists(partFile)
+                return Left(FileDownloadFailure("size_mismatch",
+                    s"Download for ${request.label} exceeded expected size ${request.sizeBytes}"))
+            }
 
             onProgress(FileDownloadProgress(request.id, request.label, downloaded, request.sizeBytes, "verifying"))
             if (downloaded != request.sizeBytes)
@@ -207,7 +232,7 @@ class FileDownloadManager(
                     case Right(_) =>
                         Files.deleteIfExists(finalFile)
                         onProgress(FileDownloadProgress(request.id, request.label, downloaded, request.sizeBytes, "done"))
-                        Right(finalFile)
+                        Right(baseDir)
                 }
             }
             else
@@ -231,6 +256,51 @@ class FileDownloadManager(
     }
 
     /**
+     *  Sends a GET request while polling the cancellation flag, so a stalled
+     *  server cannot block cancellation for the full request timeout.
+     *  @param httpRequest  Prepared HTTP request.
+     *  @param label        Human-readable item label for failure messages.
+     *  @param cancelFlag   Cancellation flag.
+     *  @return             Response when received, or a structured failure.
+     */
+    private def sendCancellable(
+        httpRequest: HttpRequest,
+        label:       String,
+        cancelFlag:  AtomicBoolean
+    ): Either[FileDownloadFailure, HttpResponse[InputStream]] =
+    {
+        val future = httpClient.sendAsync(httpRequest, HttpResponse.BodyHandlers.ofInputStream())
+        try
+        {
+            var response = Option.empty[HttpResponse[InputStream]]
+            while (response.isEmpty)
+            {
+                if (cancelFlag.get())
+                {
+                    future.cancel(true)
+                    return Left(FileDownloadFailure("cancelled", "Download was cancelled"))
+                }
+                try response = Some(future.get(200L, TimeUnit.MILLISECONDS))
+                catch case _: TimeoutException => ()
+            }
+            Right(response.get)
+        }
+        catch
+        {
+            case _: InterruptedException =>
+                future.cancel(true)
+                Thread.currentThread().interrupt()
+                Left(FileDownloadFailure("cancelled", "Download was interrupted"))
+            case _: CancellationException =>
+                Left(FileDownloadFailure("cancelled", "Download was cancelled"))
+            case ex: ExecutionException =>
+                val cause = Option(ex.getCause).getOrElse(ex)
+                Left(FileDownloadFailure("download_failed",
+                    s"Failed to download $label: ${Option(cause.getMessage).getOrElse(cause.getClass.getSimpleName)}"))
+        }
+    }
+
+    /**
      *  Extracts a zip archive under a destination directory with path-traversal protection.
      *  @param archive     Zip file.
      *  @param destination Destination directory.
@@ -240,19 +310,25 @@ class FileDownloadManager(
     private def extractZip(archive: Path, destination: Path, executable: Boolean): Either[FileDownloadFailure, Unit] =
     {
         val root = destination.toAbsolutePath.normalize()
-        val zip = new ZipInputStream(Files.newInputStream(archive))
+        val created = scala.collection.mutable.ListBuffer.empty[Path]
+        var zip: ZipInputStream = null
         try
         {
+            zip = new ZipInputStream(Files.newInputStream(archive))
             var entry = zip.getNextEntry
             while (entry != null)
             {
                 val resolved = root.resolve(entry.getName).normalize()
                 if (!resolved.startsWith(root))
+                {
+                    cleanupExtracted(created.toList)
                     return Left(FileDownloadFailure("invalid_archive", s"Archive entry escapes destination: ${entry.getName}"))
+                }
                 if (entry.isDirectory) Files.createDirectories(resolved)
                 else
                 {
                     Option(resolved.getParent).foreach(Files.createDirectories(_))
+                    created += resolved
                     val out = Files.newOutputStream(resolved, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)
                     try zip.transferTo(out) finally out.close()
                     if (executable && Platform.os != PlatformOS.Windows) resolved.toFile.setExecutable(true)
@@ -265,11 +341,24 @@ class FileDownloadManager(
         catch
         {
             case ex: Exception =>
+                cleanupExtracted(created.toList)
                 Left(FileDownloadFailure("extract_failed",
                     s"Failed to extract ${archive.getFileName}: ${Option(ex.getMessage).getOrElse(ex.getClass.getSimpleName)}"))
         }
-        finally zip.close()
+        finally
+        {
+            if (zip != null) try zip.close() catch case _: Exception => ()
+        }
     }
+
+    /**
+     *  Removes files extracted from a failed archive in reverse order.
+     *  @param paths  Extracted file paths.
+     */
+    private def cleanupExtracted(paths: List[Path]): Unit =
+        paths.reverse.foreach { path =>
+            try Files.deleteIfExists(path) catch case _: Exception => ()
+        }
 
     /** Marks a file executable on POSIX platforms. */
     private def makeExecutable(file: Path): Unit =

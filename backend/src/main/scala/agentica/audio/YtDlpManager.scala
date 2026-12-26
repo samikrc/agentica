@@ -44,6 +44,7 @@ class YtDlpManager(timeoutSeconds: Long = 1800L)
      *  @param tempDir     Destination temporary directory.
      *  @param onProgress  Progress callback `(message, current, total)`.
      *  @param cancelFlag  Cancellation flag.
+     *  @param ffmpegPath  Resolved ffmpeg executable for yt-dlp post-processing.
      *  @return            Downloaded audio path or structured failure.
      */
     def downloadAudio(
@@ -51,7 +52,8 @@ class YtDlpManager(timeoutSeconds: Long = 1800L)
         url:        String,
         tempDir:    Path,
         onProgress: (String, Int, Int) => Unit,
-        cancelFlag: AtomicBoolean
+        cancelFlag: AtomicBoolean,
+        ffmpegPath: Option[Path] = None
     ): Either[AudioFailure, Path] =
     {
         val outputTemplate = tempDir.resolve("%(id)s.%(ext)s").toAbsolutePath.toString
@@ -61,13 +63,16 @@ class YtDlpManager(timeoutSeconds: Long = 1800L)
                 val pct = m.group(1).toDoubleOption.map(d => d.toInt.max(0).min(100)).getOrElse(0)
                 onProgress(s"Downloading YouTube audio ${pct}%", pct, 100)
             }
+        val ffmpegArgs = ffmpegPath.toList.flatMap(path =>
+            List("--ffmpeg-location", path.toAbsolutePath.toString))
         val run = AudioProcessRunner.run(
             Seq(
                 ytDlp.toString,
                 "--no-config",
                 "--no-playlist",
                 "--newline",
-                "-f", "bestaudio/best",
+                "-f", "bestaudio/best"
+            ) ++ ffmpegArgs ++ Seq(
                 "-o", outputTemplate,
                 url
             ),

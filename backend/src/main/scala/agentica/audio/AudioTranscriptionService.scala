@@ -59,8 +59,13 @@ class AudioTranscriptionService(timeoutSeconds: Long = 1800L)
             val wav = tempDir.resolve("audio.wav")
             onProgress("Checking audio duration...", 0, 100)
             val probedDuration = probeDurationSeconds(input, tools, cancelFlag)
-            probedDuration.flatMap(AudioLimits.durationFailure).foreach(error => return Left(error))
+            probedDuration.flatMap(AudioLimits.durationFailure) match
+            {
+                case Some(error) => return Left(error)
+                case None        => ()
+            }
             val effectiveTimeout = probedDuration.map(duration => math.max(timeoutSeconds, duration * 3L)).getOrElse(timeoutSeconds)
+            val maxWavBytes = AudioLimits.MaxDurationSeconds * 32000L + 44L
             onProgress("Decoding audio...", 0, 100)
             val decode = AudioProcessRunner.run(
                 Seq(
@@ -68,6 +73,7 @@ class AudioTranscriptionService(timeoutSeconds: Long = 1800L)
                     "-nostdin", "-v", "error", "-y",
                     "-i", input.toAbsolutePath.toString,
                     "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+                    "-fs", maxWavBytes.toString,
                     wav.toAbsolutePath.toString
                 ),
                 timeoutSeconds = effectiveTimeout,
@@ -78,8 +84,15 @@ class AudioTranscriptionService(timeoutSeconds: Long = 1800L)
             if (decode.exitCode != 0 || !Files.isRegularFile(wav))
                 return Left(AudioFailure("decode_failed", s"ffmpeg failed to decode audio: ${tail(decode.stderr)}"))
 
-            val decodedDuration = wavDurationSeconds(wav)
-            decodedDuration.flatMap(AudioLimits.durationFailure).foreach(error => return Left(error))
+            val wavSize = Try(Files.size(wav)).getOrElse(0L)
+            val decodedDuration =
+                if (wavSize > maxWavBytes) Some(AudioLimits.MaxDurationSeconds + 1L)
+                else wavDurationSeconds(wav)
+            decodedDuration.flatMap(AudioLimits.durationFailure) match
+            {
+                case Some(error) => return Left(error)
+                case None        => ()
+            }
             val runTimeout = decodedDuration.map(duration => math.max(timeoutSeconds, duration * 3L)).getOrElse(effectiveTimeout)
 
             val outputPrefix = tempDir.resolve("result").toAbsolutePath.toString

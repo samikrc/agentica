@@ -176,7 +176,7 @@ object SetupCoordinator
      *  Closes all pending setup requests for a run.
      *  @param runId  Run identifier.
      */
-    private[setup] def close(runId: String): Unit =
+    def close(runId: String): Unit =
         pending.foreach { case (key @ (`runId`, _), future) =>
             future.complete(SetupDecision.Cancel)
             pending.remove(key, future)
