@@ -91,10 +91,22 @@ class AudioDependencyManager(
         val items = missing.flatMap { component =>
             component.id match
             {
-                case "whisper-cli" => AudioArtifacts.whisperCLI(platform, status.variant)
-                case "ffmpeg"      => AudioArtifacts.ffmpeg(platform)
+                case "whisper-cli" =>
+                    if (Option(settings.whisperExecutable).map(_.trim).exists(_.nonEmpty))
+                        None
+                    else
+                        AudioArtifacts.whisperCLI(platform, status.variant)
+                case "ffmpeg" =>
+                    if (Option(settings.ffmpegExecutable).map(_.trim).exists(_.nonEmpty))
+                        None
+                    else
+                        AudioArtifacts.ffmpeg(platform)
                 case "model"       => if (settings.modelPath.trim.isEmpty) AudioArtifacts.model(resolveModelId(settings)) else None
-                case "yt-dlp"      => AudioArtifacts.ytDlp(platform)
+                case "yt-dlp" =>
+                    if (Option(settings.ytDlpExecutable).map(_.trim).exists(_.nonEmpty))
+                        None
+                    else
+                        AudioArtifacts.ytDlp(platform)
                 case _             => None
             }
         }
@@ -185,13 +197,13 @@ class AudioDependencyManager(
             case Some(path) => path
             case None       => return None
         }
-        val query = AudioProcessRunner.run(
+        val query = Try(AudioProcessRunner.run(
             Seq(smi.toString, "--query-gpu=name,driver_version,compute_cap", "--format=csv,noheader,nounits"),
             timeoutSeconds = 5L
-        )
-        val queryLine = query.stdout.linesIterator.map(_.trim).find(_.nonEmpty)
-        val defaultRun = AudioProcessRunner.run(Seq(smi.toString), timeoutSeconds = 5L)
-        val cudaVersion = parseCudaVersion(defaultRun.stdout + "\n" + defaultRun.stderr)
+        )).toOption
+        val queryLine = query.toList.flatMap(_.stdout.linesIterator.map(_.trim)).find(_.nonEmpty)
+        val defaultRun = Try(AudioProcessRunner.run(Seq(smi.toString), timeoutSeconds = 5L)).toOption
+        val cudaVersion = defaultRun.flatMap(run => parseCudaVersion(run.stdout + "\n" + run.stderr))
         queryLine.flatMap { line =>
             val parts = line.split(",", -1).map(_.trim)
             if (parts.length >= 3 && parts(0).nonEmpty)
@@ -288,7 +300,7 @@ class AudioDependencyManager(
         val known = AudioArtifacts.findModel(modelId)
         val fileName = known.map(_.fileName).getOrElse(s"ggml-$modelId.bin")
         val candidate =
-            if (explicit.nonEmpty) Some(Paths.get(explicit).toAbsolutePath.normalize())
+            if (explicit.nonEmpty) Try(Paths.get(explicit).toAbsolutePath.normalize()).toOption
             else Some(modelsDir.resolve(fileName).toAbsolutePath.normalize())
         candidate match
         {
@@ -326,8 +338,8 @@ class AudioDependencyManager(
     {
         if (explicitPath.nonEmpty)
         {
-            val path = Paths.get(explicitPath).toAbsolutePath.normalize()
-            return Option.when(isExecutable(path))(path)
+            val path = Try(Paths.get(explicitPath).toAbsolutePath.normalize()).toOption
+            return path.filter(isExecutable)
         }
         val exeNames = executableNames(component)
         managedSearch(component, exeNames)
@@ -353,7 +365,7 @@ class AudioDependencyManager(
                 try
                 {
                     stream.iterator().asScala
-                        .filter(p => Files.isRegularFile(p) && exeNames.contains(p.getFileName.toString))
+                        .filter(p => Files.isRegularFile(p) && isExecutable(p) && exeNames.contains(p.getFileName.toString))
                         .toList
                         .sortBy(p => Try(Files.getLastModifiedTime(p).toMillis).getOrElse(0L))
                         .lastOption
@@ -420,11 +432,8 @@ class AudioDependencyManager(
      *  @return            First non-empty output line.
      */
     private def readVersion(path: Path, versionArgs: List[String]): Option[String] =
-    {
-        val output = AudioProcessRunner.run(Seq(path.toString) ++ versionArgs, timeoutSeconds = 5L)
-        val text = (output.stdout + "\n" + output.stderr).linesIterator.map(_.trim).find(_.nonEmpty)
-        text
-    }
+        Try(AudioProcessRunner.run(Seq(path.toString) ++ versionArgs, timeoutSeconds = 5L)).toOption
+            .flatMap(output => (output.stdout + "\n" + output.stderr).linesIterator.map(_.trim).find(_.nonEmpty))
 
     /**
      *  Returns a manual hint for one component.
@@ -457,12 +466,29 @@ class AudioDependencyManager(
                     detail = "Set audioModelPath to a local GGML model file or clear it to use a managed download."
                 ))
             case _ =>
+                val explicit = component match
+                {
+                    case "whisper-cli" => Option(settings.whisperExecutable).map(_.trim).getOrElse("")
+                    case "ffmpeg"      => Option(settings.ffmpegExecutable).map(_.trim).getOrElse("")
+                    case "yt-dlp"      => Option(settings.ytDlpExecutable).map(_.trim).getOrElse("")
+                    case _             => ""
+                }
+                val url = component match
+                {
+                    case "ffmpeg" => Some("https://ffmpeg.org/download.html")
+                    case "yt-dlp" => Some("https://github.com/yt-dlp/yt-dlp/releases")
+                    case _        => Some("https://github.com/ggml-org/whisper.cpp")
+                }
+                val detail =
+                    if (explicit.nonEmpty)
+                        s"Configured path '$explicit' was not found or is not executable; fix it or clear the field to use managed downloads."
+                    else s"Install $component and configure its path in Settings → Audio."
                 List(AudioManualStep(
                     component = component,
                     title = s"Install $component manually",
                     command = "",
-                    url = Some("https://github.com/ggml-org/whisper.cpp"),
-                    detail = s"Install $component and configure its path in Settings → Audio."
+                    url = url,
+                    detail = detail
                 ))
         }
     }

@@ -1,6 +1,7 @@
 package agentica.audio
 
 import agentica.setup.SetupProgress
+import agentica.util.{FileDownloadManager, FileDownloadRequest}
 import com.sun.net.httpserver.{HttpExchange, HttpHandler, HttpServer}
 import org.scalatest.funsuite.AnyFunSuite
 import java.io.ByteArrayOutputStream
@@ -164,6 +165,58 @@ class AudioSetupDownloadTest extends AnyFunSuite
             val result = AudioSetupJobManager.downloadPlan(badPlan, "req", new AtomicBoolean(false), _ => (), dataDir)
             assert(result.left.exists(_.code == "invalid_archive"))
             assert(!Files.exists(dataDir.resolve("tools/escape.txt")))
+        }
+        finally
+        {
+            server.stop()
+            deleteTree(dataDir)
+        }
+    }
+
+    test("oversized response is rejected without leaving partial files") {
+        val bytes = new Array[Byte](2048)
+        val server = new LocalServer
+        val dataDir = Files.createTempDirectory("agentica-download-oversized-")
+        try
+        {
+            server.route("/big.bin", bytes)
+            val base = server.start()
+            val targetDir = dataDir.resolve("tools/oversized")
+            val request = FileDownloadRequest(
+                id = "big", label = "Oversized", url = s"$base/big.bin",
+                fileName = "big.bin", sizeBytes = 10L, sha256 = "0" * 64,
+                archive = false, destinationDir = targetDir
+            )
+            val result = new FileDownloadManager().download(request, new AtomicBoolean(false), _ => ())
+            assert(result.left.exists(_.code == "size_mismatch"))
+            assert(!Files.exists(targetDir.resolve("big.bin")))
+            assert(!Files.exists(targetDir.resolve("big.bin.part")))
+        }
+        finally
+        {
+            server.stop()
+            deleteTree(dataDir)
+        }
+    }
+
+    test("archive download returns the extraction directory") {
+        val goodZip = zip(List("bin/tool.txt" -> "ok".getBytes(StandardCharsets.UTF_8)))
+        val server = new LocalServer
+        val dataDir = Files.createTempDirectory("agentica-download-archive-return-")
+        try
+        {
+            server.route("/tool.zip", goodZip)
+            val base = server.start()
+            val targetDir = dataDir.resolve("tools/archive")
+            val request = FileDownloadRequest(
+                id = "archive", label = "Archive", url = s"$base/tool.zip",
+                fileName = "tool.zip", sizeBytes = goodZip.length.toLong, sha256 = sha256(goodZip),
+                archive = true, destinationDir = targetDir, executable = false
+            )
+            val result = new FileDownloadManager().download(request, new AtomicBoolean(false), _ => ())
+            assert(result == Right(targetDir.toAbsolutePath.normalize()))
+            assert(Files.isRegularFile(targetDir.resolve("bin/tool.txt")))
+            assert(!Files.exists(targetDir.resolve("tool.zip")))
         }
         finally
         {

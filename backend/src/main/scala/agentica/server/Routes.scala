@@ -824,6 +824,7 @@ class Routes(
         withAuth(request) {
             cancelFlags.get(runId).foreach(_.set(true))
             permissionCoordinators.get(runId).foreach(_.close())
+            SetupCoordinator.close(runId)
             Response("", statusCode = 204)
         }
     }
@@ -991,14 +992,24 @@ class Routes(
             try
             {
                 val json = ujson.read(body)
-                val values = json.objOpt.flatMap(_.get("components")).flatMap(_.arrOpt) match
+                json.objOpt match
                 {
-                    case None => allowed
-                    case Some(items) =>
-                        val parsed = items.flatMap(_.strOpt).map(_.trim).filter(_.nonEmpty).toSet
-                        if (parsed.subsetOf(allowed) && parsed.nonEmpty) parsed else Set.empty[String]
+                    case None => Left("invalid JSON body")
+                    case Some(obj) =>
+                        obj.get("components") match
+                        {
+                            case None => Right(allowed)
+                            case Some(value) =>
+                                value.arrOpt match
+                                {
+                                    case None => Left("invalid audio component list")
+                                    case Some(items) =>
+                                        val parsed = items.flatMap(_.strOpt).map(_.trim).filter(_.nonEmpty).toSet
+                                        if (parsed.subsetOf(allowed) && parsed.nonEmpty) Right(parsed)
+                                        else Left("invalid audio component list")
+                                }
+                        }
                 }
-                if (values.isEmpty) Left("invalid audio component list") else Right(values)
             }
             catch
             {

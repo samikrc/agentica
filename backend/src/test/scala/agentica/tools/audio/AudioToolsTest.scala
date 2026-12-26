@@ -65,7 +65,7 @@ class AudioToolsTest extends AnyFunSuite
     }
 
     /** Fake yt-dlp manager writing a placeholder audio file. */
-    private class FakeYtDlp(duration: Option[Long] = None) extends YtDlpManager(1)
+    private class FakeYtDlp(duration: Option[Long] = Some(60L)) extends YtDlpManager(1)
     {
         /** Returns the fixed duration used for guardrail tests. */
         override def probeDurationSeconds(ytDlp: Path, url: String, cancelFlag: AtomicBoolean): Option[Long] = duration
@@ -76,7 +76,8 @@ class AudioToolsTest extends AnyFunSuite
             url: String,
             tempDir: Path,
             onProgress: (String, Int, Int) => Unit,
-            cancelFlag: AtomicBoolean
+            cancelFlag: AtomicBoolean,
+            ffmpegPath: Option[Path]
         ): Either[AudioFailure, Path] =
         {
             val file = tempDir.resolve("audio.m4a")
@@ -175,6 +176,24 @@ class AudioToolsTest extends AnyFunSuite
             val input = tool.validate(Map("url" -> "https://www.youtube.com/watch?v=abc")).toOption.get
             val result = tool.execute(input, ctx)
             assert(result.error.exists(_.code == "audio_too_long"))
+        }
+        finally deleteTree(root)
+    }
+
+    test("media_transcribe_youtube rejects unknown duration before downloading") {
+        val root = Files.createTempDirectory("agentica-youtube-unknown-")
+        try
+        {
+            val transcript = AudioTranscript("x", Nil, Some("en"), 0, "x", "model")
+            val tool = new MediaTranscribeYoutube(
+                new FakeService(transcript),
+                new FakeYtDlp(None),
+                (_, _, _) => Right(fixedTools)
+            )
+            val (ctx, _) = context(root)
+            val input = tool.validate(Map("url" -> "https://www.youtube.com/watch?v=abc")).toOption.get
+            val result = tool.execute(input, ctx)
+            assert(result.error.exists(_.code == "duration_unknown"))
         }
         finally deleteTree(root)
     }

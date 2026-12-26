@@ -23,6 +23,7 @@ const Setup = (() => {
   let currentMode = 'run';
   let currentJobId = null;
   let pollTimer = null;
+  let progressActive = false;
   const itemRows = new Map();
 
   function formatBytes(bytes) {
@@ -165,9 +166,18 @@ const Setup = (() => {
   }
 
   function setProgressMode() {
-    actionsEl.classList.add('setup-hidden');
+    progressActive = true;
+    btnManual.classList.add('setup-hidden');
+    btnDownload.classList.add('setup-hidden');
     closeRowEl.classList.add('setup-hidden');
     messageEl.textContent = 'Downloading and verifying components...';
+  }
+
+  function restoreActions() {
+    progressActive = false;
+    actionsEl.classList.remove('setup-hidden');
+    btnDownload.classList.remove('setup-hidden');
+    btnManual.classList.toggle('setup-hidden', currentMode === 'settings');
   }
 
   function showError(message) {
@@ -204,8 +214,7 @@ const Setup = (() => {
     const hasItems = (plan.items || []).length > 0;
     btnDownload.disabled = !hasItems;
     btnDownload.textContent = mode === 'settings' ? 'Download components' : 'Download and continue';
-    btnManual.classList.toggle('setup-hidden', mode === 'settings');
-    actionsEl.classList.remove('setup-hidden');
+    restoreActions();
     closeRowEl.classList.add('setup-hidden');
     modal.classList.add('open');
   }
@@ -218,6 +227,7 @@ const Setup = (() => {
     currentRequestId = null;
     currentJobId = null;
     currentMode = 'none';
+    progressActive = false;
     itemRows.clear();
   }
 
@@ -235,7 +245,7 @@ const Setup = (() => {
       await sendRunDecision('download');
     } catch (err) {
       showError(`Failed to start setup: ${err.message}`);
-      actionsEl.classList.remove('setup-hidden');
+      restoreActions();
     }
   }
 
@@ -254,7 +264,7 @@ const Setup = (() => {
       await pollSettingsJob();
     } catch (err) {
       showError(`Failed to start setup: ${err.message}`);
-      actionsEl.classList.remove('setup-hidden');
+      restoreActions();
     }
   }
 
@@ -265,6 +275,7 @@ const Setup = (() => {
       (job.progress || []).forEach(updateItemProgress);
       if (job.state === 'done') {
         if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+        progressActive = false;
         if (currentPlan && currentPlan.manualSteps && currentPlan.manualSteps.length > 0) {
           messageEl.textContent = 'Automatic downloads complete. Complete the manual steps, then retry transcription.';
           actionsEl.classList.add('setup-hidden');
@@ -276,12 +287,12 @@ const Setup = (() => {
       } else if (job.state === 'failed' || job.state === 'cancelled') {
         if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
         showError(job.error || `Setup ${job.state}`);
-        actionsEl.classList.remove('setup-hidden');
+        restoreActions();
       }
     } catch (err) {
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
       showError(`Failed to check setup progress: ${err.message}`);
-      actionsEl.classList.remove('setup-hidden');
+      restoreActions();
     }
   }
 
@@ -297,7 +308,11 @@ const Setup = (() => {
 
   async function cancelSetup() {
     if (currentMode === 'run') {
-      try { await sendRunDecision('cancel'); } catch (_) {}
+      if (progressActive && currentRunId) {
+        try { await Api.del(`/runs/${currentRunId}`); } catch (_) {}
+      } else {
+        try { await sendRunDecision('cancel'); } catch (_) {}
+      }
     } else if (currentJobId) {
       try { await Api.post(`/audio/setup/jobs/${currentJobId}/cancel`, {}); } catch (_) {}
     }
@@ -318,6 +333,7 @@ const Setup = (() => {
 
   function onComplete(data) {
     if (currentMode !== 'run') return;
+    progressActive = false;
     if (data.success) {
       messageEl.textContent = data.message || 'Setup complete. Continuing transcription...';
       setTimeout(() => {

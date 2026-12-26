@@ -20,8 +20,8 @@ case class Platform(osName: String, osArch: String)
 
     /** Normalized operating-system kind. */
     val os: PlatformOS =
-        if (osLower.contains("win")) PlatformOS.Windows
-        else if (osLower.contains("mac") || osLower.contains("darwin")) PlatformOS.MacOS
+        if (osLower.contains("mac") || osLower.contains("darwin")) PlatformOS.MacOS
+        else if (osLower.contains("win")) PlatformOS.Windows
         else if (osLower.contains("linux")) PlatformOS.Linux
         else PlatformOS.Other
 

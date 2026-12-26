@@ -158,11 +158,20 @@ class MediaTranscribeYoutube(
                 {
                     case None => AudioToolOutput(input.url, "", error = Some(AudioFailure("setup_required", "yt-dlp is required for YouTube transcription")))
                     case Some(ytDlpPath) =>
-                        ytDlp.probeDurationSeconds(ytDlpPath, input.url, ctx.cancelFlag)
-                            .flatMap(AudioLimits.durationFailure) match
+                        ytDlp.probeDurationSeconds(ytDlpPath, input.url, ctx.cancelFlag) match
                         {
-                            case Some(error) => return AudioToolOutput(input.url, "", error = Some(error))
-                            case None => ()
+                            case None =>
+                                return AudioToolOutput(input.url, "", error = Some(AudioFailure(
+                                    "duration_unknown",
+                                    "Could not determine YouTube video duration; refusing to download audio without a duration bound",
+                                    List("Try a different YouTube URL or download the audio locally and use docs_transcribe_audio.")
+                                )))
+                            case Some(duration) =>
+                                AudioLimits.durationFailure(duration) match
+                                {
+                                    case Some(error) => return AudioToolOutput(input.url, "", error = Some(error))
+                                    case None => ()
+                                }
                         }
                         val tempDir = Files.createTempDirectory("agentica-youtube-")
                         try
@@ -174,7 +183,8 @@ class MediaTranscribeYoutube(
                                 input.url,
                                 tempDir,
                                 (message, current, total) => ctx.onEvent(AgentEvent.ToolProgress(name, message, current, total)),
-                                ctx.cancelFlag
+                                ctx.cancelFlag,
+                                Some(tools.ffmpegPath)
                             ) match
                             {
                                 case Left(error) => AudioToolOutput(input.url, "", error = Some(error))
