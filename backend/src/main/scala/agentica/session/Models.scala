@@ -162,6 +162,12 @@ object StepType extends agentica.dal.utils.OpaqueStringTypeHelper[StepType]
 // `agentica.dal`. Aliased here at [[scalasql.core.Sc]] so existing call sites construct,
 // copy, and pattern-match them exactly as before the migration.
 
+/** A named grouping of sessions. */
+type Project = agentica.dal.Project[scalasql.core.Sc]
+
+/** Companion alias exposing constructors and JSON codecs for [[Project]]. */
+val Project = agentica.dal.Project
+
 /** A chat session grouping all messages under a single conversation context. */
 type Session = agentica.dal.Session[scalasql.core.Sc]
 

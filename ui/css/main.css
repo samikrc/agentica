@@ -163,29 +163,112 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
 }
 [data-theme="dark"] .dropdown-item:hover { background: rgba(255,255,255,0.08); }
 
+#project-toolbar {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+}
+#btn-new-project {
+  width: 100%;
+  background: none;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  color: var(--sidebar-text-dim);
+  font-size: 12px;
+  font-family: var(--font);
+  padding: 6px 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+#btn-new-project:hover {
+  color: var(--sidebar-text);
+  border-color: var(--accent);
+  background: rgba(79,70,229,0.08);
+}
+
 #session-list {
   list-style: none;
   overflow-y: auto;
   flex: 1;
 }
 
-#session-list li {
+.project-group { border-bottom: 1px solid var(--border); }
+.project-header {
   display: flex;
   align-items: center;
-  padding: 12px 14px;
+  gap: 6px;
+  padding: 8px 10px;
+  cursor: pointer;
+  color: var(--sidebar-text);
+  font-size: 12px;
+  font-weight: 700;
+  user-select: none;
+  transition: background 0.1s;
+}
+.project-header:hover { background: rgba(79,70,229,0.06); }
+.project-header.drop-target {
+  background: rgba(79,70,229,0.2);
+  outline: 1px dashed var(--accent);
+  outline-offset: -1px;
+}
+.project-caret {
+  width: 12px;
+  flex-shrink: 0;
+  color: var(--sidebar-text-dim);
+  font-size: 11px;
+}
+.project-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-count {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--sidebar-text-dim);
+  background: rgba(100,116,139,0.12);
+  border-radius: 10px;
+  padding: 1px 6px;
+}
+.project-action {
+  background: none;
+  border: none;
+  color: var(--sidebar-text-dim);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+  opacity: 0;
+  transition: opacity 0.15s, background 0.15s, color 0.15s;
+}
+.project-header:hover .project-action,
+.project-header:focus-within .project-action { opacity: 1; }
+.project-action:hover { color: var(--sidebar-text); background: rgba(79,70,229,0.12); }
+.project-sessions { list-style: none; margin: 0; padding: 0; }
+.project-sessions.collapsed { display: none; }
+.project-empty {
+  padding: 8px 14px 10px 30px;
+  font-size: 11px;
+  font-style: italic;
+  color: var(--sidebar-text-dim);
+}
+
+.session-item {
+  display: flex;
+  align-items: center;
+  padding: 9px 12px 9px 28px;
   cursor: pointer;
   border-bottom: 1px solid var(--border);
   gap: 8px;
   color: var(--sidebar-text-dim);
   transition: background 0.1s, color 0.1s;
 }
-#session-list li:hover { background: rgba(79,70,229,0.08); color: var(--sidebar-text); }
-#session-list li.active {
+.session-item:last-child { border-bottom: none; }
+.session-item:hover { background: rgba(79,70,229,0.08); color: var(--sidebar-text); }
+.session-item.active {
   background: rgba(79,70,229,0.12);
   color: var(--sidebar-text);
   border-left: 3px solid var(--accent);
-  padding-left: 11px;
+  padding-left: 25px;
 }
+.session-item.dragging { opacity: 0.45; }
 
 .session-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-delete {
@@ -194,8 +277,33 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
   opacity: 0;
   transition: opacity 0.15s;
 }
-#session-list li:hover .session-delete { opacity: 1; }
+.session-item:hover .session-delete { opacity: 1; }
 .session-delete:hover { color: #f87171; background: rgba(248,113,113,0.12); }
+
+.context-menu {
+  position: fixed;
+  z-index: 2000;
+  display: flex;
+  flex-direction: column;
+  min-width: 150px;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 10px 25px rgba(0,0,0,0.18);
+}
+.context-menu-item {
+  background: none;
+  border: none;
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-family: var(--font);
+  color: var(--text);
+  cursor: pointer;
+}
+.context-menu-item:hover { background: rgba(79,70,229,0.1); color: var(--accent); }
 
 /* ── Main ── */
 #main {
@@ -704,6 +812,8 @@ a.web-result-title:hover { text-decoration: underline; }
 /* ── New session modal ── */
 #new-session-modal,
 #rename-session-modal,
+#project-modal,
+#move-session-modal,
 #settings-modal {
   display: none;
   position: fixed;
@@ -715,6 +825,8 @@ a.web-result-title:hover { text-decoration: underline; }
 }
 #new-session-modal.open,
 #rename-session-modal.open,
+#project-modal.open,
+#move-session-modal.open,
 #settings-modal.open { display: flex; }
 
 .modal-box {
@@ -769,6 +881,8 @@ a.web-result-title:hover { text-decoration: underline; }
 
 #new-session-form,
 #rename-session-form,
+#project-form,
+#move-session-form,
 #settings-form {
   display: flex;
   flex-direction: column;
@@ -776,6 +890,8 @@ a.web-result-title:hover { text-decoration: underline; }
 }
 #new-session-form label,
 #rename-session-form label,
+#project-form label,
+#move-session-form label,
 #settings-form label {
   font-size: 12px;
   color: var(--text-dim);
@@ -787,6 +903,8 @@ a.web-result-title:hover { text-decoration: underline; }
 
 #new-session-form input,
 #rename-session-form input,
+#project-form input,
+#move-session-form select,
 #settings-form input,
 #settings-form select {
   background: var(--bg);
@@ -800,8 +918,26 @@ a.web-result-title:hover { text-decoration: underline; }
 }
 #new-session-form input:focus,
 #rename-session-form input:focus,
+#project-form input:focus,
+#move-session-form select:focus,
 #settings-form input:focus,
 #settings-form select:focus { border-color: var(--accent); }
+
+.folder-warning {
+  margin: 0 0 4px 0;
+  padding: 8px 10px;
+  border: 1px solid rgba(180,83,9,0.35);
+  border-radius: 6px;
+  background: rgba(245,158,11,0.12);
+  color: #92400e;
+  font-size: 12px;
+  line-height: 1.4;
+}
+[data-theme="dark"] .folder-warning {
+  color: #fcd34d;
+  border-color: rgba(251,191,36,0.35);
+  background: rgba(245,158,11,0.1);
+}
 
 .path-row {
   display: flex;

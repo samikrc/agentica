@@ -34,6 +34,13 @@ const Api = (() => {
     return r.json();
   }
 
+  async function patch(path, body) {
+    const r = await fetch(_baseUrl + path, { method: 'PATCH', headers: headers(), body: JSON.stringify(body) });
+    if (!r.ok) throw new Error(`PATCH ${path} → ${r.status}`);
+    if (r.status === 204) return null;
+    return r.json();
+  }
+
   async function del(path) {
     const r = await fetch(_baseUrl + path, { method: 'DELETE', headers: headers() });
     if (!r.ok && r.status !== 204) throw new Error(`DELETE ${path} → ${r.status}`);
@@ -99,5 +106,5 @@ const Api = (() => {
     }
   }
 
-  return { init, getToken, get, post, del, stream };
+  return { init, getToken, get, post, patch, del, stream };
 })();

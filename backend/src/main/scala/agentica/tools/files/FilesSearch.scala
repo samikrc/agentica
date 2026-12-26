@@ -2,7 +2,7 @@ package agentica.tools.files
 
 import agentica.agent.AgentEvent
 import agentica.doc.{DocumentProvenance, PageBoundary, PageVisionTranscriber}
-import agentica.search.{IndexKind, IndexScope, WorkspaceIndexer}
+import agentica.search.{IndexKind, IndexScope, WorkspaceIndexer, WorkspaceWalker}
 import agentica.shell.{PathSandbox, Presentation, ScratchEntry, ScratchProvenance}
 import agentica.tools.{ArgError, ArgSpec, CommandSchema, ErrorCode, ExecutionContext, FilesError, ToolBody, ToolResult, ToolStatus, UntrustedContent}
 import agentica.tools.Tool
@@ -584,32 +584,25 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
         // hit ceiling ahead of hits from matching files.
         val includeMatcher = input.include.map(g =>
             java.nio.file.FileSystems.getDefault.getPathMatcher(s"glob:$g"))
-        val stream   = Files.walk(startPath, maxDepth)
-        try
-        {
-            val it = stream.iterator().asScala
-            while (it.hasNext && files < MaxScanFiles && bytes < MaxScanBytes && out.size < MaxFusedHits)
+        WorkspaceWalker.walk(
+            root             = startPath,
+            workspaceRoot    = Some(rootAbs),
+            maxDepth         = maxDepth,
+            includeDocuments = false,
+            accept           = file => includeMatcher.forall(_.matches(file.getFileName)),
+            stopWhen         = () => files >= MaxScanFiles || bytes >= MaxScanBytes || out.size >= MaxFusedHits,
+            onFile           = (file, size) =>
             {
-                val file = it.next()
-                if (isScannable(rootAbs, file) &&
-                    includeMatcher.forall(_.matches(file.getFileName)))
-                {
-                    val size = try Files.size(file) catch { case NonFatal(_) => 0L }
-                    files += 1
-                    bytes += size
-                    val rel = rootAbs.relativize(file).toString.replace('\\', '/')
-                    val display = displayPrefix.map(p => s"$p$rel").getOrElse(rel)
-                    val lines =
-                        try Files.readAllLines(file).asScala.toIndexedSeq
-                        catch { case _: Exception => IndexedSeq.empty }
-                    out ++= hitsInLines(display, lines, pattern, phraseRes)
-                }
+                files += 1
+                bytes += size
+                val rel = rootAbs.relativize(file).toString.replace('\\', '/')
+                val display = displayPrefix.map(p => s"$p$rel").getOrElse(rel)
+                val lines =
+                    try Files.readAllLines(file).asScala.toIndexedSeq
+                    catch { case _: Exception => IndexedSeq.empty }
+                out ++= hitsInLines(display, lines, pattern, phraseRes)
             }
-        }
-        finally
-        {
-            stream.close()
-        }
+        )
         // Phrase hits lead the arm: a contiguous `Exhibit 4` match must outrank
         // the scattered loose-term matches that share the query. The sort is
         // stable, so file order is preserved within each group.
@@ -1579,35 +1572,6 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
                     .matches(Path.of(underScope).getFileName)
             case None => true
         }
-    }
-
-    /**
-     *  Whether a walked path should be scanned by the exact arm.
-     *
-     *  Textual eligibility is content-based, matching the indexer: known
-     *  extensions are a fast path, unknown and extensionless files pass when
-     *  they sniff as non-binary, so `.rs`, `Makefile` and scripts are greppable.
-     *  Office documents are excluded — their binary containers are meaningless
-     *  to line grep; the ranked arm serves them from the extracted text layer.
-     *
-     *  Hidden and skipped-directory segments are tested on the **root-relative**
-     *  path: checking absolute-path segments both misses hidden directories
-     *  inside the workspace (`.aws/credentials` has a visible leaf) and
-     *  wrongly excludes every file when the workspace itself sits under a
-     *  parent named `build`/`target`/`venv` or similar.
-     *
-     *  @param rootAbs  Absolute workspace root.
-     *  @param path     Walked path.
-     *  @return         `true` for regular, non-symlinked text files.
-     */
-    private def isScannable(rootAbs: Path, path: Path): Boolean =
-    {
-        if (!Files.isRegularFile(path) || Files.isSymbolicLink(path)) return false
-        if (Files.size(path) > agentica.search.TextExtractor.MaxFileBytes) return false
-        val rel = rootAbs.relativize(path)
-        if (agentica.search.TextExtractor.hasHiddenSegment(rel)) return false
-        if (rel.iterator().asScala.exists(seg => agentica.search.TextExtractor.isSkippedDir(seg.toString))) return false
-        agentica.search.TextExtractor.mayContainText(path) && !agentica.search.TextExtractor.isDocument(path)
     }
 
     /**

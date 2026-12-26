@@ -242,12 +242,20 @@ The backend serves both the REST/SSE API **and** the static UI files:
 - `GET /settings`, `POST /settings` → user-configurable settings; changes trigger provider rebuild in `BackendServer`
 - `GET /health` → smoke check returning `{"status":"ok"}`
 
+#### Projects
+- `GET /projects` → list project groups
+- `POST /projects` → create a project `{name}`
+- `PATCH /projects/:id` → rename a project `{name}`
+- `DELETE /projects/:id` → delete a project; its sessions move to Ungrouped
+- `POST /folders/inspect` → count indexable files and bytes in a candidate working folder for the large-folder hint
+
 #### Sessions
 - `GET /sessions` → list all sessions (most-recent first)
-- `POST /sessions` → create a new session `{title, model, rootPath?}`
+- `POST /sessions` → create a new session `{title, model, rootPath?, projectId?}`
 - `GET /sessions/:id` → fetch session metadata
 - `DELETE /sessions/:id` → delete session and all its messages
 - `POST /sessions/:id/title` → rename a session
+- `POST /sessions/:id/project` → move a session to a project `{projectId}` or Ungrouped `{projectId: null}`
 - `POST /sessions/:id/restart` → restart conversation from a specific user message
 - `GET /sessions/:id/messages` → fetch all messages
 - `POST /sessions/:id/messages` → append user message and start an agent run (returns 202 with `runId`, `traceId`, `userMessageId`)
@@ -273,7 +281,7 @@ Settings changes via `POST /settings` take effect immediately: `BackendServer` r
 
 SQLite database and `settings.json` are stored in the OS-appropriate app data directory (see `AppDirs.scala`).
 
-Existing databases created before `sessions.workspace_kind` need a one-time external migration. New databases get the column from `SessionStore.init()`:
+Existing databases created before `sessions.workspace_kind` need a one-time external migration. New databases get the session columns from `SessionStore.init()` and the `projects` table from `ProjectStore.init()`:
 
 ```bash
 backend/bin/migrateSessionWorkspaceKind
