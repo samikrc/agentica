@@ -32,6 +32,8 @@ case class WebFetchInput(url: String, maxChars: Int)
  *  @param conversion    Document conversion mode when applicable.
  *  @param truncated     Whether `content` was truncated.
  *  @param error         Safe failure message, when extraction did not complete.
+ *  @param detectedType  Effective image type for image transcription.
+ *  @param maxDimension  Longest-side pixel cap used for image transcription.
  */
 case class WebFetchOutput(
     requestedUrl: String,
@@ -44,12 +46,14 @@ case class WebFetchOutput(
     citationPath: Option[String],
     conversion: Option[String],
     truncated: Boolean,
-    error: Option[String] = None
+    error: Option[String] = None,
+    detectedType: Option[String] = None,
+    maxDimension: Option[Int] = None
 )
 
 /**
  *  Implements `web_fetch` as a bounded public-page reader.
- *  Fetches static HTML, text, JSON, XML, or PDF content, strips boilerplate, and stores
+ *  Fetches static HTML, text, JSON, XML, document, or image content, strips boilerplate, and stores
  *  the full extracted text in the session scratchpad.
  *  @param client  Bounded HTTP client, injectable for tests.
  */
@@ -144,7 +148,9 @@ class WebFetch(client: WebFetchClient = new HttpWebFetchClient()) extends Tool[W
                                     pageCount    = Some(document.pageCount),
                                     citationPath = Some(document.citationPath),
                                     conversion   = Some(document.conversion),
-                                    truncated    = document.content.length > input.maxChars
+                                    truncated    = document.content.length > input.maxChars,
+                                    detectedType = document.detectedType,
+                                    maxDimension = document.maxDimension
                                 )
                         }
                     case None =>
@@ -346,6 +352,8 @@ class WebFetch(client: WebFetchClient = new HttpWebFetchClient()) extends Tool[W
                 )
                 output.pageCount.foreach(value => metadata += ("pages" -> value.toString))
                 output.conversion.foreach(value => metadata += ("conversion" -> value))
+                output.detectedType.foreach(value => metadata += ("detected_type" -> value))
+                output.maxDimension.foreach(value => metadata += ("max_dimension" -> value.toString))
                 output.citationPath.foreach { citation =>
                     metadata += ("citation_source" -> citation)
                     metadata ++= agentica.doc.PageAttribution.metadata(citation)

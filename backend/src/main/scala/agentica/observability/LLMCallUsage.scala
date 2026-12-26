@@ -90,6 +90,20 @@ object LLMCallUsage
      *  @return            Normalised usage for [[TokenAccounting.record]].
      */
     def vision(tool: String, model: String, pageNumber: Int, result: VisionResult): LLMCallUsage =
+        visionDetail(tool, model, s"page $pageNumber", result)
+
+    /**
+     *  Adapts one vision-model result with a caller-supplied attribution detail.
+     *  Used for non-page-shaped calls such as image-type classification while
+     *  preserving the same persisted `vision` kind and tool attribution.
+     *
+     *  @param tool    Tool that made the call, e.g. `"files_read_image_to_markdown"`.
+     *  @param model   Vision model name used for the call.
+     *  @param detail  Free-form attribution for logs, e.g. `"classifier"`.
+     *  @param result  Provider-reported usage and latency for the call.
+     *  @return        Normalised usage for [[TokenAccounting.record]].
+     */
+    def visionDetail(tool: String, model: String, detail: String, result: VisionResult): LLMCallUsage =
         LLMCallUsage(
             model            = model,
             kind             = LLMCallKind.Vision,
@@ -97,6 +111,6 @@ object LLMCallUsage
             completionTokens = result.completionTokens,
             latencyMs        = result.latencyMs,
             tool             = tool,
-            detail           = s"page $pageNumber"
+            detail           = detail
         )
 }

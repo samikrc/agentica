@@ -15,7 +15,7 @@ class ScratchHydrationUntrustedTest extends AnyFunSuite
         {
             val file = root.resolve("report.md")
             Files.writeString(file, "Revenue grew 12%.", StandardCharsets.UTF_8)
-            agentica.doc.DocumentProvenance.markUntrusted(file, "https://example.com/report.pdf")
+            agentica.doc.DocumentProvenance.markUntrusted(file, "https://example.com/report.pdf", root)
             val pad = SessionScratchpad()
             val entry = ScratchHydration.hydrate("$scratch/report.md", pad, root.toString).get
             assert(entry.provenance == ScratchProvenance.UntrustedWeb)

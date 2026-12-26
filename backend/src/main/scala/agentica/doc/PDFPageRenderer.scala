@@ -122,10 +122,7 @@ object PDFPageRenderer extends PageRenderer
      *  @return          Longest dimension in pixels.
      */
     def imageLongestSide(pngBytes: Array[Byte]): Int =
-    {
-        val img = ImageIO.read(new java.io.ByteArrayInputStream(pngBytes))
-        img.getWidth.max(img.getHeight)
-    }
+        ImageNormalizer.imageLongestSide(pngBytes)
 
     /**
      *  Downscales a PNG image so its longest side does not exceed `maxDimension`,
@@ -139,27 +136,6 @@ object PDFPageRenderer extends PageRenderer
      *  @return              Resized PNG image bytes, or the original if already small enough.
      */
     def resizeToMaxDimension(pngBytes: Array[Byte], maxDimension: Int): Array[Byte] =
-    {
-        val original = ImageIO.read(new java.io.ByteArrayInputStream(pngBytes))
-        val (w, h)   = (original.getWidth, original.getHeight)
-        val longest  = w.max(h)
+        ImageNormalizer.resizeToMaxDimension(pngBytes, maxDimension)
 
-        if (longest <= maxDimension) { pngBytes }
-        else
-        {
-            val scale     = maxDimension.toDouble / longest
-            val newWidth  = (w * scale).round.toInt.max(1)
-            val newHeight = (h * scale).round.toInt.max(1)
-
-            val resized = java.awt.image.BufferedImage(newWidth, newHeight, java.awt.image.BufferedImage.TYPE_INT_RGB)
-            val g2d     = resized.createGraphics()
-            g2d.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR)
-            g2d.drawImage(original, 0, 0, newWidth, newHeight, null)
-            g2d.dispose()
-
-            val baos = ByteArrayOutputStream()
-            ImageIO.write(resized, "PNG", baos)
-            baos.toByteArray
-        }
-    }
 }

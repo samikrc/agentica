@@ -11,7 +11,7 @@ Agentica is built to assist with cognitive, analytical, and workflow-heavy tasks
 ### Business & Investment Analysis
 - **Financial & Due Diligence Research:** Ingest and synthesize annual reports (10-Ks, 10-Qs), CIMs (Confidential Information Memorandums), earnings call transcripts, and balance sheets.
 - **Decision Support:** Evaluate unit economics, revenue sustainability, margin expansion, valuation multiples, and competitive dynamics (see [`examples/targetco-financials`](examples/targetco-financials/README.md)).
-- **Document Authoring & Reporting:** Read, extract, summarize, and generate structured Word documents (`.docx`), PowerPoint presentations (`.pptx`), and PDF briefings.
+- **Document Authoring & Reporting:** Read, extract, summarize, and generate structured Word documents (`.docx`), PowerPoint presentations (`.pptx`), PDF briefings, and image transcriptions.
 
 ### Personal & Market Research
 - **In-Depth Product & Market Research:** Compare products, analyze pricing, aggregate customer feedback, and evaluate options across the web without tracking or commercial bias.
@@ -126,7 +126,7 @@ The modal is organized into tabs:
 - **General**
   - **Theme**: `light` or `dark`
   - **Show status line**: toggles the status bar at the bottom of the chat pane
-  - **Debug mode**: saves VLM input images next to the source document for inspection
+  - **Debug mode**: saves VLM input images next to the source document or image for inspection
 - **LLM**
   - **Server URL**: OpenAI-compatible LLM server base URL
   - **API Key**: Bearer token for hosted endpoints; leave empty for local LM Studio

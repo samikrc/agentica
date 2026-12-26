@@ -5,7 +5,7 @@ import agentica.doc.PageVisionTranscriber
 import agentica.permissions.{GrantDecision, ScopeStore}
 import agentica.session.{MemoryStore, Session}
 import agentica.shell.{Presentation, SessionScratchpad}
-import agentica.tools.{DataServices, ExecutionContext, ModelProviders, PermissionServices, ToolBody}
+import agentica.tools.{DataServices, ExecutionContext, FilesError, ModelProviders, PermissionServices, ToolBody}
 import org.scalatest.funsuite.AnyFunSuite
 import java.nio.file.{Files, Paths}
 import agentica.permissions.PermissionCoordinator
@@ -201,6 +201,73 @@ class FilesReadScratchpadTest extends AnyFunSuite
             val redirectedText = FilesRead.render(redirected, ctx).body.get.asInstanceOf[ToolBody.Inline].text
             assert(redirectedText.contains("[Page 1 · cite as: (report.pdf, page 1)]"))
             assert(redirectedText.contains("[Page 2 · cite as: (report.pdf, page 2)]"))
+        }
+        finally
+        {
+            deleteTmpDir(tmpDir)
+        }
+    }
+
+    test("FilesRead redirects a binary image to its converted Markdown sibling") {
+        val tmpDir = Files.createTempDirectory("agentica-read-image-redirect")
+        try
+        {
+            Files.write(tmpDir.resolve("note.png"), Array[Byte](0x89.toByte, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a))
+            Files.writeString(tmpDir.resolve("note.md"), PageVisionTranscriber.joinPages(List("converted note text")))
+
+            val ctx = mkCtx(tmpDir.toString, SessionScratchpad())
+            val output = FilesRead.execute(FilesReadInput(Paths.get("note.png"), None), ctx)
+
+            assert(output.error.isEmpty, s"unexpected error: ${output.error}")
+            assert(output.sourcePath == "note.md")
+            assert(output.citationPath.contains("note.png"))
+            assert(output.content.contains("converted note text"))
+        }
+        finally
+        {
+            deleteTmpDir(tmpDir)
+        }
+    }
+
+    test("FilesRead rejects stale or failed image Markdown siblings instead of serving them") {
+        val tmpDir = Files.createTempDirectory("agentica-read-stale-image-md")
+        try
+        {
+            Files.write(tmpDir.resolve("note.png"), Array[Byte](0x89.toByte, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a))
+            Files.writeString(tmpDir.resolve("note.md"), PageVisionTranscriber.joinPages(List("converted note text")))
+            Files.setLastModifiedTime(tmpDir.resolve("note.png"),
+                java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 5000))
+
+            val ctx = mkCtx(tmpDir.toString, SessionScratchpad())
+            val stale = FilesRead.execute(FilesReadInput(Paths.get("note.png"), None), ctx)
+            assert(stale.error.exists {
+                case FilesError.IoError(message) =>
+                    message.contains("stale") && message.contains("files_read_image_to_markdown")
+                case _ => false
+            }, s"stale sibling must produce a regeneration error, got ${stale.error}")
+            assert(stale.content.isEmpty)
+
+            Files.setLastModifiedTime(tmpDir.resolve("note.png"),
+                java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() - 5000))
+            Files.writeString(tmpDir.resolve("note.md"),
+                PageVisionTranscriber.joinPages(List("[Page 1: transcription failed — timeout]")))
+            Files.setLastModifiedTime(tmpDir.resolve("note.md"),
+                java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 5000))
+            val failed = FilesRead.execute(FilesReadInput(Paths.get("note.png"), None), ctx)
+            assert(failed.error.exists {
+                case FilesError.IoError(message) => message.contains("failed conversion")
+                case _ => false
+            }, s"failed conversion placeholder must not be served, got ${failed.error}")
+
+            Files.writeString(tmpDir.resolve("note.md"), "fresh but unrelated Markdown note")
+            Files.setLastModifiedTime(tmpDir.resolve("note.md"),
+                java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 10000))
+            val unrelated = FilesRead.execute(FilesReadInput(Paths.get("note.png"), None), ctx)
+            assert(unrelated.error.exists {
+                case FilesError.IoError(message) => message.contains("files_read_image_to_markdown")
+                case _ => false
+            }, s"unrelated same-stem Markdown must not shadow the image, got ${unrelated.error}")
+            assert(unrelated.content.isEmpty)
         }
         finally
         {

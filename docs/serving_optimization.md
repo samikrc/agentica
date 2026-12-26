@@ -172,6 +172,8 @@ a per-model experiment, never a default.
 | `TextExtractor.MaxFileBytes` | `2 MB` | `TextExtractor` — largest file considered for indexing |
 | `RenderDPI` | `150` | `PDFPageRenderer` — page rasterization DPI for VLM input |
 | `MaxImageDimension` | `1200` | `PDFPageRenderer` — longest-side cap before VLM call; tuned via the `VLMCompareTest` sweep (see `VLM-Experiment-Summary.md`) |
+| `DefaultImageDimension` / `DenseImageDimension` | `1200` / `1600` | `ImageTranscription` — longest-side caps for source images; dense newspaper/mixed images use 1600 pending real-sample tuning |
+| `ImageNormalizer.MaxImageBytes` / `MaxDecodedPixels` | `10 MB` / `50 MP` | source-image safety caps checked before full decode |
 | `vlmParallelism` | `4` | `AppSettings` / VLM settings tab — concurrent page transcriptions |
 | `temperature` | `0.1` | `eval-config.json` — sent on every eval request |
 | `questionTimeoutMs` | `150000` | `DocEvalTest` |
@@ -205,7 +207,9 @@ run-to-run and ordering variance on top of the temperature-0.1 work above.
 Dense financial tables at 6–7 pt fonts land at ~5 px effective height — the
 known fragile zone for digit fidelity. If nifty50-style tables show digit
 errors, sweep `maxImageDimension` 1600–2000 via `VLMCompareTest` before
-changing the global default.
+changing the global default. Source-image transcription currently uses 1200 px
+by default and 1600 px for newspaper/mixed images; tune those constants on real
+handwriting/newsprint samples before changing them.
 
 ---
 

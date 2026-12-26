@@ -11,7 +11,7 @@ import scala.util.control.NonFatal
 /** Supported document formats for the shared ingestion service. */
 enum DocumentFormat
 {
-    case PDF, DOCX, PPTX
+    case PDF, DOCX, PPTX, IMAGE
 }
 
 /** How the Markdown was produced. */
@@ -26,14 +26,20 @@ enum DocumentConversion
  *  @param pageCount   Number of pages or slides.
  *  @param format      Source document format.
  *  @param conversion  Conversion path used to produce the Markdown.
- *  @param visionModel Vision model name, when vision transcription ran.
+ *  @param visionModel  Vision model name, when vision transcription ran.
+ *  @param imageType    Effective image type for single-image transcription.
+ *  @param maxDimension Longest-side pixel cap for single-image transcription.
+ *  @param promptHash   Prompt cache-key hash for single-image transcription.
  */
 case class IngestedDocument(
-    markdown:    String,
-    pageCount:   Int,
-    format:      DocumentFormat,
-    conversion:  DocumentConversion,
-    visionModel: Option[String]
+    markdown:     String,
+    pageCount:    Int,
+    format:       DocumentFormat,
+    conversion:   DocumentConversion,
+    visionModel:  Option[String],
+    imageType:    Option[String] = None,
+    maxDimension: Option[Int]    = None,
+    promptHash:   Option[String] = None
 )
 
 /** Coarse ingestion failure categories. */
@@ -102,6 +108,7 @@ object DocumentIngestion
         if (name.endsWith(".pdf")) Some(DocumentFormat.PDF)
         else if (name.endsWith(".docx")) Some(DocumentFormat.DOCX)
         else if (name.endsWith(".pptx")) Some(DocumentFormat.PPTX)
+        else if (ImageNormalizer.hasImageExtension(name)) Some(DocumentFormat.IMAGE)
         else None
     }
 
@@ -112,6 +119,7 @@ object DocumentIngestion
      *  @param enrichImages          Whether to run vision transcription; false produces stub Markdown.
      *  @param allowPDFTextFallback  Whether PDF may use the PDFBox text-layer fallback.
      *  @param context               Runtime collaborators.
+     *  @param imageType             Requested image type for `DocumentFormat.IMAGE` (`auto` by default).
      *  @return                      Converted document or a classified failure.
      */
     def transcribe(
@@ -119,9 +127,13 @@ object DocumentIngestion
         format: DocumentFormat,
         enrichImages: Boolean,
         allowPDFTextFallback: Boolean,
-        context: DocumentIngestionContext
+        context: DocumentIngestionContext,
+        imageType: String = "auto"
     ): Either[DocumentIngestionError, IngestedDocument] =
     {
+        if (format == DocumentFormat.IMAGE) transcribeImage(path, enrichImages, context, imageType)
+        else
+        {
         val renderer: PageRenderer = format match
         {
             case DocumentFormat.PDF  => PDFPageRenderer
@@ -206,6 +218,76 @@ object DocumentIngestion
                         s"Vision-capable provider required for ${format.toString.toUpperCase} ingestion. " +
                             "Configure a VLM or ensure the primary LLM supports vision."
                     ))
+            }
+        }
+        catch
+        {
+            case NonFatal(error) =>
+                val message = Option(error.getMessage).getOrElse(error.getClass.getSimpleName).take(240)
+                Left(DocumentIngestionError(DocumentIngestionErrorKind.RenderFailed, message))
+        }
+        }
+    }
+
+    /**
+     *  Returns the model name that would be selected for vision transcription.
+     *  @param llmProvider  Primary model provider.
+     *  @param vlmProvider  Optional configured vision-provider candidate.
+     *  @return             Selected vision model name, when either provider supports vision.
+     */
+    def visionModelFor(llmProvider: LLMProvider, vlmProvider: Option[LLMProvider]): Option[String] =
+        vlmProvider.filter(_.supportsVision)
+            .orElse(Option(llmProvider).filter(_.supportsVision))
+            .map(_.modelName)
+
+    /**
+     *  Transcribes one source image through the type-aware single-image pipeline.
+     *  @param path          Absolute source-image path.
+     *  @param enrichImages  Whether vision transcription is requested.
+     *  @param context       Runtime collaborators.
+     *  @param imageType     Requested image type (`auto` or explicit).
+     *  @return              Converted single-page document or classified failure.
+     */
+    private def transcribeImage(
+        path: Path,
+        enrichImages: Boolean,
+        context: DocumentIngestionContext,
+        imageType: String
+    ): Either[DocumentIngestionError, IngestedDocument] =
+    {
+        try
+        {
+            if (!enrichImages)
+            {
+                Left(DocumentIngestionError(
+                    DocumentIngestionErrorKind.UnsupportedFormat,
+                    "Image ingestion does not support enrich_images=false because images have no text layer"
+                ))
+            }
+            else
+            {
+                resolveVisionProvider(context) match
+                {
+                    case Some(visionProvider) =>
+                        ImageTranscription.transcribe(path, imageType, visionProvider, context).map { result =>
+                            IngestedDocument(
+                                markdown     = result.markdown,
+                                pageCount    = 1,
+                                format       = DocumentFormat.IMAGE,
+                                conversion   = DocumentConversion.Vision,
+                                visionModel  = Some(result.visionModel),
+                                imageType    = Some(result.detectedType),
+                                maxDimension = Some(result.maxDimension),
+                                promptHash   = Some(result.promptHash)
+                            )
+                        }
+                    case None =>
+                        Left(DocumentIngestionError(
+                            DocumentIngestionErrorKind.VisionUnavailable,
+                            "Vision-capable provider required for IMAGE ingestion. " +
+                                "Configure a VLM or ensure the primary LLM supports vision."
+                        ))
+                }
             }
         }
         catch

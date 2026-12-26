@@ -1,6 +1,6 @@
 package agentica.search
 
-import agentica.doc.PageVisionTranscriber
+import agentica.doc.{ImageNormalizer, PageVisionTranscriber}
 import org.apache.pdfbox.Loader
 import org.apache.pdfbox.text.PDFTextStripper
 import org.apache.poi.xslf.usermodel.{XMLSlideShow, XSLFTextShape}
@@ -37,8 +37,11 @@ object TextExtractor
         "rst", "tex", "py", "js", "ts", "java", "scala", "sh", "css"
     )
 
-    /** Extensions read through a document text extractor. */
-    private val DocumentExtensions: Set[String] = Set("pdf", "docx", "pptx")
+    /** Extensions read through an office-document text extractor. */
+    private val OfficeDocumentExtensions: Set[String] = Set("pdf", "docx", "pptx")
+
+    /** Extensions treated as convertible documents; images have no local text layer. */
+    private val DocumentExtensions: Set[String] = OfficeDocumentExtensions ++ ImageNormalizer.ImageExtensions
 
     /** Directory names never crawled. */
     private val SkipDirs: Set[String] = Set(
@@ -66,7 +69,7 @@ object TextExtractor
      *  they sniff as UTF-8; see [[mayContainText]].
      *
      *  @param path  File path.
-     *  @return      `true` for whitelisted text files and supported office documents.
+     *  @return      `true` for whitelisted text files, office documents, and supported images.
      */
     def isSupported(path: Path): Boolean =
     {
@@ -77,7 +80,7 @@ object TextExtractor
     /**
      *  Whether a file may contain indexable text.
      *
-     *  Known text extensions and office documents pass outright. Any other
+     *  Known text extensions, office documents, and images pass outright. Any other
      *  file — unknown extension or none, e.g. `.rs`, `.toml`, `Dockerfile` —
      *  is decided by content sniffing: NUL bytes in the leading window mark it
      *  binary. The extension list is a fast path, never an exclusion mechanism.
@@ -92,9 +95,9 @@ object TextExtractor
     }
 
     /**
-     *  Whether a path is an office document requiring text extraction.
+     *  Whether a path is a convertible document requiring extraction or a vision conversion.
      *  @param path  File path.
-     *  @return      `true` for `.pdf`, `.docx`, and `.pptx`.
+     *  @return      `true` for office documents and supported images.
      */
     def isDocument(path: Path): Boolean =
         DocumentExtensions.contains(extensionOf(path))
@@ -176,7 +179,7 @@ object TextExtractor
     /**
      *  Extracts indexable text from a file.
      *
-     *  PDF/DOCX/PPTX are read from their text layer; every other file is read
+     *  Office documents are read from their text layer; images return empty extraction; every other file is read
      *  as UTF-8 after a binary sniff, regardless of extension — unknown and
      *  extensionless files (`.rs`, `Dockerfile`, …) are included. Extraction
      *  failures, malformed UTF-8, and binary content yield `None` so the

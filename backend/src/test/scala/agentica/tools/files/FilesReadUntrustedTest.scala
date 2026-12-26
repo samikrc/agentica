@@ -19,7 +19,7 @@ class FilesReadUntrustedTest extends AnyFunSuite
             val downloads = Files.createDirectories(workspace.resolve("downloads"))
             val report = downloads.resolve("report.md")
             Files.writeString(report, "<!-- page 1 -->\n\nRevenue grew 12%.", StandardCharsets.UTF_8)
-            agentica.doc.DocumentProvenance.markUntrusted(report, "https://example.com/report.pdf")
+            agentica.doc.DocumentProvenance.markUntrusted(report, "https://example.com/report.pdf", workspace)
 
             val ctx = context(workspace.toString)
             val input = FilesRead.validate(Map("path" -> "downloads/report.md")).toOption.get

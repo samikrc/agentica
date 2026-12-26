@@ -1,13 +1,14 @@
 package agentica.tools.web
 
 import agentica.agent.AgentEvent
-import agentica.doc.{DocumentFormat, DocumentIngestion, DocumentIngestionContext, DocumentIngestionErrorKind, DocumentProvenance, PageAttribution, PageVisionTranscriber}
+import agentica.doc.{DocumentFormat, DocumentIngestion, DocumentIngestionContext, DocumentIngestionErrorKind, DocumentProvenance, ImageConversionCache, ImageConversionMetadata, ImageNormalizer, PageAttribution, PageVisionTranscriber}
 import agentica.permissions.PermissionTargetKind
+import agentica.shell.PathSandbox
 import agentica.tools.{ExecutionContext, PermissionTarget, UntrustedContent}
+import agentica.util.SecureFiles
 import agentica.workspace.WorkspaceKind
 
 import java.net.URI
-import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path, Paths}
 import java.security.MessageDigest
 import scala.util.control.NonFatal
@@ -20,6 +21,8 @@ import scala.util.control.NonFatal
  *  @param conversion    Conversion mode (`vision` or `text-layer`).
  *  @param format        Document format.
  *  @param workspacePath Workspace-relative source path when persisted.
+ *  @param detectedType  Effective image type for image ingestion.
+ *  @param maxDimension  Longest-side pixel cap for image ingestion.
  */
 case class RemoteDocumentResult(
     content:       String,
@@ -27,11 +30,13 @@ case class RemoteDocumentResult(
     pageCount:     Int,
     conversion:    String,
     format:        DocumentFormat,
-    workspacePath: Option[String]
+    workspacePath: Option[String],
+    detectedType:  Option[String] = None,
+    maxDimension:  Option[Int]    = None
 )
 
 /**
- *  Detects and ingests remote PDF, DOCX, and PPTX responses.
+ *  Detects and ingests remote PDF, DOCX, PPTX, and image responses.
  */
 object RemoteDocumentIngestion
 {
@@ -52,6 +57,7 @@ object RemoteDocumentIngestion
             case "application/pdf" => Some(DocumentFormat.PDF)
             case value if value == DocxMime => Some(DocumentFormat.DOCX)
             case value if value == PptxMime => Some(DocumentFormat.PPTX)
+            case value if ImageNormalizer.extensionForMime(value).nonEmpty => Some(DocumentFormat.IMAGE)
             case "application/octet-stream" => formatFromUrl(url)
             case _ => formatFromUrl(url)
         }
@@ -106,7 +112,7 @@ object RemoteDocumentIngestion
         ctx: ExecutionContext
     ): Either[WebFetchFailure, RemoteDocumentResult] =
     {
-        val filename = safeFilename(response.finalUrl, format)
+        val filename = safeFilename(response.finalUrl, format, response.contentType)
         val hasDownloadsGrant =
             try ctx.permissions.scopeStore.hasGrant(ctx.session.id, "web_fetch", "downloads")
             catch case NonFatal(_) => false
@@ -131,21 +137,47 @@ object RemoteDocumentIngestion
         try
         {
             Files.createDirectories(targetDir)
-            val sourcePath = uniquePath(targetDir.resolve(filename), response.body)
+            val writeRoot = if (ephemeral) targetDir else Paths.get(ctx.session.rootPath.get)
+            val sourceCandidate = uniquePath(targetDir.resolve(filename), response.body)
+            val sourcePath = SecureFiles.validateWritableWithin(writeRoot, sourceCandidate)
             if (!Files.exists(sourcePath) || !java.util.Arrays.equals(Files.readAllBytes(sourcePath), response.body)) {
-                Files.write(sourcePath, response.body)
+                SecureFiles.writeBytesWithin(writeRoot, sourcePath, response.body)
             }
             val markdownPath = markdownSibling(sourcePath)
-            val cachedMarkdown =
-                if (!ephemeral && isFreshMarkdown(sourcePath, markdownPath)) Some(Files.readString(markdownPath))
+            SecureFiles.validateWritableWithin(writeRoot, markdownPath)
+            SecureFiles.validateWritableWithin(writeRoot, DocumentProvenance.provenanceSidecar(markdownPath))
+            val selectedVisionModel = DocumentIngestion.visionModelFor(ctx.models.llm, ctx.models.vlm)
+            val imageCacheMetadata =
+                if (format == DocumentFormat.IMAGE && !ephemeral)
+                {
+                    selectedVisionModel.flatMap(model =>
+                        ImageConversionCache.valid(markdownPath, sourcePath, "auto", model))
+                }
                 else None
+            val cachedMarkdown =
+                if (!ephemeral && format == DocumentFormat.IMAGE && imageCacheMetadata.nonEmpty)
+                {
+                    Some(Files.readString(markdownPath))
+                }
+                else if (!ephemeral && format != DocumentFormat.IMAGE && isFreshMarkdown(sourcePath, markdownPath))
+                {
+                    Some(Files.readString(markdownPath))
+                }
+                else None
+            if (cachedMarkdown.isEmpty && format == DocumentFormat.IMAGE)
+            {
+                SecureFiles.validateWritableWithin(writeRoot, ImageConversionCache.metadataPath(markdownPath))
+            }
             val result = cachedMarkdown match
             {
                 case Some(markdown) =>
                     Right((
                         markdown,
                         PageVisionTranscriber.pageCount(markdown),
-                        "cached"
+                        "cached",
+                        imageCacheMetadata.map(_.detectedType),
+                        imageCacheMetadata.map(_.maxDimension),
+                        None
                     ))
                 case None =>
                     val debugDir =
@@ -173,20 +205,50 @@ object RemoteDocumentIngestion
                                     cur,
                                     total
                                 ))
-                        )
-                    ).map(document => (document.markdown, document.pageCount, conversionName(document.conversion)))
+                        ),
+                        imageType = "auto"
+                    ).map(document => (
+                        document.markdown,
+                        document.pageCount,
+                        conversionName(document.conversion),
+                        document.imageType,
+                        document.maxDimension,
+                        Some(document)
+                    ))
             }
             result match
             {
                 case Left(error) =>
                     if (ephemeral) deleteRecursively(targetDir)
-                    Left(WebFetchFailure(errorMessage(error.kind, error.message)))
-                case Right((markdown, pageCount, conversion)) =>
-                    if (cachedMarkdown.isEmpty) Files.writeString(markdownPath, markdown, StandardCharsets.UTF_8)
-                    DocumentProvenance.markUntrusted(markdownPath, response.finalUrl.toString)
+                    Left(WebFetchFailure(errorMessage(error.kind, error.message, format)))
+                case Right((markdown, pageCount, conversion, detectedType, maxDimension, document)) =>
+                    if (cachedMarkdown.isEmpty)
+                    {
+                        if (format == DocumentFormat.IMAGE)
+                        {
+                            document match
+                            {
+                                case Some(ingested) =>
+                                    val metadata = ImageConversionMetadata(
+                                        schemaVersion = ImageConversionCache.SchemaVersion,
+                                        sourceMtime    = Files.getLastModifiedTime(sourcePath).toMillis,
+                                        visionModel    = ingested.visionModel.orElse(selectedVisionModel).getOrElse(""),
+                                        promptHash     = ingested.promptHash.getOrElse(""),
+                                        requestedType  = "auto",
+                                        detectedType   = ingested.imageType.getOrElse("unknown"),
+                                        maxDimension   = ingested.maxDimension.getOrElse(0)
+                                    )
+                                    ImageConversionCache.writeConversion(markdownPath, markdown, metadata, writeRoot)
+                                case None =>
+                                    throw new IllegalStateException("image ingestion completed without conversion metadata")
+                            }
+                        }
+                        else SecureFiles.writeStringWithin(writeRoot, markdownPath, markdown)
+                    }
+                    DocumentProvenance.markUntrusted(markdownPath, response.finalUrl.toString, writeRoot)
                     val workspacePath =
                         if (ephemeral) None
-                        else Some(Paths.get(ctx.session.rootPath.get).toAbsolutePath.normalize()
+                        else Some(PathSandbox.canonicalRoot(ctx.session.rootPath.get)
                             .relativize(sourcePath.toAbsolutePath.normalize()).toString.replace('\\', '/'))
                     val citationPath = workspacePath.getOrElse(filename)
                     val annotated = PageAttribution.annotate(markdown, citationPath).getOrElse(markdown)
@@ -201,7 +263,9 @@ object RemoteDocumentIngestion
                         pageCount     = pageCount,
                         conversion    = conversion,
                         format        = format,
-                        workspacePath = workspacePath
+                        workspacePath = workspacePath,
+                        detectedType  = detectedType,
+                        maxDimension  = maxDimension
                     ))
             }
         }
@@ -233,10 +297,10 @@ object RemoteDocumentIngestion
      *  @param message  Underlying diagnostic.
      *  @return         Safe message.
      */
-    private def errorMessage(kind: DocumentIngestionErrorKind, message: String): String =
+    private def errorMessage(kind: DocumentIngestionErrorKind, message: String, format: DocumentFormat): String =
         kind match
         {
-            case DocumentIngestionErrorKind.VisionUnavailable =>
+            case DocumentIngestionErrorKind.VisionUnavailable if format == DocumentFormat.PDF =>
                 message + " Enable PDF text fallback for PDFs if a lower-fidelity text layer is acceptable."
             case _ => message
         }
@@ -252,22 +316,25 @@ object RemoteDocumentIngestion
         if (path.endsWith(".pdf")) Some(DocumentFormat.PDF)
         else if (path.endsWith(".docx")) Some(DocumentFormat.DOCX)
         else if (path.endsWith(".pptx")) Some(DocumentFormat.PPTX)
+        else if (ImageNormalizer.hasImageExtension(path)) Some(DocumentFormat.IMAGE)
         else None
     }
 
     /**
      *  Builds a safe local filename from a remote URL.
      *  @param url     Final URL.
-     *  @param format  Detected format.
-     *  @return        Sanitized filename with the correct extension.
+     *  @param format       Detected format.
+     *  @param contentType  Response content type used for image extension selection.
+     *  @return             Sanitized filename with the correct extension.
      */
-    private def safeFilename(url: URI, format: DocumentFormat): String =
+    private def safeFilename(url: URI, format: DocumentFormat, contentType: String): String =
     {
         val extension = format match
         {
-            case DocumentFormat.PDF  => ".pdf"
-            case DocumentFormat.DOCX => ".docx"
-            case DocumentFormat.PPTX => ".pptx"
+            case DocumentFormat.PDF   => ".pdf"
+            case DocumentFormat.DOCX  => ".docx"
+            case DocumentFormat.PPTX  => ".pptx"
+            case DocumentFormat.IMAGE => "." + imageExtension(url, contentType)
         }
         val raw = Option(url.getPath).getOrElse("")
             .split('/').lastOption.getOrElse("")
@@ -280,6 +347,19 @@ object RemoteDocumentIngestion
     }
 
     /**
+     *  Chooses the most accurate image extension from the response media type,
+     *  falling back to the URL extension when the server omits or genericizes it.
+     *  @param url          Final response URL.
+     *  @param contentType  Response content type.
+     *  @return             Image extension without a dot.
+     */
+    private def imageExtension(url: URI, contentType: String): String =
+        ImageNormalizer.extensionForMime(contentType).getOrElse {
+            val path = Option(url.getPath).getOrElse("").toLowerCase(java.util.Locale.ROOT)
+            ImageNormalizer.ImageExtensions.find(ext => path.endsWith("." + ext)).getOrElse("png")
+        }
+
+    /**
      *  Avoids overwriting a different file with the same name.
      *  @param candidate  Preferred path.
      *  @param bytes      Incoming bytes.
@@ -287,8 +367,10 @@ object RemoteDocumentIngestion
      */
     private def uniquePath(candidate: Path, bytes: Array[Byte]): Path =
     {
-        if (!Files.exists(candidate)) candidate
-        else if (java.util.Arrays.equals(Files.readAllBytes(candidate), bytes)) candidate
+        val exists  = Files.exists(candidate)
+        val symlink = Files.isSymbolicLink(candidate)
+        if (!exists && !symlink) candidate
+        else if (!symlink && java.util.Arrays.equals(Files.readAllBytes(candidate), bytes)) candidate
         else
         {
             val name = candidate.getFileName.toString
@@ -346,7 +428,7 @@ object RemoteDocumentIngestion
      *  @return        `page` or `slide`.
      */
     private def unitName(format: DocumentFormat): String =
-        if (format == DocumentFormat.PPTX) "slide" else "page"
+        if (format == DocumentFormat.PPTX) "slide" else if (format == DocumentFormat.IMAGE) "image" else "page"
 
     /**
      *  Deletes a temporary directory recursively.

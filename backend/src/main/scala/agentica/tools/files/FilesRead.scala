@@ -1,6 +1,6 @@
 package agentica.tools.files
 
-import agentica.doc.{DocumentProvenance, PageAttribution}
+import agentica.doc.{DocumentProvenance, ImageNormalizer, PageAttribution}
 import agentica.shell.{PathSandbox, ScratchEntry, ScratchProvenance}
 import agentica.tools.{ArgError, ArgSpec, CommandSchema, ErrorCode, ExecutionContext, FilesError, ToolBody, ToolResult, ToolStatus, UntrustedContent}
 import agentica.tools.Tool
@@ -121,25 +121,43 @@ object FilesRead extends Tool[FilesReadInput, FilesReadOutput]
             case Left(_) =>
                 FilesReadOutput("", 0, 0, false, input.path.toString, 0, Some(FilesError.PathEscaped))
             case Right(rawResolved) =>
-                // If the path points to a document file (.pdf/.docx/.pptx) and a sibling .md
+                // If the path points to a convertible document/image file and a sibling .md
                 // exists (produced by the read_*_to_markdown tools), read the .md instead.
+                // Images fail closed on stale or unusable siblings: the raw binary is not
+                // readable text, so serving an artifact that no longer represents it is worse
+                // than asking for regeneration.
                 val isDoc = Files.exists(rawResolved) && Files.isRegularFile(rawResolved) &&
-                    DocumentProvenance.isOfficeDocument(rawResolved)
+                    DocumentProvenance.isConvertibleDocument(rawResolved)
+                val isImage = isDoc && ImageNormalizer.hasImageExtension(rawResolved.getFileName.toString)
                 val mdSibling = if (isDoc) DocumentProvenance.markdownSiblingFor(rawResolved).filter(Files.exists(_)) else None
-                val resolved  = mdSibling.getOrElse(rawResolved)
-                val citationPath =
-                    if (isDoc)
-                        mdSibling.flatMap { md =>
-                            DocumentProvenance.uniqueSourceForMarkdown(md)
-                                .filter(source => source.toAbsolutePath.normalize() == rawResolved.toAbsolutePath.normalize())
-                                .filter(source => DocumentProvenance.isUsableConversionFor(md, source))
-                                .map(_ => workspaceRelative(rootPath, rawResolved))
-                        }
-                    else DocumentProvenance.uniqueSourceForMarkdown(rawResolved)
-                        .filter(source => DocumentProvenance.isUsableConversionFor(rawResolved, source))
-                        .map(source => workspaceRelative(rootPath, source))
-                val sourcePath = workspaceRelative(rootPath, resolved)
-                readFromDisk(input, ctx, resolved, sourcePath, citationPath)
+                val usableMdSibling = mdSibling.filter(md => DocumentProvenance.isUsableConversionFor(md, rawResolved))
+                if (isImage && mdSibling.isDefined && usableMdSibling.isEmpty)
+                {
+                    val relative = workspaceRelative(rootPath, rawResolved)
+                    FilesReadOutput("", 0, 0, false, relative, 0, Some(FilesError.IoError(
+                        s"Markdown sibling for $relative is stale, malformed, or a failed conversion. " +
+                            s"Regenerate it with files_read_image_to_markdown path=\"$relative\"."
+                    )))
+                }
+                else
+                {
+                    val resolved =
+                        if (isImage) usableMdSibling.getOrElse(rawResolved)
+                        else mdSibling.getOrElse(rawResolved)
+                    val citationPath =
+                        if (isDoc)
+                            mdSibling.flatMap { md =>
+                                DocumentProvenance.uniqueSourceForMarkdown(md)
+                                    .filter(source => source.toAbsolutePath.normalize() == rawResolved.toAbsolutePath.normalize())
+                                    .filter(source => DocumentProvenance.isUsableConversionFor(md, source))
+                                    .map(_ => workspaceRelative(rootPath, rawResolved))
+                            }
+                        else DocumentProvenance.uniqueSourceForMarkdown(rawResolved)
+                            .filter(source => DocumentProvenance.isUsableConversionFor(rawResolved, source))
+                            .map(source => workspaceRelative(rootPath, source))
+                    val sourcePath = workspaceRelative(rootPath, resolved)
+                    readFromDisk(input, ctx, resolved, sourcePath, citationPath)
+                }
         }
     }
 
