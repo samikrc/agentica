@@ -76,6 +76,16 @@
             </exclusions>
         </dependency>
 
+        <!-- TwelveMonkeys ImageIO WebP plugin: JDK ImageIO does not decode WebP;
+             registered through the standard ImageIO SPI for image transcription. -->
+        <!-- Source: https://mvnrepository.com/artifact/com.twelvemonkeys.imageio/imageio-webp -->
+        <dependency>
+            <groupId>com.twelvemonkeys.imageio</groupId>
+            <artifactId>imageio-webp</artifactId>
+            <version>3.13.1</version>
+            <scope>compile</scope>
+        </dependency>
+
         <!-- Apache PDFBox: PDF page rendering (Stage B) + font registration (Stage A) -->
         <!-- Source: https://mvnrepository.com/artifact/org.apache.pdfbox/pdfbox -->
         <dependency>

@@ -38,6 +38,19 @@ class WebContentExtractorTest extends AnyFunSuite
         assert(extracted.text == "beforeafterdone")
     }
 
+    test("image bytes are not decoded as text") {
+        val response = WebFetchResponse(
+            finalUrl    = URI.create("https://example.com/image.png"),
+            statusCode  = 200,
+            contentType = "image/png",
+            body        = Array[Byte](0x89.toByte, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
+        )
+        val result = WebContentExtractor.extract(response)
+
+        assert(result.isLeft)
+        assert(result.left.toOption.get.message.contains("vision transcription"))
+    }
+
     /**
      *  Runs extraction for one synthetic response.
      *  @param body         Response body.

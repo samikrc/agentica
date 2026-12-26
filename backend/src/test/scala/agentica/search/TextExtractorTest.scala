@@ -36,8 +36,9 @@ class TextExtractorTest extends AnyFunSuite
         assert(TextExtractor.extensionOf(Paths.get("noext")) == "")
         assert(TextExtractor.isSupported(Paths.get("a.md")))
         assert(TextExtractor.isSupported(Paths.get("a.pdf")))
-        assert(!TextExtractor.isSupported(Paths.get("a.png")))
+        assert(TextExtractor.isSupported(Paths.get("a.png")))
         assert(TextExtractor.isDocument(Paths.get("a.docx")))
+        assert(TextExtractor.isDocument(Paths.get("a.png")))
         assert(!TextExtractor.isDocument(Paths.get("a.md")))
         assert(TextExtractor.isSkippedDir("node_modules"))
         assert(TextExtractor.isSkippedDir("doc_debug"))
@@ -67,11 +68,12 @@ class TextExtractorTest extends AnyFunSuite
             Files.write(bin, Array[Byte](0, 1, 2))
             assert(TextExtractor.extract(bin).isEmpty)
 
-            // JPEG-like content: invalid UTF-8 even without NUL bytes, rejected at decode.
+            // Images are convertible documents but intentionally have no local text layer;
+            // their converted .md sibling is the searchable representation.
             val jpg = dir.resolve("image.jpg")
             Files.write(jpg, Array[Byte](0xFF.toByte, 0xD8.toByte, 0xFF.toByte, 0xE0.toByte,
                 0xC0.toByte, 0xFE.toByte, 0x80.toByte, 0x90.toByte))
-            assert(TextExtractor.extract(jpg).isEmpty)
+            assert(TextExtractor.extract(jpg).contains(""))
         }
     }
 

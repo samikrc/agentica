@@ -1,5 +1,6 @@
 package agentica.search
 
+import agentica.doc.PageVisionTranscriber
 import org.scalatest.BeforeAndAfterEach
 import org.scalatest.funsuite.AnyFunSuite
 import java.nio.charset.StandardCharsets
@@ -143,6 +144,20 @@ class WorkspaceIndexerTest extends AnyFunSuite with BeforeAndAfterEach
         assert(index.countMatches(scope, "converted") == 1)
         // The PDF text layer must not contribute chunks once superseded.
         assert(index.meta(pdfKey).exists(_.chunkCount == 0))
+    }
+
+    test("converted sibling supersedes a binary image source") {
+        Files.write(ws.resolve("note.png"), Array[Byte](0x89.toByte, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a))
+        write("note.md", PageVisionTranscriber.joinPages(List("converted handwritten note token")))
+
+        indexer.refresh(ws, None)
+
+        val rootId = ws.toAbsolutePath.normalize().toString
+        val imageKey = SourceKey(IndexKind.Workspace, rootId, None, None, "note.png")
+
+        assert(index.resolveAlias(imageKey).contains("note.md"))
+        assert(index.countMatches(scope, "handwritten") == 1)
+        assert(index.meta(imageKey).exists(_.chunkCount == 0))
     }
 
     test("budget exhaustion reports pending work as partial") {

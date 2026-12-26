@@ -1,6 +1,7 @@
 package agentica.tools.web
 
 import agentica.agent.AgentEvent
+import agentica.doc.ImageTranscription
 import agentica.llm.{LLMProvider, LLMResponse, ToolSpec, VisionResult}
 import agentica.permissions.{GrantDecision, PermissionCoordinator, PermissionTargetKind, ScopeStore}
 import agentica.session.{MemoryStore, Message, Session}
@@ -61,7 +62,12 @@ class WebFetchTest extends AnyFunSuite
         override val supportsVision: Boolean = true
 
         override def completeVision(base64Image: String, prompt: String): VisionResult =
-            VisionResult("## Stub page\n\n" + "transcribed content ".repeat(8), Some(10), Some(5), 2L, Some("stop"))
+        {
+            val text =
+                if (prompt == ImageTranscription.ClassifierPrompt) "printed"
+                else "## Stub page\n\n" + "transcribed content ".repeat(8)
+            VisionResult(text, Some(10), Some(5), 2L, Some("stop"))
+        }
 
         /** Throws because chat completions are not used by this vision-focused test double. */
         def streamChatCompletions(messages: List[Message], onToken: String => Unit,
@@ -456,6 +462,49 @@ class WebFetchTest extends AnyFunSuite
         finally deleteRecursively(workspace)
     }
 
+    test("workspace image downloads transcribe to untrusted Markdown sidecars") {
+        val workspace = Files.createTempDirectory("webfetch-image")
+        try
+        {
+            val client = new FakeClient(Right(WebFetchResponse(
+                finalUrl    = URI.create("https://example.com/note.png"),
+                statusCode  = 200,
+                contentType = "image/png",
+                body        = tinyPngBytes
+            )))
+            val tool = new WebFetch(client)
+            val (context, _) = ctx(ListBuffer.empty, workspace.toString, new StubVisionProvider())
+            val input = tool.validate(Map("url" -> "https://example.com/note.png")).toOption.get
+            val output = tool.execute(input, context)
+            val result = tool.render(output, context)
+
+            assert(result.status == ToolStatus.Ok, s"unexpected image fetch failure: ${output.error}")
+            assert(output.citationPath.contains("downloads/note.png"))
+            assert(output.detectedType.contains("printed"))
+            assert(output.maxDimension.contains(1200))
+            assert(output.content.startsWith(UntrustedContent.Marker))
+            assert(output.content.contains("[Page 1"))
+            assert(result.metadata.get("detected_type").contains("printed"))
+            assert(result.metadata.get("max_dimension").contains("1200"))
+            assert(result.metadata.get(UntrustedContent.MetadataKey).contains("true"))
+            result.body match
+            {
+                case Some(agentica.tools.ToolBody.Inline(text)) => assert(text.startsWith(UntrustedContent.Marker))
+                case other => fail(s"Expected inline marked image transcription, got $other")
+            }
+
+            val image = workspace.resolve("downloads/note.png")
+            val markdown = workspace.resolve("downloads/note.md")
+            assert(Files.exists(image))
+            assert(Files.exists(markdown))
+            assert(Files.exists(workspace.resolve("downloads/.note.md.meta.json")))
+            assert(Files.readString(markdown).startsWith("<!-- page 1 -->"))
+            assert(agentica.doc.DocumentProvenance.isUntrusted(markdown))
+            assert(tool.permissionTarget(input, context).exists(_.grantKey == "downloads"))
+        }
+        finally deleteRecursively(workspace)
+    }
+
     test("extensionless document URLs stay ephemeral even with a workspace") {
         val workspace = Files.createTempDirectory("webfetch-ephemeral")
         try
@@ -632,6 +681,11 @@ class WebFetchTest extends AnyFunSuite
         }
         finally server.stop(0)
     }
+
+    /** One-pixel PNG used for image-ingestion routing tests. */
+    private val tinyPngBytes: Array[Byte] = java.util.Base64.getDecoder.decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    )
 
     /**
      *  Deletes a temporary directory recursively.

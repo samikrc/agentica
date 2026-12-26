@@ -366,6 +366,18 @@ class FilesSearchTest extends AnyFunSuite with BeforeAndAfterEach
             s"only the target file should have been indexed, got ${rows.map(_.key.sourcePath)}")
     }
 
+    test("path-scoped image search redirects to a usable converted Markdown sibling") {
+        Files.write(ws.resolve("note.png"), Array[Byte](0x89.toByte, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a))
+        write("note.md", PageVisionTranscriber.joinPages(List("needle handwritten note text")))
+        val ctx = mkCtx(SessionScratchpad())
+
+        val out = FilesSearch.execute(input("query" -> "needle", "path" -> "note.png"), ctx)
+
+        assert(out.hits.nonEmpty, "path-scoped image search must search the converted Markdown sibling")
+        assert(out.hits.exists(_.sourcePath == "note.png"),
+            s"image conversion hits must canonicalize to the source image, got ${out.hits.map(_.sourcePath)}")
+    }
+
     test("unextractable markdown sibling does not supersede an office document") {
         Files.copy(getClass.getResourceAsStream("/eval/sample.docx"), ws.resolve("sample.docx"))
         Files.write(ws.resolve("sample.md"), Array[Byte](0, 1, 2))

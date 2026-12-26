@@ -16,7 +16,7 @@ case class ExtractedWebContent(title: String, text: String)
 
 /**
  *  Converts fetched HTML, text, JSON, or XML bytes into readable text.
- *  PDF/DOCX/PPTX responses are routed through `RemoteDocumentIngestion`.
+ *  PDF/DOCX/PPTX/image responses are routed through `RemoteDocumentIngestion`.
  */
 object WebContentExtractor
 {
@@ -45,6 +45,8 @@ object WebContentExtractor
         {
             mediaType(response.contentType) match
             {
+                case value if value.startsWith("image/") =>
+                    Left(WebFetchFailure("Image responses require vision transcription and cannot be decoded as text"))
                 case "text/html" | "application/xhtml+xml" =>
                     val html = new String(response.body, charsetFor(response.contentType))
                     val document = Jsoup.parse(html, response.finalUrl.toString)

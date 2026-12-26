@@ -456,21 +456,18 @@ object FilesSearch extends Tool[FilesSearchInput, FilesSearchOutput]
      */
     private def redirectedMarkdown(path: Path): Path =
     {
-        val lower = path.getFileName.toString.toLowerCase
-        val isDoc = Files.isRegularFile(path) &&
-            (lower.endsWith(".pdf") || lower.endsWith(".docx") || lower.endsWith(".pptx"))
+        val isDoc = Files.isRegularFile(path) && DocumentProvenance.isConvertibleDocument(path)
         if (!isDoc) return path
-        val name = path.getFileName.toString
-        val md   = name.substring(0, name.lastIndexOf('.')) + ".md"
-        val mdPath = path.getParent.resolve(md)
-        val usable = try
-            Files.isRegularFile(mdPath) &&
-                DocumentProvenance.isUsableConversionFor(mdPath, path)
-        catch
-        {
-            case NonFatal(_) => false
+        val usableMarkdown = DocumentProvenance.markdownSiblingFor(path).filter { mdPath =>
+            try
+                Files.isRegularFile(mdPath) &&
+                    DocumentProvenance.isUsableConversionFor(mdPath, path)
+            catch
+            {
+                case NonFatal(_) => false
+            }
         }
-        if (usable) mdPath else path
+        usableMarkdown.getOrElse(path)
     }
 
     // ── Stored scope ─────────────────────────────────────────────────────────

@@ -14,7 +14,7 @@ import agentica.skills.{ClasspathSkillSource, FilesystemSkillSource, SkillStore}
 import agentica.doc.{DocFontLoader, DocToolDetector}
 import agentica.tools.deps.DepsCheck
 import agentica.tools.audio.{DocsTranscribeAudio, MediaTranscribeYoutube}
-import agentica.tools.files.{FilesList, FilesRead, FilesReadDOCXToMarkdown, FilesReadPDFToMarkdown, FilesReadPPTXToMarkdown, FilesSearch, FilesStat, FilesWrite}
+import agentica.tools.files.{FilesList, FilesRead, FilesReadDOCXToMarkdown, FilesReadImageToMarkdown, FilesReadPDFToMarkdown, FilesReadPPTXToMarkdown, FilesSearch, FilesStat, FilesWrite}
 import agentica.tools.memory.{MemoryGet, MemoryList, MemorySet}
 import agentica.tools.skills.{SkillsList, SkillsRead}
 import agentica.tools.web.{WebFetch, WebSearch}
@@ -181,6 +181,7 @@ object BackendServer extends cask.Main
     commandRegistry.register(FilesReadPDFToMarkdown)
     commandRegistry.register(FilesReadDOCXToMarkdown)
     commandRegistry.register(FilesReadPPTXToMarkdown)
+    commandRegistry.register(FilesReadImageToMarkdown)
     commandRegistry.register(new DocsTranscribeAudio())
     commandRegistry.register(new MediaTranscribeYoutube())
     commandRegistry.register(new WebSearch())
