@@ -430,14 +430,18 @@ object EvalConfig
 /**
  *  One question/answer pair for a document evaluation.
  *
- *  @param question         The question to ask the agent.
- *  @param referenceAnswer  The ground-truth answer from the document.
- *  @param category         "direct" or "rephrase" (used for grouping reports).
+ *  @param question           The question to ask the agent.
+ *  @param referenceAnswer    The ground-truth answer from the document, including any inline citation.
+ *  @param category           "direct" or "rephrase" (used for grouping reports).
+ *  @param referenceCitations Canonical expected citation strings from the eval question set.
+ *  @param id                 Stable question identifier from the eval question set.
  */
 case class EvalQuestion(
-    question:        String,
-    referenceAnswer: String,
-    category:        String = "direct"
+    question:           String,
+    referenceAnswer:    String,
+    category:           String = "direct",
+    referenceCitations: List[String] = Nil,
+    id:                 String = ""
 )
 
 /**
@@ -543,14 +547,44 @@ object JudgeVerdict
 }
 
 /**
- *  Parsed judge response, including optional item-level counts for list-style questions.
+ *  Parsed judge response, including optional item-level counts for list-style questions
+ *  and the separate citation verdict when reference citations are supplied.
+ *
+ *  @param verdict           Factual verdict.
+ *  @param rationale         Factual rationale.
+ *  @param correctItems      Number of reference items present in the prediction.
+ *  @param referenceItems    Number of distinct reference items.
+ *  @param hallucinatedItems Number of substantive unsupported or contradicted items.
+ *  @param citationVerdict   Citation verdict, when citation judging was requested.
+ *  @param citationRationale Citation rationale, when citation judging was requested.
  */
 case class JudgeResult(
-    verdict:          Option[JudgeVerdict],
-    rationale:        String,
-    correctItems:     Option[Int] = None,
-    referenceItems:   Option[Int] = None,
-    hallucinatedItems: Option[Int] = None
+    verdict:           Option[JudgeVerdict],
+    rationale:         String,
+    correctItems:      Option[Int] = None,
+    referenceItems:    Option[Int] = None,
+    hallucinatedItems: Option[Int] = None,
+    citationVerdict:   Option[JudgeVerdict] = None,
+    citationRationale: Option[String] = None
+)
+
+/**
+ *  Complete outcome of one LLM judge call, including separate factual and citation results.
+ *
+ *  @param verdict           Factual verdict, if parsed.
+ *  @param rationale         Factual rationale.
+ *  @param citationVerdict   Citation verdict, if citation judging was requested and parsed.
+ *  @param citationRationale Citation rationale, if citation judging was requested and parsed.
+ *  @param status            Judge call status.
+ *  @param attempts          Number of judge attempts made.
+ */
+case class JudgeOutcome(
+    verdict:           Option[JudgeVerdict],
+    rationale:         String,
+    citationVerdict:   Option[JudgeVerdict],
+    citationRationale: Option[String],
+    status:            JudgeStatus,
+    attempts:          Int
 )
 
 /**
@@ -597,15 +631,21 @@ case class ToolCall(call: String, iteration: Int)
  *  @param toolCalls        Ordered list of tool calls issued by the agent, each tagged with its
  *                          agent-loop iteration. Calls sharing the same iteration were batched
  *                          in a single LLM response.
- *  @param judgeScore       Numeric score from 0.0 to 1.0; meaningless unless [[judgeStatus]] is [[JudgeStatus.Judged]].
- *  @param judgeRationale   Short rationale produced by the judge LLM.
- *  @param toolCounts       Map of tool name -> number of calls while answering this question.
- *  @param status           Outcome of the QA agent turn.
- *  @param judgeStatus      Outcome of the judging step for this answer.
- *  @param judgeVerdict     Categorical verdict when [[judgeStatus]] is [[JudgeStatus.Judged]].
- *  @param attempts         Number of QA attempts made for this question (1 or 2 after a timeout retry).
- *  @param judgeAttempts    Number of judge attempts made for this answer (1 or 2 after a judge-error retry).
- *  @param uncited          Whether citation verification exhausted retries and completed fail-open.
+ *  @param judgeScore         Factual score from 0.0 to 1.0; meaningless unless [[judgeStatus]] is [[JudgeStatus.Judged]].
+ *  @param judgeRationale     Short factual rationale produced by the judge LLM.
+ *  @param toolCounts         Map of tool name -> number of calls while answering this question.
+ *  @param status             Outcome of the QA agent turn.
+ *  @param judgeStatus        Outcome of the judging step for this answer.
+ *  @param judgeVerdict       Categorical factual verdict when [[judgeStatus]] is [[JudgeStatus.Judged]].
+ *  @param attempts           Number of QA attempts made for this question (1 or 2 after a timeout retry).
+ *  @param judgeAttempts      Number of judge attempts made for this answer (1 or 2 after a judge-error retry).
+ *  @param uncited            Whether citation verification exhausted retries and completed fail-open.
+ *  @param referenceCitations Expected canonical citations from the eval question set.
+ *  @param citedCitations     Canonical citations extracted from the predicted answer.
+ *  @param citationScore      Citation score from 0.0 to 1.0; meaningful when [[citationVerdict]] is defined.
+ *  @param citationRationale  Short citation rationale produced by the judge LLM.
+ *  @param citationVerdict    Categorical citation verdict when citation judging was performed.
+ *  @param id                 Stable question identifier from the eval question set.
  */
 case class AnswerResult(
     question:         String,
@@ -624,7 +664,13 @@ case class AnswerResult(
     judgeAttempts:    Int,
     allAttemptToolCounts: Map[String, Int] = Map.empty,
     llmUsage:             Option[ujson.Value] = None,
-    uncited:              Boolean = false
+    uncited:              Boolean = false,
+    referenceCitations:   List[String] = Nil,
+    citedCitations:       List[String] = Nil,
+    citationScore:        Double = 0.0,
+    citationRationale:    String = "",
+    citationVerdict:      Option[JudgeVerdict] = None,
+    id:                   String = ""
 )
 
 /**
@@ -1432,27 +1478,31 @@ object EvalHarness
     /**
      *  Judge a predicted answer against a reference answer using the given LLM.
      *
-     *  The judge is instructed to return only a JSON object:
-     *    {"score": 0.9, "rationale": "..."}
+     *  The judge returns a factual verdict/rationale and, when `referenceCitations`
+     *  is non-empty, a separate citation verdict/rationale. Citation judging is
+     *  independent of factual judging so citation errors do not silently change
+     *  factual scores.
      *
      *  @param question           Original question.
-     *  @param referenceAnswer    Ground-truth answer.
+     *  @param referenceAnswer    Ground-truth answer, including inline citation when present.
      *  @param predictedAnswer    Agent-predicted answer.
      *  @param judgeProvider      LLM provider used as the judge.
      *  @param timeoutMs          Maximum time to wait for the judge.
      *  @param evidence           Optional source-document text for grounded judging; when present,
      *                            document-supported additions count as verified and the prompt
      *                            includes the evidence as clearly delimited data.
-     *  @return                   Tuple of (verdict if any, rationale, judge status).
+     *  @param referenceCitations Expected canonical citations from the eval question set.
+     *  @return                   [[JudgeOutcome]] containing factual and citation results.
      */
     def judgeAnswer(
-        question:        String,
-        referenceAnswer: String,
-        predictedAnswer: String,
-        judgeProvider:   LLMProvider,
-        timeoutMs:       Long = 60000L,
-        evidence:        Option[String] = None
-    ): (Option[JudgeVerdict], String, JudgeStatus, Int) =
+        question:           String,
+        referenceAnswer:    String,
+        predictedAnswer:    String,
+        judgeProvider:      LLMProvider,
+        timeoutMs:          Long = 60000L,
+        evidence:           Option[String] = None,
+        referenceCitations: List[String] = Nil
+    ): JudgeOutcome =
     {
         val evidenceRules = evidence match
         {
@@ -1474,6 +1524,39 @@ object EvalHarness
                    |""".stripMargin
             case None => ""
         }
+        val citationRules =
+            if (referenceCitations.nonEmpty)
+                s"""Citation correctness rubric (evaluate separately from factual correctness):
+                   |Compare the citations inside Predicted Answer with the Reference Citations list.
+                   |A citation matches when the document filename matches and its page or page range covers
+                   |a required page. A page range that includes every required page is acceptable.
+                   |Additional citations to other pages or documents are allowed and must NOT lower the verdict.
+                   |citation_verdict must be exactly one of:
+                   |- "correct": every Reference Citation is covered by a matching citation in the predicted answer.
+                   |  Extra citations to other pages or documents are allowed; they do not make the verdict partial or wrong.
+                   |- "partial": the correct document is cited, but one or more required Reference Citations/pages are missing.
+                   |- "wrong": no citation, wrong document, or none of the required Reference Citations/pages are cited.
+                   |A `.md` conversion filename does not match the canonical `.pdf`/`.docx`/`.pptx` document citation.
+                   |Judge citation correctness ONLY by whether every Reference Citation is present in the predicted answer.
+                   |Do not judge whether extra cited pages support the answer; do not change citation_verdict because the
+                   |factual answer is wrong. Do not change the factual verdict because of citation correctness.
+                   |""".stripMargin
+            else ""
+        val citationBlock =
+            if (referenceCitations.nonEmpty)
+                s"""Reference Citations:
+                   |${referenceCitations.map(c => s"- $c").mkString("\n")}
+                   |""".stripMargin
+            else ""
+        val citationFormat =
+            if (referenceCitations.nonEmpty)
+                ", \"citation_verdict\": \"partial\", \"citation_rationale\": \"Brief citation explanation\""
+            else ""
+        val citationFieldNote =
+            if (referenceCitations.nonEmpty)
+                "Set citation_verdict and citation_rationale using the citation rubric above."
+            else
+                "When no Reference Citations are provided, set citation_verdict and citation_rationale to null."
         // The rubric, evidence rules, document evidence, and output contract are identical
         // for every question about one document, so they belong in the system message: the
         // shared prefix then stays stable for server-side prompt caching, and only the
@@ -1481,6 +1564,7 @@ object EvalHarness
         val rubric =
             s"""You are an expert evaluator. Compare the predicted answer to the reference answer for the given question.
                |Judge factual correctness and completeness by meaning, not exact wording.
+               |Ignore inline citation formatting and page numbers when judging factual correctness.
                |Require the essential facts needed to answer the question, not incidental reference context.
                |The reference is not exhaustive: absence alone does not prove an additional claim false.
                |Do not credit unverified additions. A substantive unsupported assertion makes an otherwise
@@ -1503,10 +1587,11 @@ object EvalHarness
                |and no factual contradiction is introduced, treat it as correct. Only penalize when the predicted
                |term changes the meaning, not merely the wording.
                |
+               |$citationRules
                |$evidenceRules
                |$evidenceBlock
                |Return ONLY a JSON object in this exact format:
-               |{"verdict": "partial", "rationale": "Brief explanation", "correct_items": 0, "reference_items": 0, "hallucinated_items": 0}
+               |{"verdict": "partial", "rationale": "Brief explanation", "correct_items": 0, "reference_items": 0, "hallucinated_items": 0$citationFormat}
                |
                |The "verdict" field must be exactly one of:
                |- "correct": all essential facts satisfied, with no substantive unsupported or contradictory claims
@@ -1515,11 +1600,13 @@ object EvalHarness
                |In the rationale, identify specific missing required facts and contradictions; do not invent omissions or evidence.
                |
                |For non-list answers, set correct_items, reference_items, and hallucinated_items to 0.
+               |$citationFieldNote
                |""".stripMargin
 
         val prompt =
             s"""Question: $question
                |Reference Answer: $referenceAnswer
+               |$citationBlock
                |Predicted Answer: $predictedAnswer
                |""".stripMargin
 
@@ -1538,17 +1625,20 @@ object EvalHarness
             timestamp = ""
         )
 
+        val requireCitation = referenceCitations.nonEmpty
         var attempt = 1
-        var result  = judgeAttempt(systemMsg, userMsg, judgeProvider, timeoutMs, attempt)
-        while (result._3 == JudgeStatus.JudgeError && attempt < JudgeMaxAttempts)
+        var (result, status) = judgeAttempt(systemMsg, userMsg, judgeProvider, timeoutMs, attempt, requireCitation)
+        while (status == JudgeStatus.JudgeError && attempt < JudgeMaxAttempts)
         {
             val delayMs = pickRetryDelay(None, JudgeRetryMinMs, JudgeRetryJitterMs)
-            log(s"Judge attempt $attempt failed (${result._2}); retrying in ${delayMs}ms")
+            log(s"Judge attempt $attempt failed (${result.rationale}); retrying in ${delayMs}ms")
             Thread.sleep(delayMs)
             attempt += 1
-            result = judgeAttempt(systemMsg, userMsg, judgeProvider, timeoutMs, attempt)
+            val next = judgeAttempt(systemMsg, userMsg, judgeProvider, timeoutMs, attempt, requireCitation)
+            result = next._1
+            status = next._2
         }
-        (result._1, result._2, result._3, attempt)
+        JudgeOutcome(result.verdict, result.rationale, result.citationVerdict, result.citationRationale, status, attempt)
     }
 
     /** Total judge attempts per answer; a retry absorbs transient engine/protocol errors. */
@@ -1580,20 +1670,22 @@ object EvalHarness
      *  (retryable by the caller); timeouts map to [[JudgeStatus.JudgeTimeout]]
      *  and are not retried because a hung endpoint is likely to hang again.
      *
-     *  @param systemMsg     Judge system prompt message.
-     *  @param userMsg       Judge user prompt message.
-     *  @param judgeProvider LLM provider used as the judge.
-     *  @param timeoutMs     Maximum time to wait for this attempt.
-     *  @param attempt       1-based attempt number for logging.
-     *  @return              Tuple of (verdict if any, rationale, judge status).
+     *  @param systemMsg       Judge system prompt message.
+     *  @param userMsg         Judge user prompt message.
+     *  @param judgeProvider   LLM provider used as the judge.
+     *  @param timeoutMs       Maximum time to wait for this attempt.
+     *  @param attempt         1-based attempt number for logging.
+     *  @param requireCitation Whether a citation verdict is required for success.
+     *  @return                Parsed judge result and call status.
      */
     private def judgeAttempt(
-        systemMsg:     Message,
-        userMsg:       Message,
-        judgeProvider: LLMProvider,
-        timeoutMs:     Long,
-        attempt:       Int
-    ): (Option[JudgeVerdict], String, JudgeStatus) =
+        systemMsg:       Message,
+        userMsg:         Message,
+        judgeProvider:   LLMProvider,
+        timeoutMs:       Long,
+        attempt:         Int,
+        requireCitation: Boolean
+    ): (JudgeResult, JudgeStatus) =
     {
         log(s"Judge call start attempt=$attempt timeout=${timeoutMs}ms")
         val t0 = System.currentTimeMillis()
@@ -1616,29 +1708,39 @@ object EvalHarness
         {
             val responseText = future.get(timeoutMs, TimeUnit.MILLISECONDS)
             log(s"Judge call complete attempt=$attempt elapsed=${System.currentTimeMillis() - t0}ms")
-            val JudgeResult(verdict, rationale, correctItems, referenceItems, hallucinatedItems) = parseJudgeResponse(responseText)
-            val (finalVerdict, finalRationale) = applyItemRubric(verdict, rationale, correctItems, referenceItems, hallucinatedItems)
-            (finalVerdict, finalRationale, if (finalVerdict.isDefined) JudgeStatus.Judged else JudgeStatus.JudgeError)
+            val parsed = parseJudgeResponse(responseText)
+            val (finalVerdict, finalRationale) =
+                applyItemRubric(parsed.verdict, parsed.rationale, parsed.correctItems, parsed.referenceItems, parsed.hallucinatedItems)
+            val finalized = parsed.copy(verdict = finalVerdict, rationale = finalRationale)
+            val citationReady = !requireCitation || finalized.citationVerdict.isDefined
+            val status =
+                if (finalized.verdict.isDefined && citationReady) JudgeStatus.Judged
+                else JudgeStatus.JudgeError
+            val withCitationDiagnostic =
+                if (finalized.verdict.isDefined && !citationReady)
+                    finalized.copy(citationRationale = Some(finalized.citationRationale.getOrElse("Judge response omitted citation_verdict")))
+                else finalized
+            (withCitationDiagnostic, status)
         }
         catch
         {
             case NonFatal(t) if isTimeoutCause(t) =>
                 log(s"Judge call TIMEOUT after ${timeoutMs}ms; cancelling worker")
                 future.cancel(true)
-                (None, "Judge call timed out", JudgeStatus.JudgeTimeout)
+                (JudgeResult(None, "Judge call timed out"), JudgeStatus.JudgeTimeout)
             case NonFatal(t) =>
                 log(s"Judge call ERROR attempt=$attempt ${t.getClass.getSimpleName}: ${t.getMessage}")
                 future.cancel(true)
-                (None, s"Judge error: ${t.getClass.getSimpleName}: ${t.getMessage}", JudgeStatus.JudgeError)
+                (JudgeResult(None, s"Judge error: ${t.getClass.getSimpleName}: ${t.getMessage}"), JudgeStatus.JudgeError)
         }
     }
 
     /**
      *  Parses the judge JSON response into a [[JudgeResult]].
      *  Reads the categorical `verdict` field, optional numeric `score` fallback,
-     *  and optional item-level counts (`correct_items`, `reference_items`,
-     *  `hallucinated_items`). Returns `None` verdict only when nothing usable
-     *  was returned.
+     *  optional item-level counts (`correct_items`, `reference_items`,
+     *  `hallucinated_items`), and the separate citation fields when present.
+     *  Returns `None` verdict only when nothing usable was returned.
      */
     private def parseJudgeResponse(text: String): JudgeResult =
     {
@@ -1655,6 +1757,13 @@ object EvalHarness
                         .flatMap(v => JudgeVerdict.parse(v.str))
                         .orElse(json.obj.get("score").map(s => JudgeVerdict.fromScore(s.num)))
                     val rationale = json.obj.get("rationale").map(_.str).getOrElse("No rationale provided")
+                    val citationVerdict = json.obj.get("citation_verdict")
+                        .flatMap(v => JudgeVerdict.parse(v.str))
+                        .orElse(json.obj.get("citation_score").map(s => JudgeVerdict.fromScore(s.num)))
+                    val citationRationale = json.obj.get("citation_rationale").flatMap {
+                        case ujson.Str(s) => Some(s)
+                        case _            => None
+                    }
                     def intOpt(key: String): Option[Int] =
                         json.obj.get(key).flatMap {
                             case ujson.Num(n) => Some(n.toInt)
@@ -1666,10 +1775,12 @@ object EvalHarness
                         case Some(v) =>
                             JudgeResult(
                                 verdict           = Some(v),
-                                rationale       = rationale,
-                                correctItems     = intOpt("correct_items"),
-                                referenceItems   = intOpt("reference_items"),
-                                hallucinatedItems = intOpt("hallucinated_items")
+                                rationale         = rationale,
+                                correctItems      = intOpt("correct_items"),
+                                referenceItems    = intOpt("reference_items"),
+                                hallucinatedItems = intOpt("hallucinated_items"),
+                                citationVerdict   = citationVerdict,
+                                citationRationale = citationRationale
                             )
                         case None =>
                             JudgeResult(None, s"Unrecognized judge response: $rationale")
@@ -1943,6 +2054,7 @@ object EvalHarness
     {
         val json = Arr(answers.map { a =>
             Obj(
+                "id"              -> Str(a.id),
                 "question"        -> Str(a.question),
                 "category"        -> Str(a.category),
                 "referenceAnswer" -> Str(a.referenceAnswer),
@@ -1959,7 +2071,12 @@ object EvalHarness
                 "judgeStatus"     -> Str(a.judgeStatus.label),
                 "attempts"        -> Num(a.attempts),
                 "judgeAttempts"   -> Num(a.judgeAttempts),
-                "uncited"         -> Bool(a.uncited)
+                "uncited"         -> Bool(a.uncited),
+                "referenceCitations" -> Arr(a.referenceCitations.map(Str(_))*),
+                "citedCitations"  -> Arr(a.citedCitations.map(Str(_))*),
+                "citationScore"   -> Num(a.citationScore),
+                "citationRationale" -> Str(a.citationRationale),
+                "citationVerdict" -> a.citationVerdict.map(v => Str(v.label)).getOrElse(ujson.Null)
             )
         }*)
         Files.writeString(artifactDir.resolve("questions.json"), json.render(indent = 2))
@@ -2028,6 +2145,10 @@ object EvalHarness
     {
         val judged   = answers.filter(_.judgeStatus == JudgeStatus.Judged)
         val avgScore = if (judged.isEmpty) 0.0 else judged.map(_.judgeScore).sum / judged.length
+        val citationJudged = answers.filter(_.citationVerdict.isDefined)
+        val avgCitationScore =
+            if (citationJudged.isEmpty) 0.0 else citationJudged.map(_.citationScore).sum / citationJudged.length
+        val citationEligible = answers.count(_.referenceCitations.nonEmpty)
         val totalToolCounts = answers.foldLeft(Map.empty[String, Int]) { (acc, r) =>
             r.toolCounts.foldLeft(acc) { case (m, (k, v)) => m.updated(k, m.getOrElse(k, 0) + v) }
         }
@@ -2058,6 +2179,14 @@ object EvalHarness
                 "correct" -> Num(judged.count(_.judgeVerdict.contains(JudgeVerdict.Correct))),
                 "partial" -> Num(judged.count(_.judgeVerdict.contains(JudgeVerdict.PartiallyCorrect))),
                 "wrong"   -> Num(judged.count(_.judgeVerdict.contains(JudgeVerdict.Wrong)))
+            ),
+            "averageCitationScore" -> (if (citationJudged.nonEmpty) Num(avgCitationScore) else ujson.Null),
+            "citationJudgedCount"  -> Num(citationJudged.length),
+            "citationEligibleCount" -> Num(citationEligible),
+            "citationVerdicts"     -> Obj(
+                "correct" -> Num(citationJudged.count(_.citationVerdict.contains(JudgeVerdict.Correct))),
+                "partial" -> Num(citationJudged.count(_.citationVerdict.contains(JudgeVerdict.PartiallyCorrect))),
+                "wrong"   -> Num(citationJudged.count(_.citationVerdict.contains(JudgeVerdict.Wrong)))
             ),
             "answeredCount"     -> Num(answers.count(_.status == AnswerStatus.Answered)),
             "timeoutCount"      -> Num(answers.count(_.status == AnswerStatus.Timeout)),
@@ -2347,14 +2476,23 @@ object EvalHarness
                             }
                         val judgeTimeout = judgeTimeoutMs
                         val answerResults = qaPairs.map { case (q, tr) =>
-                            val (verdict, rationale, jStatus, judgeAttempts) =
+                            val outcome =
                                 if (!bundle.judgeEnabled)
-                                    (None, "Not judged — judging disabled by configuration", JudgeStatus.Disabled, 0)
+                                    JudgeOutcome(None, "Not judged — judging disabled by configuration", None, None, JudgeStatus.Disabled, 0)
                                 else if (tr.status == AnswerStatus.Answered)
-                                    judgeAnswer(q.question, q.referenceAnswer, tr.actual, bundle.judge, judgeTimeout, judgeEvidence)
+                                    judgeAnswer(q.question, q.referenceAnswer, tr.actual, bundle.judge, judgeTimeout,
+                                        judgeEvidence, q.referenceCitations)
                                 else
-                                    (None, s"Not judged — agent turn ${tr.status.label}", JudgeStatus.Skipped, 0)
-                            println(s"    Verdict: ${verdict.map(_.label).getOrElse("n/a")} — $rationale")
+                                    JudgeOutcome(None, s"Not judged — agent turn ${tr.status.label}", None, None, JudgeStatus.Skipped, 0)
+                            val verdict          = outcome.verdict
+                            val rationale        = outcome.rationale
+                            val jStatus          = outcome.status
+                            val judgeAttempts    = outcome.attempts
+                            val citationVerdict  = outcome.citationVerdict
+                            val citationScore    = citationVerdict.map(JudgeVerdict.score).getOrElse(0.0)
+                            val citationRationale = outcome.citationRationale.getOrElse("")
+                            println(s"    Verdict: ${verdict.map(_.label).getOrElse("n/a")} — $rationale" +
+                                citationVerdict.map(v => s" | Citation: ${v.label}").getOrElse(""))
                             val score = verdict.map(JudgeVerdict.score).getOrElse(0.0)
                             val qUsage = tr.allAttempts.map(a => agent.accounting.usageForTrace(a.traceId))
                             val usageJson = ujson.Obj(
@@ -2366,7 +2504,13 @@ object EvalHarness
                             AnswerResult(q.question, q.category, q.referenceAnswer, tr.actual, tr.thoughts, tr.toolCalls, score, rationale, tr.toolCounts, tr.status, jStatus, verdict, tr.attempts, judgeAttempts,
                                 allAttemptToolCounts = tr.allAttemptToolCounts,
                                 llmUsage             = Some(usageJson),
-                                uncited              = tr.uncited)
+                                uncited              = tr.uncited,
+                                referenceCitations   = q.referenceCitations,
+                                citedCitations       = extractAnswerCitations(tr.actual),
+                                citationScore        = citationScore,
+                                citationRationale    = citationRationale,
+                                citationVerdict      = citationVerdict,
+                                id                   = q.id)
                         }
 
                         saveQuestions(artifactDir, answerResults)
@@ -2613,12 +2757,75 @@ object EvalHarness
         }
     }
 
+    /** Canonical inline citation shape used to extract citations from predicted answers. */
+    private val AnswerCitationRE =
+        "(?i)\\(([^()\\r\\n]+?\\.(?:pdf|docx|pptx))\\s*,\\s*pages?\\s*(\\d+)(?:\\s*[-–—]\\s*(\\d+))?\\)".r
+
+    /**
+     *  Extracts canonical inline citations from an answer for audit and reporting.
+     *
+     *  Citations are normalized to `(filename, page N)` or `(filename, pages N-M)`.
+     *  Prose prefixes accidentally captured inside a citation are trimmed to the
+     *  final filename component.
+     *
+     *  @param answer  Predicted answer text.
+     *  @return        Distinct canonical citation strings in encounter order.
+     */
+    def extractAnswerCitations(answer: String): List[String] =
+    {
+        AnswerCitationRE.findAllMatchIn(answer).map { m =>
+            val file  = normalizeCitedFile(m.group(1))
+            val start = m.group(2)
+            val end   = Option(m.group(3)).filter(_ != start)
+            val pages = end.map(e => s"pages $start-$e").getOrElse(s"page $start")
+            s"($file, $pages)"
+        }.toList.distinct
+    }
+
+    /** Trims prose prefixes from a filename captured inside a citation. */
+    private def normalizeCitedFile(raw: String): String =
+    {
+        val cleaned = raw.trim
+            .stripPrefix("*").stripSuffix("*")
+            .stripPrefix("_").stripSuffix("_")
+            .stripPrefix("\"").stripSuffix("\"")
+            .stripPrefix("'").stripSuffix("'")
+            .trim
+        val afterComma = cleaned.split(',').lastOption.map(_.trim).getOrElse(cleaned)
+        afterComma.split(':').lastOption.map(_.trim).getOrElse(afterComma)
+    }
+
+    /**
+     *  Validates that each structured reference citation is embedded in its reference answer.
+     *
+     *  @param path      Source `.eval.json` path for diagnostics.
+     *  @param question  Question text for diagnostics.
+     *  @param answer    Reference answer text.
+     *  @param citations Structured citation list.
+     *  @throws IllegalArgumentException when a citation is blank or absent from the answer.
+     */
+    private def validateReferenceCitations(path: Path, question: String, answer: String,
+                                           citations: List[String]): Unit =
+    {
+        citations.foreach { citation =>
+            val trimmed = citation.trim
+            if (trimmed.isEmpty)
+                throw IllegalArgumentException(s"Blank reference citation for question '$question' in $path")
+            if (!answer.contains(trimmed))
+                throw IllegalArgumentException(
+                    s"Reference citation '$trimmed' is not embedded in the answer for question '$question' in $path")
+        }
+    }
+
     /**
      *  Loads a question set from a `.eval.json` file.
      *
-     *  The file must contain a top-level object with a `"qset"` array.  Each element
+     *  The file must contain a top-level object with a `"qset"` array. Each element
      *  must have `"question"` and `"answer"` string fields, and may optionally have
-     *  a `"category"` string (defaults to `"direct"`).
+     *  an `"id"` string, a `"category"` string (defaults to `"direct"`), and a
+     *  `"referenceCitations"` array of canonical citation strings. When
+     *  `referenceCitations` is present, each citation must also appear inline in
+     *  `answer`.
      *
      *  @param path  Path to the `.eval.json` file.
      *  @return      List of [[EvalQuestion]] entries.
@@ -2627,10 +2834,16 @@ object EvalHarness
     {
         val json = ujson.read(Files.readString(path))
         json.obj("qset").arr.toList.map { q =>
+            val question  = q.obj("question").str
+            val answer    = q.obj("answer").str
+            val citations = q.obj.get("referenceCitations").map(_.arr.toList.map(_.str)).getOrElse(Nil)
+            validateReferenceCitations(path, question, answer, citations)
             EvalQuestion(
-                question        = q.obj("question").str,
-                referenceAnswer = q.obj("answer").str,
-                category        = q.obj.get("category").map(_.str).getOrElse("direct")
+                question           = question,
+                referenceAnswer    = answer,
+                category           = q.obj.get("category").map(_.str).getOrElse("direct"),
+                referenceCitations = citations,
+                id                 = q.obj.get("id").map(_.str).getOrElse("")
             )
         }
     }
@@ -2716,12 +2929,26 @@ object EvalHarness
                 summaryBuf.append(s"$header\n")
                 categoryLines.foreach(l => summaryBuf.append(s"$l\n"))
 
+                val citationJudged = answers.filter(_.citationVerdict.isDefined)
+                if (citationJudged.nonEmpty)
+                {
+                    val cAvg     = citationJudged.map(_.citationScore).sum / citationJudged.length
+                    val cCorrect = citationJudged.count(_.citationVerdict.contains(JudgeVerdict.Correct))
+                    val cPartial = citationJudged.count(_.citationVerdict.contains(JudgeVerdict.PartiallyCorrect))
+                    val cWrong   = citationJudged.count(_.citationVerdict.contains(JudgeVerdict.Wrong))
+                    val citationLine =
+                        f"    citation  avg=$cAvg%.2f  (correct:$cCorrect%d  partial:$cPartial%d  wrong:$cWrong%d  n=${citationJudged.length}%d)"
+                    println(citationLine)
+                    summaryBuf.append(s"$citationLine\n")
+                }
+
                 val wrong = judged.filter(_.judgeVerdict.contains(JudgeVerdict.Wrong))
                 if (wrong.nonEmpty)
                 {
                     summaryBuf.append("    Questions judged wrong:\n")
                     wrong.foreach { a =>
-                        summaryBuf.append(f"      [${a.judgeVerdict.map(_.label).getOrElse("?")}] (${a.category}) ${a.question}\n")
+                        val idPrefix = if (a.id.nonEmpty) s"[${a.id}] " else ""
+                        summaryBuf.append(f"      $idPrefix[${a.judgeVerdict.map(_.label).getOrElse("?")}] (${a.category}) ${a.question}\n")
                     }
                 }
 
@@ -2731,7 +2958,8 @@ object EvalHarness
                     summaryBuf.append("    Questions not answered:\n")
                     notAnswered.foreach { a =>
                         val tries = if (a.attempts > 1) s" after ${a.attempts} attempts" else ""
-                        summaryBuf.append(s"      [${a.status.label}$tries] (${a.category}) ${a.question}\n")
+                        val idPrefix = if (a.id.nonEmpty) s"[${a.id}] " else ""
+                        summaryBuf.append(s"      $idPrefix[${a.status.label}$tries] (${a.category}) ${a.question}\n")
                     }
                 }
                 summaryBuf.append("\n")

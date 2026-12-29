@@ -228,9 +228,12 @@ reporting tools recover which LLM/VLM/judge were used without re-reading the ori
 
 `questions.json` is an array of objects, each containing:
 
+- `id` — stable question identifier from the eval question set (for example `OPD-01` or `NIFTY-04`)
 - `question`
 - `category` — `"direct"`, `"derived"`, or `"rephrase"`
-- `referenceAnswer`
+- `referenceAnswer` — ground-truth answer, including its inline citation when configured
+- `referenceCitations` — canonical expected citation strings from the eval question set
+- `citedCitations` — canonical citations extracted from the predicted answer
 - `actualAnswer` — the agent's final answer (last iteration only)
 - `thoughts` — reasoning and intermediate text from earlier iterations
 - `toolCalls` — ordered array of raw tool call commands
@@ -241,8 +244,11 @@ reporting tools recover which LLM/VLM/judge were used without re-reading the ori
 - `verdict` — `correct`, `partial`, or `wrong` (when judged)
 - `judgeScore` — numeric score derived from `verdict` for averaging
 - `judgeRationale`
+- `citationVerdict` — `correct`, `partial`, or `wrong` when citation judging ran
+- `citationScore` — numeric citation score derived from `citationVerdict`
+- `citationRationale`
 
-`summary.json` contains the Markdown score breakdown, the average judge score (over judged answers only), verdict counts, status counts, retry counts, final-attempt and all-attempt tool counts, LLM usage, index warm-up state, and a reference to `questions.json`.
+`summary.json` contains the Markdown score breakdown, the average factual judge score (over judged answers only), factual verdict counts, the separate `averageCitationScore`, `citationVerdicts` counts, citation coverage counts, status counts, retry counts, final-attempt and all-attempt tool counts, LLM usage, index warm-up state, and a reference to `questions.json`.
 
 `tool-trace.jsonl` is appended as questions complete. It records one bounded JSON-lines record per tool call, including the rendered-output hash and preview, inline-vs-scratch-reference disposition, displayed search-hit metadata, and execution-level search pass counts. Full raw outputs are opt-in for local diagnosis with `AGENTICA_EVAL_TRACE_FULL=1`.
 
@@ -269,8 +275,8 @@ calls failed (endpoint down, model not loaded) or to compare judge variants
 It is driven by the `RESCORE_ARGS` environment variable through a gated suite:
 
 ```bash
-# Repair mode (default): re-judge only answers whose judge call failed
-# (judgeStatus = judge-timeout / judge-error), update files in place.
+# Repair mode (default): re-judge answers whose judge call failed or was disabled
+# (judgeStatus = judge-timeout / judge-error / disabled), update files in place.
 RESCORE_ARGS="latest" mvn test -Dsuites=agentica.eval.EvalRescorerSuite
 
 # Target an explicit run directory instead of the most recent doc-eval-*:
@@ -282,6 +288,16 @@ RESCORE_ARGS="latest --dry-run" mvn test -Dsuites=agentica.eval.EvalRescorerSuit
 # Compare mode — re-score EVERY answered question into side-by-side files
 # questions.<label>.json / summary.<label>.json; canonical files untouched.
 RESCORE_ARGS="latest --label=gptoss-v2 --judge-model=google/gemma-4-12b" \
+    mvn test -Dsuites=agentica.eval.EvalRescorerSuite
+
+# Rejudge every answered question in place and refresh reference answers/citations
+# from the matching .eval.json before judging (no answer regeneration).
+RESCORE_ARGS="/abs/path/doc-eval-20261226-115153 --rejudge-answered --refresh-references" \
+    mvn test -Dsuites=agentica.eval.EvalRescorerSuite
+
+# Rejudge only citation fields for answers whose citation verdict is not "correct";
+# factual verdicts are preserved.
+RESCORE_ARGS="/abs/path/doc-eval-20261226-115153 --rejudge-citation-noncorrect" \
     mvn test -Dsuites=agentica.eval.EvalRescorerSuite
 
 # Judge endpoint overrides (defaults come from eval-config.json judge fields,
@@ -303,7 +319,17 @@ Behaviour notes:
   `"rejudgedAt"`; the previous verdict is appended to a per-question
   `judgeHistory` array so original scores are never lost.
 - Compare mode re-scores all `status=answered` questions; repair mode only touches
-  answered questions whose `judgeStatus` is `judge-timeout` or `judge-error`.
+  answered questions whose `judgeStatus` is `judge-timeout`, `judge-error`, or `disabled`.
+- `--rejudge-answered` extends repair mode to every answered entry in place;
+  `--refresh-references` reloads `referenceAnswer` and `referenceCitations` from the
+  matching `.eval.json` question set before judging.
+- `--rejudge-citation-noncorrect` rejudges only citation fields for entries whose
+  citation verdict is not `correct`, preserving factual verdicts.
+- When reference citations are present, the judge returns a separate factual verdict
+  and citation verdict; citation scores are reported separately and do not alter the
+  factual `averageJudgeScore`. Citation judging is lenient about extra pages: every
+  reference citation must be covered, but additional citations to other pages or
+  documents do not lower the verdict.
 - The run argument may be either the state run directory or its parallel
   `~/.local/share/Agentica/logs/<run-id>` artifact directory. Repair backups and
   compare-mode files are written beside whichever canonical `questions.json` was found.

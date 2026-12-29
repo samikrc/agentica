@@ -14,9 +14,9 @@ import scala.util.control.NonFatal
  *  Re-scores persisted eval answers with an LLM judge, without re-running answer
  *  generation. Two modes:
  *
- *    Repair (default): re-judges only answers whose judge call failed
- *      (`judgeStatus` = `judge-timeout`/`judge-error`) and whose agent turn
- *      completed (`status` = `answered`). Updates `questions.json` and
+ *    Repair (default): re-judges answers whose judge call failed or was disabled
+ *      (`judgeStatus` = `judge-timeout`/`judge-error`/`disabled`) and whose agent
+ *      turn completed (`status` = `answered`). Updates `questions.json` and
  *      `summary.json` in place; originals are backed up to `.bak` (kept from the
  *      first repair run only). The previous verdict is appended to a
  *      `judgeHistory` array per question before the canonical fields are
@@ -26,6 +26,11 @@ import scala.util.control.NonFatal
  *      side-by-side `questions.<label>.json` / `summary.<label>.json` next to the
  *      canonical files, which are left untouched. Use this to compare judge
  *      prompt/model/prompt-rubric variants against an existing baseline.
+ *
+ *    `--rejudge-answered` rejudges every answered entry in place, and
+ *    `--refresh-references` reloads `referenceAnswer`/`referenceCitations` from
+ *    the matching `.eval.json` before judging. When reference citations are
+ *    present, the judge returns a separate citation verdict and rationale.
  *
  *  Usage:
  *    RESCORE_ARGS="latest" mvn test -Dsuites=agentica.eval.EvalRescorerSuite
@@ -44,11 +49,18 @@ import scala.util.control.NonFatal
  *                         or write files.
  *    --label=<name>       Compare mode: write `questions.<name>.json` and
  *                         `summary.<name>.json`; canonical files untouched.
+ *    --rejudge-answered   Repair mode override: rejudge every answered entry in
+ *                         place instead of only failed/disabled entries.
+ *    --refresh-references Refresh `referenceAnswer` and `referenceCitations` from
+ *                         the matching `.eval.json` question set before judging.
+ *    --rejudge-citation-noncorrect
+ *                         Rejudge only citation fields for answered entries whose
+ *                         citation verdict is not `correct`; factual fields stay untouched.
  *    --judge-url=<url>    Judge base URL override (default: judgeBaseURL from
  *                         `eval-config.json`, falling back to `llmBaseURL`).
  *    --judge-model=<id>   Judge model override (default: judgeModel from config,
  *                         falling back to `llmModel`).
- *    --judge-timeout-ms=<n>  Per-answer judge timeout (default 120000).
+ *    --judge-timeout-ms=<n>  Per-answer judge timeout (default 180000).
  *
  *  Before re-scoring, a pre-flight `GET <judge-url>/models` verifies the judge
  *  endpoint is reachable and serves the configured model; the run aborts on
@@ -68,16 +80,22 @@ object EvalRescorer
      *  @param label       Compare-mode label; `None` selects repair mode.
      *  @param judgeURL    Optional judge endpoint override.
      *  @param judgeModel  Optional judge model override.
-     *  @param judgeTimeoutMs  Per-answer judge call timeout.
-     *  @param dryRun      When true, only report eligibility without judging or writing.
+     *  @param judgeTimeoutMs    Per-answer judge call timeout.
+     *  @param dryRun            When true, only report eligibility without judging or writing.
+     *  @param rejudgeAnswered   When true, rejudge every answered entry in place.
+     *  @param refreshReferences When true, refresh references from the matching eval JSON.
+     *  @param citationNonCorrect When true, rejudge only citation fields for non-correct citations.
      */
     private case class Cli(
-        runDir:         Path,
-        label:          Option[String],
-        judgeURL:       Option[String],
-        judgeModel:     Option[String],
-        judgeTimeoutMs: Long,
-        dryRun:         Boolean
+        runDir:               Path,
+        label:                Option[String],
+        judgeURL:             Option[String],
+        judgeModel:           Option[String],
+        judgeTimeoutMs:       Long,
+        dryRun:               Boolean,
+        rejudgeAnswered:      Boolean,
+        refreshReferences:    Boolean,
+        citationNonCorrect:   Boolean
     )
 
     /**
@@ -87,6 +105,8 @@ object EvalRescorer
     private def usage(msg: String): Nothing =
         throw IllegalArgumentException(
             s"$msg\n\nUsage: EvalRescorer <runDir|latest> [--dry-run] [--label=<name>]\n" +
+            "                    [--rejudge-answered] [--refresh-references]\n" +
+            "                    [--rejudge-citation-noncorrect]\n" +
             "                    [--judge-url=<url>] [--judge-model=<id>] [--judge-timeout-ms=<n>]")
 
     /**
@@ -118,12 +138,15 @@ object EvalRescorer
         if (!Files.isDirectory(runDir)) usage(s"not a directory: $runDir")
 
         val cli = Cli(
-            runDir         = runDir,
-            label          = flagValue(flags, "--label"),
-            judgeURL       = flagValue(flags, "--judge-url"),
-            judgeModel     = flagValue(flags, "--judge-model"),
-            judgeTimeoutMs = flagValue(flags, "--judge-timeout-ms").map(_.toLong).getOrElse(DefaultJudgeTimeoutMs),
-            dryRun         = flags.contains("--dry-run")
+            runDir            = runDir,
+            label             = flagValue(flags, "--label"),
+            judgeURL          = flagValue(flags, "--judge-url"),
+            judgeModel        = flagValue(flags, "--judge-model"),
+            judgeTimeoutMs    = flagValue(flags, "--judge-timeout-ms").map(_.toLong).getOrElse(DefaultJudgeTimeoutMs),
+            dryRun            = flags.contains("--dry-run"),
+            rejudgeAnswered   = flags.contains("--rejudge-answered"),
+            refreshReferences = flags.contains("--refresh-references"),
+            citationNonCorrect = flags.contains("--rejudge-citation-noncorrect")
         )
 
         // Judge endpoint/model: CLI overrides > config judge fields > primary LLM fields.
@@ -138,7 +161,11 @@ object EvalRescorer
 
         println(s"Run dir:  $runDir")
         println(s"Judge:    $judgeURL  model=$judgeModel")
-        println(s"Mode:     ${if (cli.dryRun) "dry-run" else cli.label.map(l => s"compare ($l)").getOrElse("repair")}\n")
+        val modeLabel =
+            if (cli.dryRun) "dry-run"
+            else if (cli.citationNonCorrect) "rejudge-citation-noncorrect"
+            else cli.label.map(l => s"compare ($l)").getOrElse(if (cli.rejudgeAnswered) "rejudge-answered" else "repair")
+        println(s"Mode:     $modeLabel${if (cli.refreshReferences) " + refresh-references" else ""}\n")
         reportEligibility(questionFiles, cli)
         if (cli.dryRun) { println("\nDone."); return 0 }
 
@@ -262,11 +289,41 @@ object EvalRescorer
         for qf <- questionFiles do
         {
             val entries  = ujson.read(Files.readString(qf)).arr.toList
-            val eligible = entries.count(e =>
-                e("status").str == "answered" &&
-                    (cli.label.isDefined ||
-                        Set("judge-timeout", "judge-error").contains(e("judgeStatus").str)))
+            val eligible = entries.count(isEligible(_, cli))
             println(s"${runDirRelative(cli.runDir, qf.getParent)}: $eligible/${entries.size} answers to re-judge")
+        }
+    }
+
+    /** Returns whether one persisted answer is selected for judging under the current mode. */
+    private def isEligible(entry: ujson.Value, cli: Cli): Boolean =
+        if (cli.citationNonCorrect)
+            entry("status").str == "answered" &&
+                entry.obj.get("referenceCitations").exists(_.arr.nonEmpty) &&
+                !entry.obj.get("citationVerdict").collect { case Str(s) => s }.contains("correct")
+        else
+            entry("status").str == "answered" &&
+                (cli.label.isDefined || cli.rejudgeAnswered ||
+                    Set("judge-timeout", "judge-error", "disabled").contains(entry("judgeStatus").str))
+
+    /**
+     *  Loads the updated `.eval.json` question set matching a sweep's document folder.
+     *
+     *  @param questionsFile  Sweep questions file under `<run>/<doc>/<provider>/<session>/`.
+     *  @return               Question text -> [[EvalQuestion]] map, or empty when absent.
+     */
+    private def loadReferenceQuestions(questionsFile: Path): Map[String, EvalQuestion] =
+    {
+        val docName = Option(questionsFile.getParent)
+            .flatMap(p => Option(p.getParent))
+            .flatMap(p => Option(p.getParent))
+            .map(_.getFileName.toString)
+            .getOrElse("")
+        val resourceDir = Option(getClass.getResource("/eval")).map(url => Paths.get(url.toURI))
+        val questionSet = resourceDir.map(_.resolve(s"$docName.eval.json")).filter(Files.isRegularFile(_))
+        questionSet match
+        {
+            case Some(file) => EvalHarness.loadQuestions(file).map(q => q.question -> q).toMap
+            case None       => Map.empty
         }
     }
 
@@ -320,6 +377,7 @@ object EvalRescorer
      *
      *  In repair mode, only answered questions with failed judge calls are
      *  re-scored and the canonical files are updated in place (`.bak` preserved).
+     *  `--rejudge-answered` extends repair mode to every answered entry.
      *  In compare mode, every answered question is re-scored into
      *  `questions.<label>.json` / `summary.<label>.json`.
      *
@@ -335,11 +393,17 @@ object EvalRescorer
         val sweep    = runDirRelative(cli.runDir, dir)
         val entries  = ujson.read(Files.readString(questionsFile)).arr.toList
 
-        val eligible = entries.filter { e =>
-            e("status").str == "answered" &&
-                (cli.label.isDefined ||
-                    Set("judge-timeout", "judge-error").contains(e("judgeStatus").str))
-        }
+        val referenceMap =
+            if (cli.refreshReferences)
+            {
+                val refs = loadReferenceQuestions(questionsFile)
+                if (refs.isEmpty)
+                    throw IllegalArgumentException(s"No matching .eval.json question set found for $sweep")
+                refs
+            }
+            else Map.empty[String, EvalQuestion]
+
+        val eligible = entries.filter(isEligible(_, cli))
         println(s"$sweep: ${eligible.size}/${entries.size} answers to re-judge")
         if (eligible.isEmpty || cli.dryRun) return
         val evidence = sweepEvidence(dir, sweep)
@@ -349,36 +413,63 @@ object EvalRescorer
         var done = 0
         entries.foreach { e =>
             val o = Obj.from(e.obj)
-            val isEligible = eligible.contains(e)
-            if (isEligible)
+            referenceMap.get(o("question").str).foreach { rq =>
+                if (rq.id.nonEmpty) o("id") = Str(rq.id)
+                o("referenceAnswer")    = Str(rq.referenceAnswer)
+                o("referenceCitations") = Arr.from(rq.referenceCitations.map(Str(_)))
+            }
+            val isEligibleEntry = isEligible(e, cli)
+            if (isEligibleEntry)
             {
-                val (verdict, rationale, status, attempts) = EvalHarness.judgeAnswer(
+                val refCitations = o.obj.get("referenceCitations").map(_.arr.map(_.str).toList).getOrElse(Nil)
+                val outcome = EvalHarness.judgeAnswer(
                     o("question").str, o("referenceAnswer").str, o("actualAnswer").str,
-                    provider, cli.judgeTimeoutMs, evidence)
+                    provider, cli.judgeTimeoutMs, evidence, refCitations)
                 done += 1
-                println(s"  [$done/${eligible.size}] ${status.label} ${verdict.map(_.label).getOrElse("-")} — ${o("question").str.take(70)}")
+                val verdict = outcome.verdict
+                val citationVerdict = outcome.citationVerdict
+                val citationRationale = outcome.citationRationale.getOrElse("")
+                println(s"  [$done/${eligible.size}] ${outcome.status.label} ${verdict.map(_.label).getOrElse("-")} " +
+                    s"citation=${citationVerdict.map(_.label).getOrElse("-")} — ${o("question").str.take(70)}")
 
-                // Preserve the previous canonical judgement in history before overwriting.
-                val history = o.obj.get("judgeHistory")
-                    .map(_.arr)
-                    .getOrElse(scala.collection.mutable.ArrayBuffer.empty[ujson.Value])
-                history += Obj(
-                    "timestamp"      -> Str(now),
-                    "judgeModel"     -> Str(o.obj.get("rejudgeModel").map(_.str).getOrElse("original")),
-                    "verdict"        -> o.obj.getOrElse("verdict", Null),
-                    "judgeScore"     -> o.obj.getOrElse("judgeScore", Num(0)),
-                    "judgeRationale" -> Str(o("judgeRationale").str),
-                    "judgeStatus"    -> Str(o("judgeStatus").str)
-                )
-                o("judgeHistory")   = Arr.from(history)
-                o("verdict")        = verdict.map(v => Str(v.label)).getOrElse(Null)
-                o("judgeScore")     = Num(verdict.map(JudgeVerdict.score).getOrElse(0.0))
-                o("judgeRationale") = Str(rationale)
-                o("judgeStatus")    = Str(status.label)
-                o("judgeAttempts")  = Num(attempts)
-                o("rejudged")       = Bool(true)
-                o("rejudgeModel")   = Str(judgeModel)
-                o("rejudgedAt")     = Str(now)
+                val updateCitation = !cli.citationNonCorrect || citationVerdict.isDefined
+                if (updateCitation)
+                {
+                    // Preserve the previous canonical judgement in history before overwriting.
+                    val history = o.obj.get("judgeHistory")
+                        .map(_.arr)
+                        .getOrElse(scala.collection.mutable.ArrayBuffer.empty[ujson.Value])
+                    history += Obj(
+                        "timestamp"          -> Str(now),
+                        "judgeModel"         -> Str(o.obj.get("rejudgeModel").map(_.str).getOrElse("original")),
+                        "verdict"            -> o.obj.getOrElse("verdict", Null),
+                        "judgeScore"         -> o.obj.getOrElse("judgeScore", Num(0)),
+                        "judgeRationale"     -> Str(o("judgeRationale").str),
+                        "judgeStatus"        -> Str(o("judgeStatus").str),
+                        "citationVerdict"    -> o.obj.getOrElse("citationVerdict", Null),
+                        "citationScore"      -> o.obj.getOrElse("citationScore", Num(0)),
+                        "citationRationale"  -> o.obj.getOrElse("citationRationale", Str(""))
+                    )
+                    o("judgeHistory")       = Arr.from(history)
+                    o("referenceCitations") = Arr.from(refCitations.map(Str(_)))
+                    o("citedCitations")     = Arr.from(EvalHarness.extractAnswerCitations(o("actualAnswer").str).map(Str(_)))
+                    o("citationVerdict")    = citationVerdict.map(v => Str(v.label)).getOrElse(Null)
+                    o("citationScore")      = Num(citationVerdict.map(JudgeVerdict.score).getOrElse(0.0))
+                    o("citationRationale")  = Str(citationRationale)
+                    if (!cli.citationNonCorrect)
+                    {
+                        o("verdict")        = verdict.map(v => Str(v.label)).getOrElse(Null)
+                        o("judgeScore")     = Num(verdict.map(JudgeVerdict.score).getOrElse(0.0))
+                        o("judgeRationale") = Str(outcome.rationale)
+                        o("judgeStatus")    = Str(outcome.status.label)
+                        o("judgeAttempts")  = Num(outcome.attempts)
+                    }
+                    o("rejudged")       = Bool(true)
+                    o("rejudgeModel")   = Str(judgeModel)
+                    o("rejudgedAt")     = Str(now)
+                }
+                else
+                    println(s"  citation rejudge failed for ${o("question").str.take(70)} — keeping previous verdict")
             }
             out.value += o
         }
@@ -399,7 +490,13 @@ object EvalRescorer
         {
             val judged = out.value.toList.filter(_("judgeStatus").str == "judged")
             val avg = if (judged.isEmpty) 0.0 else judged.map(_("judgeScore").num).sum / judged.length
-            println(f"  -> $sweep averageJudgeScore = $avg%.3f (${judged.size}/${out.value.size} judged)")
+            val cJudged = out.value.toList.filter(_.obj.get("citationVerdict").exists {
+                case Str(_) => true
+                case _      => false
+            })
+            val cAvg = if (cJudged.isEmpty) 0.0 else cJudged.map(_("citationScore").num).sum / cJudged.length
+            println(f"  -> $sweep averageJudgeScore = $avg%.3f (${judged.size}/${out.value.size} judged), " +
+                f"averageCitationScore = $cAvg%.3f (${cJudged.size}/${out.value.size} cited)")
         }
     }
 
@@ -429,6 +526,12 @@ object EvalRescorer
         val judged          = answers.filter(_("judgeStatus").str == "judged")
         val avgScore        = if (judged.isEmpty) 0.0 else judged.map(_("judgeScore").num).sum / judged.length
         val verdictStr      = (e: ujson.Value) => e.obj.get("verdict").flatMap { case Str(s) => Some(s); case _ => None }
+        val citationJudged  = answers.filter(_.obj.get("citationVerdict").exists { case Str(_) => true; case _ => false })
+        val avgCitationScore =
+            if (citationJudged.isEmpty) 0.0 else citationJudged.map(_("citationScore").num).sum / citationJudged.length
+        val citationVerdictStr = (e: ujson.Value) =>
+            e.obj.get("citationVerdict").flatMap { case Str(s) => Some(s); case _ => None }
+        val citationEligible = answers.count(_.obj.get("referenceCitations").exists(_.arr.nonEmpty))
 
         val base = if (Files.exists(canonicalPath)) Obj.from(ujson.read(Files.readString(canonicalPath)).obj)
                    else Obj()
@@ -438,6 +541,14 @@ object EvalRescorer
             "correct" -> Num(judged.count(verdictStr(_).contains("correct"))),
             "partial" -> Num(judged.count(verdictStr(_).contains("partial"))),
             "wrong"   -> Num(judged.count(verdictStr(_).contains("wrong")))
+        )
+        base("averageCitationScore") = if (citationJudged.isEmpty) Null else Num(avgCitationScore)
+        base("citationJudgedCount")  = Num(citationJudged.length)
+        base("citationEligibleCount") = Num(citationEligible)
+        base("citationVerdicts")     = Obj(
+            "correct" -> Num(citationJudged.count(citationVerdictStr(_).contains("correct"))),
+            "partial" -> Num(citationJudged.count(citationVerdictStr(_).contains("partial"))),
+            "wrong"   -> Num(citationJudged.count(citationVerdictStr(_).contains("wrong")))
         )
         base("judgeTimeoutCount") = Num(answers.count(_("judgeStatus").str == "judge-timeout"))
         base("judgeErrorCount")   = Num(answers.count(_("judgeStatus").str == "judge-error"))

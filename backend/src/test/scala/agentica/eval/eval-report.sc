@@ -168,6 +168,11 @@ private def fmtSummary(
     val correct   = objNum(verdicts, "correct").toInt
     val partial   = objNum(verdicts, "partial").toInt
     val wrong     = objNum(verdicts, "wrong").toInt
+    val citationAvg = objMap(summary).get("averageCitationScore").collect { case ujson.Num(n) => n }
+    val citationVerdicts = objMap(summary).getOrElse("citationVerdicts", ujson.Obj())
+    val citationCorrect  = objNum(citationVerdicts, "correct").toInt
+    val citationPartial  = objNum(citationVerdicts, "partial").toInt
+    val citationWrong    = objNum(citationVerdicts, "wrong").toInt
 
     val llm = fmtModel(
         manifest.flatMap(m => strOpt(m, "llmModel")),
@@ -216,12 +221,20 @@ private def fmtSummary(
 
     val flagStr = if flags.isEmpty then "" else flags.mkString("; ", "; ", "")
 
+    val citationLine = citationAvg match
+    {
+        case Some(cAvg) =>
+            f"    citation=${cAvg}%.2f  correct:$citationCorrect partial:$citationPartial wrong:$citationWrong"
+        case None => "    citation: n/a"
+    }
+
     Some(f"""  $docFile / $label / $sessionType
       |    LLM: $llm
       |    VLM: $vlm
       |    judge: $judge
       |    avg=${avg}%.2f (${answered + timeouts + errors} questions$flagStr)
       |    correct:$correct partial:$partial wrong:$wrong
+      |$citationLine
       |    md: $md
       |    tools: $tools""".stripMargin)
 }
