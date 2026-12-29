@@ -170,12 +170,11 @@ class EvalHarnessSmokeTest extends AnyFunSuite
         )
         responses.foreach { response =>
             val provider = new ScriptedLLMProvider(List(response))
-            val (verdict, actualRationale, status, attempts) =
-                EvalHarness.judgeAnswer("What number?", "42", "42", provider)
-            assert(verdict.contains(JudgeVerdict.Correct))
-            assert(actualRationale == rationale)
-            assert(status == JudgeStatus.Judged)
-            assert(attempts == 1)
+            val outcome = EvalHarness.judgeAnswer("What number?", "42", "42", provider)
+            assert(outcome.verdict.contains(JudgeVerdict.Correct))
+            assert(outcome.rationale == rationale)
+            assert(outcome.status == JudgeStatus.Judged)
+            assert(outcome.attempts == 1)
         }
     }
 
@@ -204,17 +203,76 @@ class EvalHarnessSmokeTest extends AnyFunSuite
 
     test("Judge rejects malformed JSON after bounded attempts") {
         val provider = new ScriptedLLMProvider(List("{not JSON}", "{still not JSON}"))
-        val (verdict, _, status, attempts) =
-            EvalHarness.judgeAnswer("What number?", "42", "42", provider)
-        assert(verdict.isEmpty)
-        assert(status == JudgeStatus.JudgeError)
-        assert(attempts == 2)
+        val outcome = EvalHarness.judgeAnswer("What number?", "42", "42", provider)
+        assert(outcome.verdict.isEmpty)
+        assert(outcome.status == JudgeStatus.JudgeError)
+        assert(outcome.attempts == 2)
+    }
+
+    test("Judge parses citation verdict independently from factual verdict") {
+        val response = ujson.Obj(
+            "verdict" -> "correct",
+            "rationale" -> "factual answer is correct",
+            "citation_verdict" -> "wrong",
+            "citation_rationale" -> "cited page 4 instead of page 2"
+        ).render()
+        val provider = new ScriptedLLMProvider(List(response))
+        val outcome = EvalHarness.judgeAnswer(
+            "What number?", "42 (doc.pdf, page 2)", "42 (doc.pdf, page 4)", provider,
+            referenceCitations = List("(doc.pdf, page 2)"))
+        assert(outcome.verdict.contains(JudgeVerdict.Correct))
+        assert(outcome.citationVerdict.contains(JudgeVerdict.Wrong))
+        assert(outcome.citationRationale.exists(_.contains("page 4")))
+        assert(outcome.status == JudgeStatus.Judged)
+    }
+
+    test("Judge requires citation verdict when reference citations are supplied") {
+        val missingCitation = """{"verdict": "correct", "rationale": "ok"}"""
+        val provider = new ScriptedLLMProvider(List(missingCitation, missingCitation))
+        val outcome = EvalHarness.judgeAnswer(
+            "What number?", "42 (doc.pdf, page 2)", "42 (doc.pdf, page 2)", provider,
+            referenceCitations = List("(doc.pdf, page 2)"))
+        assert(outcome.citationVerdict.isEmpty)
+        assert(outcome.status == JudgeStatus.JudgeError)
+        assert(outcome.attempts == 2)
+    }
+
+    test("loadQuestions reads reference citations and validates inline match") {
+        val valid = Files.createTempFile("eval-question-citations-", ".json")
+        Files.writeString(valid, ujson.Obj(
+            "qset" -> ujson.Arr(ujson.Obj(
+                "id" -> "DOC-01",
+                "question" -> "What?",
+                "answer" -> "42 (doc.pdf, page 2)",
+                "category" -> "direct",
+                "referenceCitations" -> ujson.Arr("(doc.pdf, page 2)")
+            ))
+        ).render())
+        val loaded = EvalHarness.loadQuestions(valid)
+        assert(loaded.head.id == "DOC-01")
+        assert(loaded.head.referenceCitations == List("(doc.pdf, page 2)"))
+
+        val mismatch = Files.createTempFile("eval-question-citations-bad-", ".json")
+        Files.writeString(mismatch, ujson.Obj(
+            "qset" -> ujson.Arr(ujson.Obj(
+                "question" -> "What?",
+                "answer" -> "42",
+                "referenceCitations" -> ujson.Arr("(doc.pdf, page 2)")
+            ))
+        ).render())
+        assertThrows[IllegalArgumentException](EvalHarness.loadQuestions(mismatch))
+    }
+
+    test("extractAnswerCitations normalizes page and range citations") {
+        val citations = EvalHarness.extractAnswerCitations(
+            "A (doc.pdf, page 2). B (doc.pdf, pages 2-3). C (page 4, doc.pdf, page 4).")
+        assert(citations == List("(doc.pdf, page 2)", "(doc.pdf, pages 2-3)", "(doc.pdf, page 4)"))
     }
 
     test("EvalHarness runs all session types end-to-end with stub providers") {
         val questions = List(
-            EvalQuestion("What is the answer?", "42", "direct"),
-            EvalQuestion("What number does the document mention?", "42", "rephrase")
+            EvalQuestion("What is the answer?", "42 (smoke.pdf, page 1)", "direct", List("(smoke.pdf, page 1)"), "SMOKE-01"),
+            EvalQuestion("What number does the document mention?", "42 (smoke.pdf, page 1)", "rephrase", List("(smoke.pdf, page 1)"), "SMOKE-02")
         )
 
         val markdown =
@@ -232,7 +290,7 @@ class EvalHarnessSmokeTest extends AnyFunSuite
                 llm          = new ScriptedLLMProvider(qaResponses("smoke.md", questions)),
                 vlm          = Some(new StubVisionProvider(markdown)),
                 judge        = new ScriptedLLMProvider(
-                    questions.map(_ => """{"verdict": "correct", "rationale": "ok"}""")
+                    questions.map(_ => """{"verdict": "correct", "rationale": "ok", "citation_verdict": "correct", "citation_rationale": "cited page 1"}""")
                 ),
                 sessionTypes = sessionTypes,
                 metadata     = Some(ProviderManifest(
@@ -310,6 +368,14 @@ class EvalHarnessSmokeTest extends AnyFunSuite
                     s"${r.providerLabel}/${r.sessionType}: expected score 1.0, got ${a.judgeScore}")
                 assert(a.judgeVerdict.contains(JudgeVerdict.Correct),
                     s"${r.providerLabel}/${r.sessionType}: expected verdict correct, got ${a.judgeVerdict}")
+                assert(a.referenceCitations == List("(smoke.pdf, page 1)"),
+                    s"${r.providerLabel}/${r.sessionType}: reference citations were not preserved")
+                assert(a.citedCitations == List("(smoke.pdf, page 1)"),
+                    s"${r.providerLabel}/${r.sessionType}: predicted citation extraction failed: ${a.citedCitations}")
+                assert(a.citationVerdict.contains(JudgeVerdict.Correct),
+                    s"${r.providerLabel}/${r.sessionType}: expected citation verdict correct, got ${a.citationVerdict}")
+                assert(a.citationScore == 1.0,
+                    s"${r.providerLabel}/${r.sessionType}: expected citation score 1.0, got ${a.citationScore}")
                 assert(a.status == AnswerStatus.Answered,
                     s"${r.providerLabel}/${r.sessionType}: expected answered, got ${a.status}")
                 assert(a.judgeStatus == JudgeStatus.Judged,
@@ -329,10 +395,22 @@ class EvalHarnessSmokeTest extends AnyFunSuite
             assert(Files.exists(questionsPath),
                 s"${r.providerLabel}/${r.sessionType}: questions.json must exist in the artifact directory")
             val questionRecords = ujson.read(Files.readString(questionsPath)).arr
+            assert(questionRecords.map(_("id").str) == List("SMOKE-01", "SMOKE-02"),
+                s"${r.providerLabel}/${r.sessionType}: questions.json must persist question ids")
             assert(questionRecords.nonEmpty && questionRecords.forall(_("uncited").bool == false),
                 s"${r.providerLabel}/${r.sessionType}: questions.json must expose uncited=false for cited answers")
+            assert(questionRecords.forall(_("referenceCitations").arr.map(_.str).toList == List("(smoke.pdf, page 1)")),
+                s"${r.providerLabel}/${r.sessionType}: questions.json must persist referenceCitations")
+            assert(questionRecords.forall(_("citedCitations").arr.map(_.str).toList == List("(smoke.pdf, page 1)")),
+                s"${r.providerLabel}/${r.sessionType}: questions.json must persist citedCitations")
+            assert(questionRecords.forall(_("citationVerdict").str == "correct"),
+                s"${r.providerLabel}/${r.sessionType}: questions.json must persist citationVerdict")
             assert(summaryJson("uncitedCount").num.toInt == 0,
                 s"${r.providerLabel}/${r.sessionType}: summary must report zero uncited answers")
+            assert(summaryJson("averageCitationScore").num == 1.0,
+                s"${r.providerLabel}/${r.sessionType}: summary must report averageCitationScore=1.0")
+            assert(summaryJson("citationVerdicts")("correct").num.toInt == questions.length,
+                s"${r.providerLabel}/${r.sessionType}: summary must report citation verdict counts")
             assert(!Files.exists(r.markdownPath.getParent.resolve("tool-trace.jsonl")),
                 "tool-trace.jsonl must not be searchable workspace content")
             assert(!Files.exists(r.markdownPath.getParent.resolve("questions.json")),
