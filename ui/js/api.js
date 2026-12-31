@@ -5,7 +5,7 @@
  * parsed from the browser URL.
  */
 
-const Api = (() => {
+const API = (() => {
   let _baseUrl = 'http://127.0.0.1:0';  // replaced at runtime by main.js
   let _token   = '';
 

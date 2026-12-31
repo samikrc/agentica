@@ -46,7 +46,7 @@ case class DecisionProvider(
                 baseURL               = baseURL.getOrElse(HostedDecisionModel.DefaultBaseURL),
                 modelName             = model,
                 apiKey                = apiKey.getOrElse(throw new IllegalArgumentException(
-                    s"provider '$label': hosted engine requires apiKey (set " + HostedDecisionModel.ApiKeyEnv + ")")),
+                    s"provider '$label': hosted engine requires apiKey (set " + HostedDecisionModel.APIKeyEnv + ")")),
                 requestTimeoutSeconds = requestTimeoutSeconds.getOrElse(60),
                 completionWindow      = completionWindow.getOrElse("standard")
             )

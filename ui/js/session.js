@@ -70,8 +70,8 @@ const Sessions = (() => {
 
   async function load() {
     const [projects, sessions] = await Promise.all([
-      Api.get('/projects'),
-      Api.get('/sessions')
+      API.get('/projects'),
+      API.get('/sessions')
     ]);
     _projects = projects;
     _sessions = sessions;
@@ -191,7 +191,7 @@ const Sessions = (() => {
     del.addEventListener('click', async e => {
       e.stopPropagation();
       if (!confirm(`Delete "${s.title}"?`)) return;
-      await Api.del(`/sessions/${s.id}`);
+      await API.del(`/sessions/${s.id}`);
       if (_activeId === s.id) { _activeId = null; _onSelect?.(null); }
       await load();
     });
@@ -256,7 +256,7 @@ const Sessions = (() => {
     const target = projectId || null;
     if ((session.projectId || null) === target) return;
     try {
-      await Api.post(`/sessions/${sessionId}/project`, { projectId: target });
+      await API.post(`/sessions/${sessionId}/project`, { projectId: target });
       if (target) _collapsed.delete(target);
       saveCollapsed();
       await load();
@@ -318,7 +318,7 @@ const Sessions = (() => {
   async function deleteProject(project) {
     if (!confirm(`Delete project '${project.name}'? Its conversations will be moved to Ungrouped.`)) return;
     try {
-      await Api.del(`/projects/${project.id}`);
+      await API.del(`/projects/${project.id}`);
       await load();
     } catch (err) {
       console.error('Failed to delete project:', err);
@@ -391,7 +391,7 @@ const Sessions = (() => {
 
   async function inspectFolder(path, seq) {
     try {
-      const info = await Api.post('/folders/inspect', { path });
+      const info = await API.post('/folders/inspect', { path });
       if (seq !== _folderInspectSeq || inputPath.value.trim() !== path) return;
       if (!info || (!info.warning && !info.truncated)) {
         resetFolderWarning();
@@ -456,7 +456,7 @@ const Sessions = (() => {
     const title    = inputTitle.value.trim() || `Session ${new Date().toLocaleString()}`;
     const rootPath = inputPath.value.trim()  || null;
     try {
-      const session = await Api.post('/sessions', {
+      const session = await API.post('/sessions', {
         title,
         model: 'local-model',
         rootPath,
@@ -482,7 +482,7 @@ const Sessions = (() => {
     const title = renameInput.value.trim();
     if (!title) return;
     try {
-      const updated = await Api.post(`/sessions/${session.id}/title`, { title });
+      const updated = await API.post(`/sessions/${session.id}/title`, { title });
       closeRenameModal();
       setSession(updated);
     } catch (err) {
@@ -497,9 +497,9 @@ const Sessions = (() => {
     if (!name) return;
     try {
       if (_projectModalMode === 'rename' && _projectModalProjectId) {
-        await Api.patch(`/projects/${_projectModalProjectId}`, { name });
+        await API.patch(`/projects/${_projectModalProjectId}`, { name });
       } else {
-        await Api.post('/projects', { name });
+        await API.post('/projects', { name });
       }
       closeProjectModal();
       await load();
@@ -514,7 +514,7 @@ const Sessions = (() => {
     if (!_moveSessionId) return;
     const projectId = moveSessionProject.value || null;
     try {
-      await Api.post(`/sessions/${_moveSessionId}/project`, { projectId });
+      await API.post(`/sessions/${_moveSessionId}/project`, { projectId });
       if (projectId) {
         _collapsed.delete(projectId);
         saveCollapsed();

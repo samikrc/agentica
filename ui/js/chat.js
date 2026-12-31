@@ -55,7 +55,7 @@ const Chat = (() => {
 
     researchBtn.disabled = true;
     try {
-      const updated = await Api.post(`/sessions/${_sessionId}/research-mode`, {
+      const updated = await API.post(`/sessions/${_sessionId}/research-mode`, {
         enabled: enabling
       });
       _session = updated;
@@ -548,9 +548,9 @@ const Chat = (() => {
 
   async function loadHistory() {
     const [messages, turns, usageList] = await Promise.all([
-      Api.get(`/sessions/${_sessionId}/messages`),
-      Api.get(`/sessions/${_sessionId}/agent-turns`),
-      Api.get(`/sessions/${_sessionId}/token-usage`).catch(() => [])
+      API.get(`/sessions/${_sessionId}/messages`),
+      API.get(`/sessions/${_sessionId}/agent-turns`),
+      API.get(`/sessions/${_sessionId}/token-usage`).catch(() => [])
     ]);
 
     // Build lookup: assistantMsgId → AgentTurn
@@ -602,7 +602,7 @@ const Chat = (() => {
 
     let result;
     try {
-      result = await Api.post(`/sessions/${_sessionId}/messages`, { content });
+      result = await API.post(`/sessions/${_sessionId}/messages`, { content });
     } catch (err) {
       asstBubble.textContent = `[Error sending message: ${err.message}]`;
       asstBubble.classList.remove('streaming');
@@ -635,7 +635,7 @@ const Chat = (() => {
     let currentToolResultEl = null;
     let rawThinking = '';
 
-    _activeStream = Api.stream(`/sessions/${_sessionId}/stream/${result.runId}`, {
+    _activeStream = API.stream(`/sessions/${_sessionId}/stream/${result.runId}`, {
       onIteration: ({ iteration }) => {
         rawThinking = '';
         const iter = addIteration(iteration);
@@ -728,7 +728,7 @@ const Chat = (() => {
         wrap.appendChild(actionsEl);
         setIdle();
         // Async: fetch token usage and append chart button once available
-        Api.get(`/sessions/${_sessionId}/token-usage`).then(usageList => {
+        API.get(`/sessions/${_sessionId}/token-usage`).then(usageList => {
           const stats = sumTokenStats(usageList, result.traceId);
           if (stats.inputTokens > 0 || stats.outputTokens > 0) {
             const [chartBtn, statsEl] = makeTokenStatsUI(stats);
@@ -765,7 +765,7 @@ const Chat = (() => {
 
   function cancel() {
     if (_activeRunId) {
-      Api.del(`/runs/${_activeRunId}`).catch(() => {});
+      API.del(`/runs/${_activeRunId}`).catch(() => {});
       _activeRunId = null;
     }
     _activeStream?.close();
@@ -837,7 +837,7 @@ const Chat = (() => {
     try {
       // Cancel any in-flight run first so its SSE stream doesn't corrupt the UI
       cancel();
-      await Api.post(`/sessions/${_sessionId}/restart`, { fromMessageId: userMessageId });
+      await API.post(`/sessions/${_sessionId}/restart`, { fromMessageId: userMessageId });
       // Reload history (now fully truncated — inclusive delete)
       await loadHistory();
       // Re-submit the user message so the agent runs again from that point

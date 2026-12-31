@@ -879,6 +879,32 @@ a.web-result-title:hover { text-decoration: underline; }
   font-style: italic;
 }
 
+.key-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
+  min-height: 18px;
+}
+.key-status {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.key-clear {
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text-dim);
+  font-size: 11px;
+  font-family: var(--font);
+  padding: 2px 6px;
+  cursor: pointer;
+}
+.key-clear:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
 #new-session-form,
 #rename-session-form,
 #project-form,

@@ -3,6 +3,8 @@ package agentica.settings
 import upickle.default.*
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path, StandardOpenOption}
+import java.nio.file.attribute.PosixFilePermissions
+import scala.util.control.NonFatal
 
 /** LLM API endpoint to use for inference calls. */
 enum APIMode
@@ -205,6 +207,7 @@ class SettingsStore(path: Path)
             }
             else
             {
+                restrictPermissions()
                 val text = Files.readString(path, StandardCharsets.UTF_8)
                 try
                 {
@@ -231,48 +234,7 @@ class SettingsStore(path: Path)
     {
         this.synchronized {
             val normalized = normalize(settings)
-            val json = ujson.Obj(
-                "general" -> ujson.Obj(
-                    "theme"                  -> ujson.Str(normalized.general.theme),
-                    "showStatusLine"         -> ujson.Bool(normalized.general.showStatusLine),
-                    "debugMode"              -> ujson.Bool(normalized.general.debugMode),
-                    "allowedRoots"           -> ujson.Str(normalized.general.allowedRoots),
-                    "maxAgentLoopIterations" -> ujson.Num(normalized.general.maxAgentLoopIterations),
-                    "contextBudgetTokens"    -> ujson.Num(normalized.general.contextBudgetTokens)
-                ),
-                "llm" -> ujson.Obj(
-                    "serverURL" -> ujson.Str(normalized.llm.serverURL),
-                    "apiKey"    -> ujson.Str(normalized.llm.apiKey),
-                    "modelName" -> ujson.Str(normalized.llm.modelName),
-                    "apiMode"   -> ujson.Str(normalized.llm.apiMode.toString.toLowerCase)
-                ),
-                "vlm" -> ujson.Obj(
-                    "serverURL"   -> ujson.Str(normalized.vlm.serverURL),
-                    "apiKey"      -> ujson.Str(normalized.vlm.apiKey),
-                    "model"       -> ujson.Str(normalized.vlm.model),
-                    "parallelism" -> ujson.Num(normalized.vlm.parallelism)
-                ),
-                "web" -> ujson.Obj(
-                    "searchProvider"       -> ujson.Str(normalized.web.searchProvider),
-                    "braveAPIKey"          -> ujson.Str(normalized.web.braveAPIKey),
-                    "tavilyAPIKey"         -> ujson.Str(normalized.web.tavilyAPIKey),
-                    "youAPIKey"            -> ujson.Str(normalized.web.youAPIKey),
-                    "serpAPIKey"           -> ujson.Str(normalized.web.serpAPIKey),
-                    "fetchPDFTextFallback" -> ujson.Bool(normalized.web.fetchPDFTextFallback),
-                    "trustedDomains"       -> ujson.Arr(normalized.web.trustedDomains.map(ujson.Str(_))*),
-                    "trustPopularDomains"  -> ujson.Bool(normalized.web.trustPopularDomains)
-                ),
-                "audio" -> ujson.Obj(
-                    "provider"          -> ujson.Str(normalized.audio.provider),
-                    "whisperExecutable" -> ujson.Str(normalized.audio.whisperExecutable),
-                    "whisperVariant"    -> ujson.Str(normalized.audio.whisperVariant),
-                    "ffmpegExecutable"  -> ujson.Str(normalized.audio.ffmpegExecutable),
-                    "model"             -> ujson.Str(normalized.audio.model),
-                    "modelPath"         -> ujson.Str(normalized.audio.modelPath),
-                    "useGPU"            -> ujson.Bool(normalized.audio.useGPU),
-                    "ytDlpExecutable"   -> ujson.Str(normalized.audio.ytDlpExecutable)
-                )
-            )
+            val json = SettingsStore.toJSON(normalized)
             Files.createDirectories(path.getParent)
             Files.writeString(
                 path,
@@ -282,7 +244,22 @@ class SettingsStore(path: Path)
                 StandardOpenOption.TRUNCATE_EXISTING,
                 StandardOpenOption.WRITE
             )
+            restrictPermissions()
             normalized
+        }
+    }
+
+    /** Applies owner-only permissions when the filesystem supports POSIX attributes. */
+    private def restrictPermissions(): Unit =
+    {
+        try
+        {
+            if (Files.getFileAttributeView(path, classOf[java.nio.file.attribute.PosixFileAttributeView]) != null)
+                Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rw-------"))
+        }
+        catch
+        {
+            case NonFatal(_) => ()
         }
     }
 
@@ -337,4 +314,61 @@ class SettingsStore(path: Path)
         )
         settings.copy(general = general, vlm = vlm, web = web, audio = audio)
     }
+}
+
+/**
+ *  JSON rendering helpers for [[AppSettings]].
+ */
+object SettingsStore
+{
+    /**
+     *  Renders all settings fields explicitly so the persisted/API shape stays
+     *  self-documenting even when fields equal their defaults.
+     *
+     *  @param settings  Settings to render.
+     *  @return          Complete JSON object representation.
+     */
+    def toJSON(settings: AppSettings): ujson.Obj =
+        ujson.Obj(
+            "general" -> ujson.Obj(
+                "theme"                  -> ujson.Str(settings.general.theme),
+                "showStatusLine"         -> ujson.Bool(settings.general.showStatusLine),
+                "debugMode"              -> ujson.Bool(settings.general.debugMode),
+                "allowedRoots"           -> ujson.Str(settings.general.allowedRoots),
+                "maxAgentLoopIterations" -> ujson.Num(settings.general.maxAgentLoopIterations),
+                "contextBudgetTokens"    -> ujson.Num(settings.general.contextBudgetTokens)
+            ),
+            "llm" -> ujson.Obj(
+                "serverURL" -> ujson.Str(settings.llm.serverURL),
+                "apiKey"    -> ujson.Str(settings.llm.apiKey),
+                "modelName" -> ujson.Str(settings.llm.modelName),
+                "apiMode"   -> ujson.Str(settings.llm.apiMode.toString.toLowerCase)
+            ),
+            "vlm" -> ujson.Obj(
+                "serverURL"   -> ujson.Str(settings.vlm.serverURL),
+                "apiKey"      -> ujson.Str(settings.vlm.apiKey),
+                "model"       -> ujson.Str(settings.vlm.model),
+                "parallelism" -> ujson.Num(settings.vlm.parallelism)
+            ),
+            "web" -> ujson.Obj(
+                "searchProvider"       -> ujson.Str(settings.web.searchProvider),
+                "braveAPIKey"          -> ujson.Str(settings.web.braveAPIKey),
+                "tavilyAPIKey"         -> ujson.Str(settings.web.tavilyAPIKey),
+                "youAPIKey"            -> ujson.Str(settings.web.youAPIKey),
+                "serpAPIKey"           -> ujson.Str(settings.web.serpAPIKey),
+                "fetchPDFTextFallback" -> ujson.Bool(settings.web.fetchPDFTextFallback),
+                "trustedDomains"       -> ujson.Arr(settings.web.trustedDomains.map(ujson.Str(_))*),
+                "trustPopularDomains"  -> ujson.Bool(settings.web.trustPopularDomains)
+            ),
+            "audio" -> ujson.Obj(
+                "provider"          -> ujson.Str(settings.audio.provider),
+                "whisperExecutable" -> ujson.Str(settings.audio.whisperExecutable),
+                "whisperVariant"    -> ujson.Str(settings.audio.whisperVariant),
+                "ffmpegExecutable"  -> ujson.Str(settings.audio.ffmpegExecutable),
+                "model"             -> ujson.Str(settings.audio.model),
+                "modelPath"         -> ujson.Str(settings.audio.modelPath),
+                "useGPU"            -> ujson.Bool(settings.audio.useGPU),
+                "ytDlpExecutable"   -> ujson.Str(settings.audio.ytDlpExecutable)
+            )
+        )
 }

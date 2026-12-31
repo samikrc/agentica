@@ -30,7 +30,7 @@
     if (token) sessionStorage.setItem('agentica_token', token);
   }
 
-  Api.init(window.location.origin, token);
+  API.init(window.location.origin, token);
 
   Sessions.onSelect(session => Chat.setSession(session));
 

@@ -119,6 +119,22 @@ On memory-constrained GPUs, load models one at a time rather than keeping both r
 
 Most configuration lives in the **Settings** modal (gear/menu icon in the sidebar). Settings are persisted to `settings.json` in the OS app-data directory, next to the SQLite database. Audio transcription setup (local `whisper-cli`, `ffmpeg`, models, and `yt-dlp`) is documented in [docs/audio_transcription.md](docs/audio_transcription.md).
 
+### API keys and the OS keychain
+
+Provider keys (`llm`, `vlm`, `brave`, `tavily`, `you`, `serpapi`, and hosted eval slugs such as `valar`) resolve in this order:
+
+1. environment variable (`LLM_API_KEY`, `VLM_API_KEY`, `BRAVE_API_KEY`, `TAVILY_API_KEY`, `YDC_API_KEY`/`YOU_API_KEY`, `SERPAPI_KEY`/`SERPAPI_API_KEY`, `VALAR_API_KEY`, …)
+2. OS credential store (Windows Credential Manager, macOS Keychain, Linux Secret Service/KWallet via `javakeyring`)
+3. `settings.json` fallback
+
+Writes go to the OS keychain when available and clear any plaintext settings copy. On platforms where the keychain is unavailable (typically WSL2/headless Linux), Agentica falls back to writing the key to `settings.json` with owner-only permissions and shows the source and a warning in Settings; it does not force re-entry. Existing plaintext keys migrate to the keychain at startup when available.
+
+`settings.json` is restricted to `0600` on POSIX systems. `GET /settings` never returns secret values; it returns `apiKeySet`/`apiKeySource` metadata, and key fields in the UI are write-only with an explicit clear action.
+
+OS keychain storage is **at-rest hygiene**, not a same-user isolation boundary: it protects against accidental file copying, backups, cloud sync, and other local users, but not against malware running as the same user or a compromised process. Stronger isolation requires signed/bundled macOS and MSIX Windows packaging. On Linux, any process of the same user can read Secret Service entries once unlocked. On WSL2, use environment variables or accept the owner-only `settings.json` fallback.
+
+The production launchers clear JVM-control environment variables (`JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`, `CLASSPATH`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `DYLD_*`) and pass `-XX:+DisableAttachMechanism`.
+
 #### Settings Modal Fields
 
 The modal is organized into tabs:
@@ -159,8 +175,10 @@ Environment variables are read once at startup and used as fallbacks or override
 | `LLM_PROVIDER` | `openai` | Primary LLM provider type: `openai` or `ollama` |
 | `LLM_BASE_URL` | `http://localhost:1234` | LM Studio / Ollama base URL (launch script / initial default only) |
 | `LLM_MODEL` | `mistralai/ministral-3-14b-reasoning` | Model name (launch script / initial default only) |
-| `LLM_API_KEY` | `lm-studio` | Fallback API key when the settings API key is empty |
-| `VLM_API_KEY` | `lm-studio` | Fallback API key when the settings VLM API key is empty |
+| `LLM_API_KEY` | `lm-studio` | Highest-priority override for the primary LLM API key |
+| `VLM_API_KEY` | `lm-studio` | Highest-priority override for the VLM API key |
+| `BRAVE_API_KEY`, `TAVILY_API_KEY`, `YDC_API_KEY`/`YOU_API_KEY`, `SERPAPI_KEY`/`SERPAPI_API_KEY` | — | Highest-priority overrides for web-search provider keys |
+| `VALAR_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | — | Hosted eval-provider key overrides |
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama server URL when `LLM_PROVIDER=ollama` |
 | `OLLAMA_MODEL` | `llama3.2` | Default Ollama model |
 | `AGENTICA_DESKTOP_URL` / `agentica.desktop.url` | `http://127.0.0.1:<port>/#token=<token>` | URL the JavaFX desktop shell loads |

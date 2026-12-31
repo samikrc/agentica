@@ -8,7 +8,8 @@ import agentica.observability.TokenAccounting
 import agentica.platform.AppDirs
 import agentica.permissions.{GrantDecision, GrantTTL, PermissionCoordinator, ScopeStore}
 import agentica.session.{AgentTurn, AgentTurnStore, MemoryEntry, MemoryStore, Message, MessageRole, MessageStore, RunStatus, RunStore, Session, SessionStore, ToolRun}
-import agentica.settings.AppSettings
+import agentica.secrets.{APIKeyService, APIKeySlugs}
+import agentica.settings.{AppSettings, SettingsStore}
 import agentica.shell.{CommandRegistry, SessionScratchpad, VirtualShell}
 import agentica.testutil.LMStudioClient
 import agentica.tools.{AgentResponse, DataServices, DocumentRuntimeSettings, ExecutionContext, ModelProviders, PermissionServices, ToolBody, ToolRuntimeSettings}
@@ -146,14 +147,12 @@ object EvalProviderConfig
                          else settings.llm.modelName,
             llmBaseURL = settings.llm.serverURL,
             llmModel   = settings.llm.modelName,
-            llmAPIKey  = if (settings.llm.apiKey.nonEmpty) settings.llm.apiKey
-                         else sys.env.getOrElse("LLM_API_KEY", "lm-studio"),
+            llmAPIKey  = EvalHarness.resolveStoredOrConfigured(APIKeySlugs.LLM, Some(settings.llm.apiKey)).getOrElse("lm-studio"),
             vlmBaseURL = if (hasVLM) Some(settings.vlm.serverURL) else None,
             vlmModel   = if (hasVLM) Some(settings.vlm.model) else None,
-            vlmAPIKey  = if (hasVLM) Some(
-                if (settings.vlm.apiKey.nonEmpty) settings.vlm.apiKey
-                else sys.env.getOrElse("VLM_API_KEY", "lm-studio")
-            ) else None
+            vlmAPIKey  = if (hasVLM)
+                Some(EvalHarness.resolveStoredOrConfigured(APIKeySlugs.VLM, Some(settings.vlm.apiKey)).getOrElse("lm-studio"))
+            else None
         )
     }
 
@@ -384,12 +383,7 @@ object EvalConfig
      *  @return             The API key to send with judge requests.
      */
     private def judgeKeyFor(baseURL: Option[String], configured: Option[String]): Option[String] =
-        baseURL match
-        {
-            case Some(u) if u.toLowerCase(java.util.Locale.ROOT).contains("valar") =>
-                sys.env.get("VALAR_API_KEY").filter(_.nonEmpty).orElse(configured)
-            case _ => configured
-        }
+        EvalHarness.resolveEvalKey(baseURL.getOrElse(""), configured)
 
     /**
      *  Parses the provider array from the config JSON.
@@ -404,18 +398,22 @@ object EvalConfig
             val sessionTypes = c.obj.get("sessionTypes")
                 .map(_.arr.toList.map(v => EvalSessionType.fromString(v.str)))
                 .getOrElse(List(EvalSessionType.AllQuestionsPerSession))
+            val llmBaseURL   = interp(c.obj("llmBaseURL").str)
             val judgeBaseURL = c.obj.get("judgeBaseURL").map(v => interp(v.str))
+            val vlmBaseURL   = c.obj.get("vlmBaseURL").map(v => interp(v.str))
             EvalProviderConfig(
                 label                = interp(c.obj("label").str),
-                llmBaseURL           = interp(c.obj("llmBaseURL").str),
+                llmBaseURL           = llmBaseURL,
                 llmModel             = interp(c.obj("llmModel").str),
-                llmAPIKey            = c.obj.get("llmAPIKey").map(v => interp(v.str)).getOrElse("lm-studio"),
-                vlmBaseURL           = c.obj.get("vlmBaseURL").map(v => interp(v.str)),
+                llmAPIKey            = EvalHarness.resolveEvalKey(llmBaseURL,
+                                       c.obj.get("llmAPIKey").map(v => interp(v.str))).getOrElse("lm-studio"),
+                vlmBaseURL           = vlmBaseURL,
                 vlmModel             = c.obj.get("vlmModel").map(v => interp(v.str)),
-                vlmAPIKey            = c.obj.get("vlmAPIKey").map(v => interp(v.str)),
+                vlmAPIKey            = vlmBaseURL.flatMap(u =>
+                                       EvalHarness.resolveEvalKey(u, c.obj.get("vlmAPIKey").map(v => interp(v.str)))),
                 judgeBaseURL         = judgeBaseURL,
                 judgeModel           = c.obj.get("judgeModel").map(v => interp(v.str)),
-                judgeAPIKey          = judgeKeyFor(judgeBaseURL,
+                judgeAPIKey          = judgeKeyFor(judgeBaseURL.orElse(Some(llmBaseURL)),
                                        c.obj.get("judgeAPIKey").map(v => interp(v.str))),
                 judgeEnabled         = c.obj.get("judgeEnabled").forall(_.bool),
                 pauseBetweenPhasesMs = c.obj.get("pauseBetweenPhasesMs").map(_.num.toLong),
@@ -719,6 +717,33 @@ object EvalHarness
     private val evalExecutor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()
 
     Runtime.getRuntime.addShutdownHook(new Thread(() => { evalExecutor.shutdownNow(); () }))
+
+    private lazy val evalKeyService: APIKeyService =
+        APIKeyService.create(SettingsStore(AppDirs.settingsPath))
+
+    /**
+     *  Resolves an eval provider key with environment/keychain fallback.
+     *
+     *  @param baseURL     Provider base URL.
+     *  @param configured  Configured key after interpolation.
+     *  @return            Effective key value, if any.
+     */
+    def resolveEvalKey(baseURL: String, configured: Option[String]): Option[String] =
+        evalKeyService.resolveEvalKey(baseURL, configured)
+
+    /**
+     *  Resolves a stored/settings provider key with env → keychain → configured fallback.
+     *
+     *  @param slug        Provider slug.
+     *  @param configured  Configured settings value.
+     *  @return            Effective key value, if any.
+     */
+    def resolveStoredOrConfigured(slug: String, configured: Option[String]): Option[String] =
+    {
+        val resolved = evalKeyService.resolve(slug).value
+        if (resolved.nonEmpty) Some(resolved)
+        else configured.map(_.trim).filter(_.nonEmpty)
+    }
 
     /** Returns an ISO timestamp for evaluation lifecycle logs. */
     private def ts(): String = java.time.Instant.now().toString

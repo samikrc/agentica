@@ -267,7 +267,7 @@ const Permissions = (() => {
     isResolving = true;
 
     try {
-      await Api.post(`/permissions/${currentRunId}`, {
+      await API.post(`/permissions/${currentRunId}`, {
         requestId: currentRequestId,
         ...payload
       });

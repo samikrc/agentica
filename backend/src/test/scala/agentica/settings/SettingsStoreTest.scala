@@ -296,4 +296,19 @@ class SettingsStoreTest extends AnyFunSuite
         path.toFile.delete()
     }
 
+
+    test("SettingsStore restricts settings file permissions to owner read/write when supported") {
+        val path  = java.nio.file.Files.createTempFile("settings-perms-", ".json")
+        val store = SettingsStore(path)
+        store.save(AppSettings())
+        if (java.nio.file.Files.getFileAttributeView(path, classOf[java.nio.file.attribute.PosixFileAttributeView]) != null)
+        {
+            val perms = java.nio.file.Files.getPosixFilePermissions(path)
+            assert(perms.toString.contains("OWNER_READ"))
+            assert(perms.toString.contains("OWNER_WRITE"))
+            assert(!perms.toString.contains("GROUP_READ"))
+            assert(!perms.toString.contains("OTHERS_READ"))
+        }
+        path.toFile.delete()
+    }
 }
