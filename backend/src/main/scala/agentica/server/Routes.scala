@@ -6,12 +6,14 @@ import agentica.setup.{SetupCoordinator, SetupDecision}
 import agentica.observability.TraceLogger
 import agentica.permissions.{GrantDecision, GrantTTL, PermissionCoordinator, PermissionPromptTarget, PermissionTargetDecision, ScopeStore}
 import agentica.session.{AgentTurn, AgentTurnStore, MemoryStore, MessageRole, MessageStore, ProjectStore, RunStore, Session, SessionStore}
+import agentica.secrets.{APIKeyService, APIKeySlugs}
 import agentica.settings.{AppSettings, SettingsStore}
 import agentica.shell.{CommandRegistry, PathSandbox}
 import agentica.search.{FolderInspector, FolderInspection}
 import agentica.web.search.{SearchEngineOutcome, WebSearchConfig, WebSearchProbe, WebSearchProbeResult}
 import agentica.workspace.{EphemeralWorkspaceStore, WorkspaceKind}
 import cask.*
+import RouteSupport.*
 import upickle.default.*
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -29,6 +31,7 @@ import scala.util.control.NonFatal
  *  @param runStore          Persistence layer for tool runs and token usage.
  *  @param agentTurnStore    Persistence layer for agent turn trajectories.
  *  @param settingsStore     JSON-backed application settings store.
+ *  @param apiKeyService     Provider key resolution, migration, and masking service.
  *  @param memoryStore       Session-scoped key-value memory store.
  *  @param scopeStore        Permission grant store for sensitive tools.
  *  @param commandRegistry   Registry of all registered tools; used for dispatch and help.
@@ -45,6 +48,7 @@ class Routes(
     runStore:        RunStore,
     agentTurnStore:  AgentTurnStore,
     settingsStore:   SettingsStore,
+    apiKeyService:   APIKeyService,
     memoryStore:     MemoryStore,
     scopeStore:      ScopeStore,
     commandRegistry: CommandRegistry,
@@ -190,42 +194,6 @@ class Routes(
     def iconFile(file: String, request: Request): Response[Response.Data] =
         serveFile(s"icons/$file")
 
-    private val corsHeaders: Seq[(String, String)] = Seq(
-        "Access-Control-Allow-Origin"  -> "*",
-        "Access-Control-Allow-Methods" -> "GET, POST, PATCH, DELETE, OPTIONS",
-        "Access-Control-Allow-Headers" -> "Authorization, Content-Type"
-    )
-
-    /**
-     *  Adds the configured cross-origin headers to an HTTP response.
-     *  @param r  Original response.
-     *  @return   Response containing the required CORS headers.
-     */
-    private def withCORS(r: Response[Response.Data]): Response[Response.Data] =
-        r.copy(headers = r.headers ++ corsHeaders)
-
-    /** 
-     *  Validates the bearer token on `request` and executes `body` if authorised.
-     *  Short-circuits OPTIONS preflight requests with 204 + CORS headers.
-     *  Returns a 401 JSON error response if the token is missing or invalid.
-     */
-    private def withAuth(request: Request)(body: => Response[Response.Data]): Response[Response.Data] =
-    {
-        if (request.exchange.getRequestMethod.toString == "OPTIONS")
-        {
-            Response("", statusCode = 204, headers = corsHeaders)
-        }
-        else
-        {
-            Auth.validate(request) match
-            {
-                case Left(err) => withCORS(Response(s"""{"error":"$err"}""", statusCode = 401,
-                                headers = Seq("Content-Type" -> "application/json")))
-                case Right(_)  => withCORS(body)
-            }
-        }
-    }
-
     /** 
      *  Encodes a named SSE frame: `event: <event>\ndata: <data>\n\n`.
      *  Newlines inside `data` are escaped to keep each frame on a single data line.
@@ -245,9 +213,44 @@ class Routes(
     def getSettings(request: Request): Response[Response.Data] =
     {
         withAuth(request) {
-            Response(write(settingsStore.load()), headers = Seq("Content-Type" -> "application/json"))
+            Response(apiKeyService.maskedSettings(settingsStore.load()).render(),
+                headers = Seq("Content-Type" -> "application/json"))
         }
     }
+
+    /** Secret fields accepted from a settings patch, mapped to key-store slugs. */
+    private val SecretPatchFields: List[(String, String, String)] = List(
+        ("llm", "apiKey", APIKeySlugs.LLM),
+        ("vlm", "apiKey", APIKeySlugs.VLM),
+        ("web", "braveAPIKey", APIKeySlugs.Brave),
+        ("web", "tavilyAPIKey", APIKeySlugs.Tavily),
+        ("web", "youAPIKey", APIKeySlugs.You),
+        ("web", "serpAPIKey", APIKeySlugs.SerpApi)
+    )
+
+    /**
+     *  Extracts non-empty secret updates from a settings patch.
+     *
+     *  @param patch  Parsed settings patch object.
+     *  @return       Pairs of slug and submitted secret value.
+     */
+    private def extractSecretUpdates(patch: ujson.Obj): List[(String, String)] =
+        SecretPatchFields.flatMap { case (section, field, slug) =>
+            patch.obj.get(section).flatMap(_.objOpt).flatMap(_.get(field)).flatMap {
+                case ujson.Str(value) => Some(slug -> value.trim)
+                case _                => None
+            }
+        }.filter(_._2.nonEmpty)
+
+    /**
+     *  Removes secret fields from a settings patch so blank fields do not clear stored keys.
+     *
+     *  @param patch  Parsed settings patch object to mutate.
+     */
+    private def stripSecretFields(patch: ujson.Obj): Unit =
+        SecretPatchFields.foreach { case (section, field, _) =>
+            patch.obj.get(section).flatMap(_.objOpt).foreach(_.obj.remove(field))
+        }
 
     /**
      *  Merges a partial settings object over persisted settings, saves the result,
@@ -260,17 +263,31 @@ class Routes(
     def saveSettings(request: Request): Response[Response.Data] =
     {
         withAuth(request) {
-            val current = settingsStore.load()
-            val merged =
-                try Some(AppSettings.mergePatch(current, request.text()))
+            val parsed =
+                try Some(ujson.read(request.text()))
                 catch { case NonFatal(_) => None }
-            merged match
+            parsed match
             {
-                case Some(body) =>
-                    val saved = settingsStore.save(body)
-                    onSettingsSaved(saved)
-                    Response(write(saved), headers = Seq("Content-Type" -> "application/json"))
-                case None =>
+                case Some(patch: ujson.Obj) =>
+                    try
+                    {
+                        val secretUpdates = extractSecretUpdates(patch)
+                        stripSecretFields(patch)
+                        val merged = AppSettings.mergePatch(settingsStore.load(), patch.render())
+                        settingsStore.save(merged)
+                        secretUpdates.foreach { case (slug, value) => apiKeyService.put(slug, value) }
+                        val finalSettings = settingsStore.load()
+                        onSettingsSaved(finalSettings)
+                        Response(apiKeyService.maskedSettings(finalSettings).render(),
+                            headers = Seq("Content-Type" -> "application/json"))
+                    }
+                    catch
+                    {
+                        case NonFatal(t) =>
+                            Response(ujson.Obj("error" -> Option(t.getMessage).getOrElse("settings save failed")).render(),
+                                statusCode = 500, headers = Seq("Content-Type" -> "application/json"))
+                    }
+                case _ =>
                     Response("""{"error":"invalid settings JSON"}""", statusCode = 400,
                         headers = Seq("Content-Type" -> "application/json"))
             }
@@ -290,12 +307,17 @@ class Routes(
     {
         withAuth(request) {
             val draft = read[AppSettings](request.text())
+            def resolvedKey(submitted: String, slug: String): String =
+            {
+                val trimmed = Option(submitted).getOrElse("").trim
+                if (trimmed.nonEmpty) trimmed else apiKeyService.get(slug).getOrElse("")
+            }
             val config = WebSearchConfig.fromSettings(
                 selectedEngine = draft.web.searchProvider,
-                braveAPIKey    = draft.web.braveAPIKey,
-                tavilyAPIKey   = draft.web.tavilyAPIKey,
-                youAPIKey      = draft.web.youAPIKey,
-                serpAPIKey     = draft.web.serpAPIKey
+                braveAPIKey    = resolvedKey(draft.web.braveAPIKey, APIKeySlugs.Brave),
+                tavilyAPIKey   = resolvedKey(draft.web.tavilyAPIKey, APIKeySlugs.Tavily),
+                youAPIKey      = resolvedKey(draft.web.youAPIKey, APIKeySlugs.You),
+                serpAPIKey     = resolvedKey(draft.web.serpAPIKey, APIKeySlugs.SerpApi)
             )
             val started = System.nanoTime()
             val probeResult = new WebSearchProbe().probe("Scala programming language", 3, config)
@@ -371,7 +393,7 @@ class Routes(
     {
         if (request.exchange.getRequestMethod.toString == "OPTIONS")
         {
-            Response("", statusCode = 204, headers = corsHeaders)
+            Response("", statusCode = 204, headers = CORSHeaders)
         }
         else
         {
@@ -982,7 +1004,7 @@ class Routes(
     {
         if (request.exchange.getRequestMethod.toString == "OPTIONS")
         {
-            Response("", statusCode = 204, headers = corsHeaders)
+            Response("", statusCode = 204, headers = CORSHeaders)
         }
         else Auth.validate(request) match
         {

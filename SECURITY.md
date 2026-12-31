@@ -349,13 +349,16 @@ Document conversion is treated as processing untrusted input. PDFBox and LibreOf
 
 ## Secrets, Logging, and Observability
 
-- Provider API keys can be supplied through local settings or environment variables (`LLM_API_KEY`, `VLM_API_KEY`, search-engine keys, and related provider variables). Settings and the SQLite database live in the OS app-data directory and rely on OS account/file permissions; an OS keychain is not yet integrated.
+- Provider API keys resolve in order environment variables → OS credential store → `settings.json` fallback (`LLM_API_KEY`, `VLM_API_KEY`, `BRAVE_API_KEY`, `TAVILY_API_KEY`, `YDC_API_KEY`/`YOU_API_KEY`, `SERPAPI_KEY`/`SERPAPI_API_KEY`, `VALAR_API_KEY`, etc.). Writes prefer the OS keychain (Windows Credential Manager, macOS Keychain, Linux Secret Service/KWallet via `javakeyring`) and clear any plaintext settings copy. When the keychain is unavailable (for example WSL2/headless Linux), writes fall back to `settings.json` with owner-only `0600` permissions and the UI displays the source and a warning.
+- Existing plaintext settings keys migrate to the keychain at startup when available; failed/unavailable keychain migration leaves them in place without data loss. Settings and the SQLite database live in the OS app-data directory and rely on OS account/file permissions.
+- OS keychain storage is at-rest hygiene, not a same-user isolation boundary. It does not protect against malware running as the same user or a compromised process; stronger isolation requires signed/bundled macOS and MSIX Windows packaging. On Linux, any process of the same user can read Secret Service entries once unlocked.
+- Production launchers clear JVM-control environment variables (`JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`, `CLASSPATH`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `DYLD_*`) and pass `-XX:+DisableAttachMechanism`.
 - The generated per-launch bearer token is printed to stderr intentionally so the operator can open the UI. Set `AGENTICA_TOKEN` to avoid relying on stderr capture.
 - The UI keeps the token in per-tab `sessionStorage` and strips it from the URL after bootstrap.
 - The WebSocket log stream uses one-time tickets rather than the master token in a URL.
 - Trace and permission logs record tool/target labels and decisions; suspicious-URL warnings show host and reason rather than the suspected value. The complete URL is delivered to the authenticated permission modal behind a disclosure.
 - Search failure diagnostics avoid API-key material, and SerpApi redacts echoed `api_key` values.
-- `GET /settings` returns configured provider settings to the authenticated local UI; treat access to the bearer token and local app-data directory as access to those credentials.
+- `GET /settings` never returns secret values; it returns `apiKeySet`/`apiKeySource` metadata with blank key fields. Provider keys are write-only in the UI and can be cleared explicitly via `DELETE /keys/{slug}`. Treat access to the bearer token and local app-data directory as access to stored credentials and settings.
 
 ## Accepted Risks and Limitations
 

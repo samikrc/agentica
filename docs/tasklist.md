@@ -567,7 +567,7 @@ Ordered by enables-most → cost-per-point → trigger-driven. Items 1–3 land 
 
 **Tier 3 — when the trigger arrives:**
 
-- [ ] OS keychain for provider/API secrets (javakeyring) — ticket: "Store provider/API secrets in the OS keychain (javakeyring)". `ApiKeyStore` over macOS Keychain / Windows Credential Manager / Secret Service, env var → keychain → config fallback order (https://github.com/javakeyring/java-keyring). Pair with the Phase 1 security sprint (dev-token, symlink, SSE tokens) — same code neighborhood. Server vaults (Keyorix et al.) evaluated and rejected for local use.
+- [ ] OS keychain for provider/API secrets (javakeyring) — ticket: "Store provider/API secrets in the OS keychain (javakeyring)". `APIKeyService` over macOS Keychain / Windows Credential Manager / Secret Service, env var → keychain → config fallback order (https://github.com/javakeyring/java-keyring). Pair with the Phase 1 security sprint (dev-token, symlink, SSE tokens) — same code neighborhood. Server vaults (Keyorix et al.) evaluated and rejected for local use.
 - [ ] Background task inbox: async agent work + approval queues (Pizza Bot pattern) — ticket: "Background task inbox: async agent work with approval queues". Threads as resumable units of work; pending permissions surface as Action-queue items via `PermissionCoordinator`; scheduled/webhook triggers in Phase 2 (pattern: https://www.infoq.com/news/2026/10/pizza-bot-ai-agents/). Feature-size — schedule as a release milestone, not an incremental.
 
 ---

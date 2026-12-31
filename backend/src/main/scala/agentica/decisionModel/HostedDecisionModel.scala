@@ -358,10 +358,10 @@ object HostedDecisionModel
 {
 
     /** Environment variable holding the Valar API key. */
-    val ApiKeyEnv = "VALAR_API_KEY"
+    val APIKeyEnv = "VALAR_API_KEY"
 
     /** Environment variable overriding the Valar API base URL. */
-    val BaseUrlEnv = "VALAR_BASE_URL"
+    val BaseURLEnv = "VALAR_BASE_URL"
 
     /** Default Valar API base URL. */
     val DefaultBaseURL = "https://api.valarhq.ai"
@@ -389,17 +389,17 @@ object HostedDecisionModel
 
     /**
      *  Builds a hosted client from the environment.
-     *  @param baseUrlOverride Explicit base URL from a CLI flag; falls back to [[BaseUrlEnv]].
+     *  @param baseURLOverride Explicit base URL from a CLI flag; falls back to [[BaseURLEnv]].
      *  @param modelOverride   Explicit model id; defaults to [[DefaultModel]].
      *  @return A ready client.
      *  @throws IllegalArgumentException when no API key is configured.
      */
-    def fromEnv(baseUrlOverride: Option[String], modelOverride: Option[String]): HostedDecisionModel =
+    def fromEnv(baseURLOverride: Option[String], modelOverride: Option[String]): HostedDecisionModel =
     {
-        val apiKey = sys.env.get(ApiKeyEnv).filter(_.nonEmpty)
-            .getOrElse(throw new IllegalArgumentException(s"$ApiKeyEnv is not set — export the Valar API key before running with the hosted engine"))
-        val baseURL = baseUrlOverride
-            .orElse(sys.env.get(BaseUrlEnv).filter(_.nonEmpty))
+        val apiKey = sys.env.get(APIKeyEnv).filter(_.nonEmpty)
+            .getOrElse(throw new IllegalArgumentException(s"$APIKeyEnv is not set — export the Valar API key before running with the hosted engine"))
+        val baseURL = baseURLOverride
+            .orElse(sys.env.get(BaseURLEnv).filter(_.nonEmpty))
             .getOrElse(DefaultBaseURL)
         new HostedDecisionModel(baseURL, modelOverride.getOrElse(DefaultModel), apiKey)
     }

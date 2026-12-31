@@ -6,7 +6,7 @@ import org.scalatest.funsuite.AnyFunSuite
 class WebSearchConfigTest extends AnyFunSuite
 {
 
-    test("settings values take precedence over environment fallbacks") {
+    test("environment values take precedence over settings fallbacks") {
         val config = WebSearchConfig.fromSettings(
             selectedEngine = "auto",
             braveAPIKey = "settings-brave",
@@ -20,9 +20,18 @@ class WebSearchConfigTest extends AnyFunSuite
                 case _                => None
             }
         )
-        assert(config.braveAPIKey == "settings-brave")
+        assert(config.braveAPIKey == "env-brave")
         assert(config.tavilyAPIKey == "env-tavily")
         assert(config.serpAPIKey == "env-serpapi")
+        val settingsOnly = WebSearchConfig.fromSettings(
+            selectedEngine = "auto",
+            braveAPIKey = "settings-brave",
+            tavilyAPIKey = "",
+            youAPIKey = "",
+            serpAPIKey = "",
+            env = _ => None
+        )
+        assert(settingsOnly.braveAPIKey == "settings-brave")
     }
 
     test("You.com accepts YDC_API_KEY and YOU_API_KEY aliases in priority order") {

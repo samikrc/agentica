@@ -197,6 +197,14 @@
             <artifactId>tokenizers</artifactId>
             <version>0.40.0</version>
         </dependency>
+
+        <!-- java-keyring: OS-native credential store access for provider API keys (AG-33) -->
+        <!-- Source: https://mvnrepository.com/artifact/com.github.javakeyring/java-keyring -->
+        <dependency>
+            <groupId>com.github.javakeyring</groupId>
+            <artifactId>java-keyring</artifactId>
+            <version>1.0.4</version>
+        </dependency>
     </dependencies>
 
     <build>

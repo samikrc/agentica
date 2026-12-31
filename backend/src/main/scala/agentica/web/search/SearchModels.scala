@@ -163,7 +163,7 @@ object WebSearchConfig
      *  @param youAPIKey       Persisted You.com key, if any.
      *  @param serpAPIKey      Persisted SerpApi key, if any.
      *  @param env             Environment lookup function, injectable for tests.
-     *  @return                Configuration with settings values taking precedence over environment variables.
+     *  @return                Configuration with environment values taking precedence over settings values.
      */
     def fromSettings(
         selectedEngine: String,
@@ -176,13 +176,11 @@ object WebSearchConfig
     {
         def resolve(settingValue: String, envNames: String*): String =
         {
-            val setting = settingValue.trim
-            if (setting.nonEmpty) setting
-            else envNames.to(LazyList)
+            val envValue = envNames.to(LazyList)
                 .flatMap(name => env(name))
                 .map(_.trim)
                 .find(_.nonEmpty)
-                .getOrElse("")
+            envValue.orElse(Option(settingValue).map(_.trim).filter(_.nonEmpty)).getOrElse("")
         }
 
         WebSearchConfig(

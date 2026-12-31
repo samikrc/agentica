@@ -686,7 +686,7 @@ Higher-level intent commands (e.g., "add a derived column") are **deferred**. An
   - macOS: Keychain
   - Linux: libsecret / Secret Service API
 - Access should be brokered by the backend or future desktop launcher integration; secrets must not be persisted to SQLite or ordinary files.
-- **Note**: v1 targets local LLM usage primarily (LM Studio / Ollama), so OS-keychain-backed secrets are deferred until cloud providers arrive in a later phase.
+- **Implementation note (AG-33)**: Provider keys resolve env → OS keychain → `settings.json` fallback; writes prefer the keychain and fall back to an owner-only `0600` settings file with visible source/warning when the keychain is unavailable. Keys are never returned by `GET /settings`.
 
 ---
 

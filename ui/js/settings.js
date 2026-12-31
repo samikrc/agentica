@@ -4,19 +4,33 @@ const Settings = (() => {
     showStatusLine: false,
     serverURL: 'http://172.23.64.1:1234',
     apiKey: '',
+    apiKeySet: false,
+    apiKeySource: 'none',
     modelName: 'mistralai/ministral-3-14b-reasoning',
     apiMode: 'chatcompletions',
     vlmServerURL: '',
     vlmAPIKey: '',
+    vlmAPIKeySet: false,
+    vlmAPIKeySource: 'none',
     vlmModel: '',
     debugMode: false,
     vlmParallelism: 4,
     allowedRoots: '',
     webSearchProvider: 'auto',
     braveAPIKey: '',
+    braveAPIKeySet: false,
+    braveAPIKeySource: 'none',
     tavilyAPIKey: '',
+    tavilyAPIKeySet: false,
+    tavilyAPIKeySource: 'none',
     youAPIKey: '',
+    youAPIKeySet: false,
+    youAPIKeySource: 'none',
     serpAPIKey: '',
+    serpAPIKeySet: false,
+    serpAPIKeySource: 'none',
+    keychainAvailable: true,
+    keychainWarning: null,
     webFetchPDFTextFallback: true,
     webTrustedDomains: [],
     webTrustPopularDomains: true,
@@ -62,6 +76,7 @@ const Settings = (() => {
   const tavilyAPIKeyInput       = document.getElementById('settings-tavily-api-key');
   const youAPIKeyInput          = document.getElementById('settings-you-api-key');
   const serpAPIKeyInput         = document.getElementById('settings-serpapi-api-key');
+  const keychainWarning         = document.getElementById('settings-keychain-warning');
   const webFetchPDFTextFallbackCheckbox = document.getElementById('settings-web-fetch-pdf-text-fallback');
   const webTrustPopularCheckbox = document.getElementById('settings-web-trust-popular');
   const webTrustedDomainsInput  = document.getElementById('settings-web-trusted-domains');
@@ -92,6 +107,64 @@ const Settings = (() => {
     });
   });
 
+  const keyControls = [
+    { input: apiKeyInput, status: document.getElementById('settings-api-key-status'),
+      clear: document.getElementById('settings-api-key-clear'), setKey: 'apiKeySet',
+      sourceKey: 'apiKeySource', slug: 'llm', label: 'LLM API key',
+      placeholder: 'Leave empty for local servers' },
+    { input: vlmAPIKeyInput, status: document.getElementById('settings-vlm-api-key-status'),
+      clear: document.getElementById('settings-vlm-api-key-clear'), setKey: 'vlmAPIKeySet',
+      sourceKey: 'vlmAPIKeySource', slug: 'vlm', label: 'VLM API key',
+      placeholder: 'Leave empty for local servers' },
+    { input: braveAPIKeyInput, status: document.getElementById('settings-brave-api-key-status'),
+      clear: document.getElementById('settings-brave-api-key-clear'), setKey: 'braveAPIKeySet',
+      sourceKey: 'braveAPIKeySource', slug: 'brave', label: 'Brave API key',
+      placeholder: 'Leave empty to use BRAVE_API_KEY' },
+    { input: tavilyAPIKeyInput, status: document.getElementById('settings-tavily-api-key-status'),
+      clear: document.getElementById('settings-tavily-api-key-clear'), setKey: 'tavilyAPIKeySet',
+      sourceKey: 'tavilyAPIKeySource', slug: 'tavily', label: 'Tavily API key',
+      placeholder: 'Leave empty to use TAVILY_API_KEY' },
+    { input: youAPIKeyInput, status: document.getElementById('settings-you-api-key-status'),
+      clear: document.getElementById('settings-you-api-key-clear'), setKey: 'youAPIKeySet',
+      sourceKey: 'youAPIKeySource', slug: 'you', label: 'You.com API key',
+      placeholder: 'Leave empty to use YDC_API_KEY or YOU_API_KEY' },
+    { input: serpAPIKeyInput, status: document.getElementById('settings-serpapi-api-key-status'),
+      clear: document.getElementById('settings-serpapi-api-key-clear'), setKey: 'serpAPIKeySet',
+      sourceKey: 'serpAPIKeySource', slug: 'serpapi', label: 'SerpApi API key',
+      placeholder: 'Leave empty to use SERPAPI_KEY or SERPAPI_API_KEY' }
+  ];
+
+  function keySourceText(set, source) {
+    if (!set) return 'Not set';
+    if (source === 'env') return 'Set via environment variable';
+    if (source === 'keychain') return 'Stored in OS keychain';
+    if (source === 'config') return 'Stored in settings.json (keychain unavailable)';
+    return 'Stored';
+  }
+
+  function renderKeyControls() {
+    keyControls.forEach(control => {
+      if (!control.input) return;
+      const set = !!_settings[control.setKey];
+      const source = _settings[control.sourceKey] || 'none';
+      control.input.value = '';
+      control.input.placeholder = set
+        ? (source === 'env' ? 'Using environment variable' : 'Stored — type a new key to replace')
+        : control.placeholder;
+      if (control.status) control.status.textContent = keySourceText(set, source);
+      if (control.clear) control.clear.style.display = (set && source !== 'env') ? '' : 'none';
+    });
+    if (keychainWarning) {
+      if (_settings.keychainWarning) {
+        keychainWarning.style.display = 'block';
+        keychainWarning.textContent = `OS keychain unavailable: ${_settings.keychainWarning}. New keys are stored in settings.json with owner-only permissions.`;
+      } else {
+        keychainWarning.style.display = 'none';
+        keychainWarning.textContent = '';
+      }
+    }
+  }
+
   function apply(settings) {
     const general = settings?.general || {};
     const llm = settings?.llm || {};
@@ -102,20 +175,34 @@ const Settings = (() => {
       theme: general.theme === 'dark' ? 'dark' : 'light',
       showStatusLine: !!general.showStatusLine,
       serverURL: llm.serverURL ?? _settings.serverURL,
-      apiKey: llm.apiKey ?? '',
+      apiKey: '',
+      apiKeySet: !!llm.apiKeySet,
+      apiKeySource: llm.apiKeySource ?? 'none',
       modelName: llm.modelName ?? _settings.modelName,
       apiMode: llm.apiMode === 'responses' ? 'responses' : 'chatcompletions',
       vlmServerURL: vlm.serverURL ?? '',
-      vlmAPIKey: vlm.apiKey ?? '',
+      vlmAPIKey: '',
+      vlmAPIKeySet: !!vlm.apiKeySet,
+      vlmAPIKeySource: vlm.apiKeySource ?? 'none',
       vlmModel: vlm.model ?? '',
       debugMode: !!general.debugMode,
       vlmParallelism: Math.max(1, Math.min(32, parseInt(vlm.parallelism) || 4)),
       allowedRoots: general.allowedRoots ?? '',
       webSearchProvider: ['auto', 'brave', 'tavily', 'you', 'serpapi'].includes(web.searchProvider) ? web.searchProvider : 'auto',
-      braveAPIKey: web.braveAPIKey ?? '',
-      tavilyAPIKey: web.tavilyAPIKey ?? '',
-      youAPIKey: web.youAPIKey ?? '',
-      serpAPIKey: web.serpAPIKey ?? '',
+      braveAPIKey: '',
+      braveAPIKeySet: !!web.braveAPIKeySet,
+      braveAPIKeySource: web.braveAPIKeySource ?? 'none',
+      tavilyAPIKey: '',
+      tavilyAPIKeySet: !!web.tavilyAPIKeySet,
+      tavilyAPIKeySource: web.tavilyAPIKeySource ?? 'none',
+      youAPIKey: '',
+      youAPIKeySet: !!web.youAPIKeySet,
+      youAPIKeySource: web.youAPIKeySource ?? 'none',
+      serpAPIKey: '',
+      serpAPIKeySet: !!web.serpAPIKeySet,
+      serpAPIKeySource: web.serpAPIKeySource ?? 'none',
+      keychainAvailable: settings?.keychainAvailable !== false,
+      keychainWarning: settings?.keychainWarning ?? null,
       webFetchPDFTextFallback: web.fetchPDFTextFallback !== false,
       webTrustedDomains: Array.isArray(web.trustedDomains) ? web.trustedDomains : [],
       webTrustPopularDomains: web.trustPopularDomains !== false,
@@ -137,23 +224,17 @@ const Settings = (() => {
 
     // LLM
     if (serverURLInput) serverURLInput.value = _settings.serverURL;
-    if (apiKeyInput) apiKeyInput.value = _settings.apiKey;
     if (modelNameInput) modelNameInput.value = _settings.modelName;
     if (apiModeSelect) apiModeSelect.value = _settings.apiMode;
 
     // VLM
     if (vlmServerURLInput) vlmServerURLInput.value = _settings.vlmServerURL;
-    if (vlmAPIKeyInput) vlmAPIKeyInput.value = _settings.vlmAPIKey;
     if (vlmModelInput) vlmModelInput.value = _settings.vlmModel;
     if (vlmParallelCheckbox) vlmParallelCheckbox.checked = _settings.vlmParallelism > 1;
     if (vlmParallelismInput) vlmParallelismInput.value = _settings.vlmParallelism;
 
     // Web Search
     if (webSearchProviderSelect) webSearchProviderSelect.value = _settings.webSearchProvider;
-    if (braveAPIKeyInput) braveAPIKeyInput.value = _settings.braveAPIKey;
-    if (tavilyAPIKeyInput) tavilyAPIKeyInput.value = _settings.tavilyAPIKey;
-    if (youAPIKeyInput) youAPIKeyInput.value = _settings.youAPIKey;
-    if (serpAPIKeyInput) serpAPIKeyInput.value = _settings.serpAPIKey;
     if (webFetchPDFTextFallbackCheckbox) webFetchPDFTextFallbackCheckbox.checked = _settings.webFetchPDFTextFallback;
     if (webTrustPopularCheckbox) webTrustPopularCheckbox.checked = _settings.webTrustPopularDomains;
     if (webTrustedDomainsInput) webTrustedDomainsInput.value = _settings.webTrustedDomains.join('\n');
@@ -178,6 +259,8 @@ const Settings = (() => {
     if (audioYtDlpPathInput) audioYtDlpPathInput.value = _settings.audioYtDlpExecutable;
     if (audioUseGPUCheckbox) audioUseGPUCheckbox.checked = _settings.audioUseGPU;
 
+    renderKeyControls();
+
     // Status line visibility
     const statusLine = document.getElementById('status-line');
     if (statusLine) {
@@ -187,7 +270,7 @@ const Settings = (() => {
 
   async function load() {
     try {
-      const settings = await Api.get('/settings');
+      const settings = await API.get('/settings');
       apply(settings);
       return _settings;
     } catch (err) {
@@ -198,7 +281,7 @@ const Settings = (() => {
   }
 
   async function save(settings) {
-    const saved = await Api.post('/settings', settings);
+    const saved = await API.post('/settings', settings);
     apply(saved);
     return saved;
   }
@@ -210,21 +293,15 @@ const Settings = (() => {
     if (allowedRootsInput) allowedRootsInput.value = _settings.allowedRoots;
     // LLM
     serverURLInput.value = _settings.serverURL;
-    apiKeyInput.value = _settings.apiKey;
     modelNameInput.value = _settings.modelName;
     apiModeSelect.value = _settings.apiMode;
     // VLM
     vlmServerURLInput.value = _settings.vlmServerURL;
-    vlmAPIKeyInput.value = _settings.vlmAPIKey;
     vlmModelInput.value = _settings.vlmModel;
     if (vlmParallelCheckbox) vlmParallelCheckbox.checked = _settings.vlmParallelism > 1;
     if (vlmParallelismInput) vlmParallelismInput.value = _settings.vlmParallelism;
     // Web Search
     if (webSearchProviderSelect) webSearchProviderSelect.value = _settings.webSearchProvider;
-    if (braveAPIKeyInput) braveAPIKeyInput.value = _settings.braveAPIKey;
-    if (tavilyAPIKeyInput) tavilyAPIKeyInput.value = _settings.tavilyAPIKey;
-    if (youAPIKeyInput) youAPIKeyInput.value = _settings.youAPIKey;
-    if (serpAPIKeyInput) serpAPIKeyInput.value = _settings.serpAPIKey;
     if (webFetchPDFTextFallbackCheckbox) webFetchPDFTextFallbackCheckbox.checked = _settings.webFetchPDFTextFallback;
     if (webTrustPopularCheckbox) webTrustPopularCheckbox.checked = _settings.webTrustPopularDomains;
     if (webTrustedDomainsInput) webTrustedDomainsInput.value = _settings.webTrustedDomains.join('\n');
@@ -239,6 +316,7 @@ const Settings = (() => {
     if (audioModelPathInput) audioModelPathInput.value = _settings.audioModelPath;
     if (audioYtDlpPathInput) audioYtDlpPathInput.value = _settings.audioYtDlpExecutable;
     if (audioUseGPUCheckbox) audioUseGPUCheckbox.checked = _settings.audioUseGPU;
+    renderKeyControls();
     if (typeof AudioSettings !== 'undefined') AudioSettings.refresh();
 
     // Reset to General tab
@@ -365,7 +443,7 @@ const Settings = (() => {
     btnTestWebSearch.disabled = true;
     if (webSearchTestResult) webSearchTestResult.textContent = 'Testing web search…';
     try {
-      const result = await Api.post('/settings/test-web-search', draft);
+      const result = await API.post('/settings/test-web-search', draft);
       if (result.ok) {
         await save(draft);
         if (webSearchTestResult) {
@@ -382,6 +460,18 @@ const Settings = (() => {
     } finally {
       btnTestWebSearch.disabled = false;
     }
+  });
+
+  keyControls.forEach(control => {
+    control.clear?.addEventListener('click', async () => {
+      if (!confirm(`Clear ${control.label}?`)) return;
+      try {
+        await API.del(`/keys/${control.slug}`);
+        await load();
+      } catch (err) {
+        alert(`Failed to clear ${control.label}: ${err.message}`);
+      }
+    });
   });
 
   // Dropdown menu handlers
@@ -417,7 +507,7 @@ const Settings = (() => {
 
   menuDebugLog?.addEventListener('click', () => {
     closeDropdown();
-    const token = Api.getToken();
+    const token = API.getToken();
     window.open(`/log-viewer.html#token=${encodeURIComponent(token)}`, '_blank');
   });
 

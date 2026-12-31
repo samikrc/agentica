@@ -233,7 +233,7 @@ const Setup = (() => {
 
   async function sendRunDecision(decision) {
     if (!currentRunId || !currentRequestId) return;
-    await Api.post(`/setup/${currentRunId}`, {
+    await API.post(`/setup/${currentRunId}`, {
       requestId: currentRequestId,
       decision
     });
@@ -258,7 +258,7 @@ const Setup = (() => {
     setProgressMode();
     try {
       const components = settingsComponents();
-      const result = await Api.post('/audio/setup/download', { components });
+      const result = await API.post('/audio/setup/download', { components });
       currentJobId = result.jobId;
       pollTimer = setInterval(pollSettingsJob, 500);
       await pollSettingsJob();
@@ -271,7 +271,7 @@ const Setup = (() => {
   async function pollSettingsJob() {
     if (!currentJobId) return;
     try {
-      const job = await Api.get(`/audio/setup/jobs/${currentJobId}`);
+      const job = await API.get(`/audio/setup/jobs/${currentJobId}`);
       (job.progress || []).forEach(updateItemProgress);
       if (job.state === 'done') {
         if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
@@ -309,12 +309,12 @@ const Setup = (() => {
   async function cancelSetup() {
     if (currentMode === 'run') {
       if (progressActive && currentRunId) {
-        try { await Api.del(`/runs/${currentRunId}`); } catch (_) {}
+        try { await API.del(`/runs/${currentRunId}`); } catch (_) {}
       } else {
         try { await sendRunDecision('cancel'); } catch (_) {}
       }
     } else if (currentJobId) {
-      try { await Api.post(`/audio/setup/jobs/${currentJobId}/cancel`, {}); } catch (_) {}
+      try { await API.post(`/audio/setup/jobs/${currentJobId}/cancel`, {}); } catch (_) {}
     }
     closeModal();
   }

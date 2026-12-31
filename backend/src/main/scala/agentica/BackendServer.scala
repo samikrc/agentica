@@ -6,7 +6,8 @@ import agentica.observability.{TokenAccounting, TraceLogger}
 import agentica.permissions.ScopeStoreImpl
 import agentica.platform.{AppDirs, StartupMaintenance}
 import agentica.search.SearchIndexImpl
-import agentica.server.Routes
+import agentica.secrets.{APIKeyService, APIKeySlugs}
+import agentica.server.{Routes, SecretRoutes}
 import agentica.session.{AgentTurnStore, MemoryStoreImpl, MessageStore, ProjectStore, RunStore, SessionStore}
 import agentica.settings.{AppSettings, SettingsStore}
 import agentica.shell.{CommandRegistry, SessionScratchpad, VirtualShell}
@@ -82,6 +83,7 @@ object BackendServer extends cask.Main
     val runStore       = RunStore(dbm)
     val agentTurnStore = AgentTurnStore(dbm)
     val settingsStore  = SettingsStore(AppDirs.settingsPath)
+    val apiKeyService  = APIKeyService.create(settingsStore)
     val memoryStore    = MemoryStoreImpl(dbm)
     val scopeStore     = ScopeStoreImpl(dbm)
     val searchIndex    = SearchIndexImpl(conn)
@@ -111,7 +113,8 @@ object BackendServer extends cask.Main
     DocFontLoader.init()
 
     // --- Settings + Dependencies ---
-    val settings        = settingsStore.load()
+    val settings        = apiKeyService.migrate(settingsStore.load())
+    val effectiveSettings = apiKeyService.withResolvedKeys(settings)
     val llmProviderType = sys.env.getOrElse("LLM_PROVIDER", "openai")
 
     /**
@@ -128,8 +131,7 @@ object BackendServer extends cask.Main
             val model   = sys.env.getOrElse("OLLAMA_MODEL", "llama3.2")
             OllamaProvider(baseURL = baseURL, modelName = model)
         case _ =>
-            val apiKey = if (settings.llm.apiKey.nonEmpty) settings.llm.apiKey
-                         else sys.env.getOrElse("LLM_API_KEY", "lm-studio")
+            val apiKey = apiKeyService.get(APIKeySlugs.LLM).getOrElse("lm-studio")
             OpenAIProvider(
                 baseURL = settings.llm.serverURL,
                 modelName = settings.llm.modelName,
@@ -151,8 +153,7 @@ object BackendServer extends cask.Main
         val hasUrl   = settings.vlm.serverURL.nonEmpty
         val hasModel = settings.vlm.model.nonEmpty
         if (hasUrl && hasModel)
-            val vlmAPIKey = if (settings.vlm.apiKey.nonEmpty) settings.vlm.apiKey
-                            else sys.env.getOrElse("VLM_API_KEY", "lm-studio")
+            val vlmAPIKey = apiKeyService.get(APIKeySlugs.VLM).getOrElse("lm-studio")
             Some(OpenAIProvider(
                 baseURL = settings.vlm.serverURL,
                 modelName = settings.vlm.model,
@@ -203,7 +204,7 @@ object BackendServer extends cask.Main
         agentTurnStore,
         accounting,
         virtualShell,
-        settings,
+        effectiveSettings,
         scopeStore,
         memoryStore,
         sessionStore,
@@ -228,24 +229,35 @@ object BackendServer extends cask.Main
     System.out.flush()
 
     // --- Start HTTP server ---
-    override val allRoutes = Seq(Routes(
-        sessionStore    = sessionStore,
-        projectStore    = projectStore,
-        messageStore    = messageStore,
-        runStore        = runStore,
-        agentTurnStore  = agentTurnStore,
-        settingsStore   = settingsStore,
-        memoryStore     = memoryStore,
-        scopeStore      = scopeStore,
-        commandRegistry = commandRegistry,
-        agentEngine     = agentEngine,
-        uiRoot          = uiRoot,
-        ephemeralWorkspaces = ephemeralWorkspaces,
-        onSettingsSaved = s => {
-            agentEngine.updateProviders(buildLLMProvider(s), buildVLMProvider(s))
-            agentEngine.updateSettings(s)
-        },
-        searchIndex     = searchIndex
-    ))
+    val onSettingsSaved: AppSettings => Unit = s => {
+        val effective = apiKeyService.withResolvedKeys(s)
+        agentEngine.updateProviders(buildLLMProvider(effective), buildVLMProvider(effective))
+        agentEngine.updateSettings(effective)
+    }
+
+    override val allRoutes = Seq(
+        Routes(
+            sessionStore    = sessionStore,
+            projectStore    = projectStore,
+            messageStore    = messageStore,
+            runStore        = runStore,
+            agentTurnStore  = agentTurnStore,
+            settingsStore   = settingsStore,
+            apiKeyService   = apiKeyService,
+            memoryStore     = memoryStore,
+            scopeStore      = scopeStore,
+            commandRegistry = commandRegistry,
+            agentEngine     = agentEngine,
+            uiRoot          = uiRoot,
+            ephemeralWorkspaces = ephemeralWorkspaces,
+            onSettingsSaved = onSettingsSaved,
+            searchIndex     = searchIndex
+        ),
+        SecretRoutes(
+            settingsStore   = settingsStore,
+            apiKeyService   = apiKeyService,
+            onSettingsSaved = onSettingsSaved
+        )
+    )
     TraceLogger.info("-", "http_server_start", Map("port" -> port.toString))
 }

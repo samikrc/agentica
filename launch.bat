@@ -25,6 +25,19 @@ if exist "%~dp0backend\target\customjre\bin\java.exe" set JAVA_BIN=%~dp0backend\
 
 :: Path to the UI folder
 set AGENTICA_UI_ROOT=%~dp0ui
+
+:: Drop JVM-control variables so inherited environment cannot inject agents,
+:: libraries, or classpath entries into the production launcher.
+set "JAVA_TOOL_OPTIONS="
+set "_JAVA_OPTIONS="
+set "JDK_JAVA_OPTIONS="
+set "CLASSPATH="
+set "LD_PRELOAD="
+set "LD_LIBRARY_PATH="
+set "DYLD_LIBRARY_PATH="
+set "DYLD_INSERT_LIBRARIES="
+set "DYLD_FRAMEWORK_PATH="
+set "DYLD_FALLBACK_LIBRARY_PATH="
 :: ────────────────────────────────────────────────────────────────
 
 if not exist "%JAR%" (
@@ -39,4 +52,4 @@ echo Open your browser at: http://localhost:%AGENTICA_PORT%/#token=%AGENTICA_TOK
 echo Press Ctrl+C to stop.
 echo.
 
-"%JAVA_BIN%" -jar "%JAR%"
+"%JAVA_BIN%" -XX:+DisableAttachMechanism -jar "%JAR%"

@@ -6,7 +6,8 @@
 # shell-safe (no spaces unless quoted).
 #
 # Resolution order for a key: system property -> local.conf -> environment.
-# Secrets (API keys) belong in environment variables, not here.
+# Secrets (API keys) belong in environment variables or the OS keychain, not here.
+# Eval API keys resolve env -> OS keychain (valar/openai/anthropic) -> eval config.
 
 # LM Studio (or any OpenAI-compatible local server) used by the VLM comparison
 # sweep and the local eval providers.

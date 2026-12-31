@@ -44,7 +44,7 @@ const AudioSettings = (() => {
 
   async function refresh() {
     try {
-      const result = await Api.get('/audio/status');
+      const result = await API.get('/audio/status');
       render(result.status);
       return result.status;
     } catch (err) {
@@ -56,7 +56,7 @@ const AudioSettings = (() => {
 
   async function autoSetup() {
     try {
-      const plan = await Api.post('/audio/setup/plan', {
+      const plan = await API.post('/audio/setup/plan', {
         components: ['whisper-cli', 'ffmpeg', 'model', 'yt-dlp']
       });
       const hasItems = (plan.items || []).length > 0;
