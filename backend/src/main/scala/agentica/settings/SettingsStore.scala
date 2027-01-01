@@ -54,7 +54,7 @@ case class GeneralSettings(
 case class LLMSettings(
     serverURL: String  = "http://172.23.64.1:1234",
     apiKey:    String  = "",
-    modelName: String  = "mistralai/ministral-3-14b-reasoning",
+    modelName: String  = "google/gemma-4-12b-qat",
     apiMode:   APIMode = APIMode.ChatCompletions
 ) derives ReadWriter
 
@@ -62,13 +62,13 @@ case class LLMSettings(
  *  Vision LLM provider settings from the VLM settings tab.
  *  @param serverURL    Base URL of the Vision LLM server (empty = use primary LLM).
  *  @param apiKey       API key for the VLM server (empty string means no auth / local server).
- *  @param model        Model identifier for Vision LLM calls (empty = use primary model).
+ *  @param model        Model identifier for Vision LLM calls (default `lfm3-vl-2b`; ignored when `serverURL` is empty).
  *  @param parallelism  Number of concurrent VLM calls when transcribing document pages (default 4).
  */
 case class VLMSettings(
     serverURL:   String = "",
     apiKey:      String = "",
-    model:       String = "",
+    model:       String = "lfm3-vl-2b",
     parallelism: Int    = 4
 ) derives ReadWriter
 

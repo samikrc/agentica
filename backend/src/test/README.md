@@ -54,7 +54,7 @@ Edit `src/test/resources/eval/eval-config.json` to select documents and configur
   {
     "label": "local-qwen-vlm",
     "llmBaseURL": "http://localhost:1234",
-    "llmModel": "mistralai/ministral-3-14b-reasoning",
+    "llmModel": "google/gemma-4-12b-qat",
     "llmAPIKey": "lm-studio",
     "vlmBaseURL": "http://localhost:1234",
     "vlmModel": "qwen2.5-vl-7b-instruct",

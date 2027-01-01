@@ -26,19 +26,19 @@ Agentica is built to assist with cognitive, analytical, and workflow-heavy tasks
 
 ## Running Agentica
 
-The UI is served directly by the backend — just a JVM fat-jar + any browser.
+The UI is served by the backend. On Windows and macOS the launcher starts the backend and opens the UI in a JavaFX desktop window; Linux/WSL development can still use a browser.
 
-### Quick start (Linux / macOS)
+### Quick start (Linux / WSL browser development)
 For development, run directly from the compiled classes:
 ```bash
-AGENTICA_PORT=8080 LLM_BASE_URL=http://172.23.64.1:1234 LLM_MODEL=mistralai/ministral-3-14b-reasoning mvn compile exec:exec
+AGENTICA_PORT=8080 LLM_BASE_URL=http://172.23.64.1:1234 LLM_MODEL=google/gemma-4-12b-qat mvn compile exec:exec
 ```
 
 When `AGENTICA_TOKEN` is unset, the backend generates a random per-launch bearer token and prints it to stderr — open `http://localhost:8080/#token=<token>` (or just open the URL and paste the token at the prompt).
 
 The backend's own default port is `11211`; the examples below explicitly set `AGENTICA_PORT=8080` for convenience.
 
-For a local packaged run using the system JDK:
+For a browser-mode packaged run on Linux/WSL using the system JDK:
 ```bash
 cd backend && mvn package -DskipTests
 cd ..
@@ -52,10 +52,11 @@ chmod +x launch.sh
 Use `-Pdist` only when producing a self-contained distribution for machines
 without a JDK. It runs `backend/bin/genCustomJRE`, which uses `jdeps` + `jlink`
 to create `backend/target/customjre`; the launcher then prefers that runtime
-over system `java`.
+over system `java`. Use the matching JavaFX platform profile (`-Pdesktop-win`,
+`-Pdesktop-mac`, `-Pdesktop-mac-arm`) or `-Djavafx.platform=win|mac|mac-aarch64`.
 
 ```bash
-cd backend && mvn package -DskipTests -Pdist
+cd backend && mvn package -DskipTests -Pdist -Pdesktop-mac
 ```
 
 To add modules that `jdeps` cannot see, set `CUSTOM_JRE_EXTRA_MODULES`, e.g.
@@ -63,14 +64,26 @@ To add modules that `jdeps` cannot see, set `CUSTOM_JRE_EXTRA_MODULES`, e.g.
 
 ### Building a distributable release
 
-`backend/bin/buildRelease` runs the `-Pdist` build and assembles a versioned zip
-under `backend/target/agentica-<version>-<platform>.zip` containing the fat jar,
-the bundled custom JRE, both launchers, and the UI assets — everything a
-recipient needs on a machine with no Java installed:
+`backend/bin/buildRelease` runs the `-Pdist` build on macOS/Linux and assembles
+a versioned zip under `backend/target/agentica-<version>-<platform>.zip`
+containing the fat jar, bundled custom JRE, launchers, and UI assets —
+everything a recipient needs on a machine with no Java installed:
 
 ```bash
 backend/bin/buildRelease
 ```
+
+On Windows use the PowerShell equivalent:
+
+```powershell
+pwsh -File backend/bin/buildRelease.ps1 -JavaFxPlatform win
+```
+
+Both scripts produce platform zips such as
+`agentica-<version>-windows-x64.zip`, `agentica-<version>-macos-arm64.zip`, and
+`agentica-<version>-macos-x64.zip`. The GitHub Actions workflow
+`.github/workflows/release-desktop.yml` builds these on native Windows/macOS
+runners (manual dispatch or `v*` tags).
 
 The script prints the JVM version baked into the bundle and warns when it does
 not match the build machine's JDK. Each zip also carries a `BUILD-INFO.txt`
@@ -89,16 +102,39 @@ the OS keeps that runtime patched automatically.
 
 ### Quick start (Windows)
 
+Requires JDK 25 on `PATH` (or a bundled release zip).
+
 ```bat
 cd backend
 mvn package -DskipTests
 cd ..
 launch.bat
-REM Open the http://localhost:8080/#token=... URL printed by the script
 ```
 
-Use `mvn package -DskipTests -Pdist` on Windows only when preparing a bundled
-release runtime.
+`launch.bat` starts the backend as a child process and opens the Agentica window
+in a JavaFX WebView. It picks a fresh random local port and bearer token each
+launch and prints the effective URL to the console:
+
+```text
+Agentica backend ready: http://127.0.0.1:<port>/#token=<token>
+```
+
+Use `backend\bin\buildRelease.ps1` when preparing a bundled Windows release.
+
+### Quick start (macOS)
+
+Requires JDK 25 on `PATH` (or a bundled release zip).
+
+```bash
+cd backend && mvn package -DskipTests
+cd ..
+./launch.command
+```
+
+`launch.command` is double-clickable in Finder and starts the backend plus the
+JavaFX Agentica window. Like Windows, it chooses a random local port and token
+each launch and prints the ready URL to the terminal. `launch.sh` remains the
+browser-mode launcher for Linux/WSL development.
 
 ### Choosing a local model
 
@@ -168,20 +204,20 @@ Environment variables are read once at startup and used as fallbacks or override
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `AGENTICA_PORT` | `11211` (backend) / `8080` (launch scripts) | HTTP port the backend listens on |
+| `AGENTICA_PORT` | `11211` (backend) / random (desktop launchers) | HTTP port the backend listens on; optional override for debugging |
 | `AGENTICA_HOST` | `127.0.0.1` | Address the backend binds to |
-| `AGENTICA_TOKEN` | — | Bearer token for the API. When unset, a random per-launch token is generated and printed to stderr |
+| `AGENTICA_TOKEN` | — | Bearer token for the API. When unset, a random per-launch token is generated and printed to stderr (desktop launchers also print the ready URL) |
 | `AGENTICA_UI_ROOT` | `../ui` (relative to jar) | Path to the `ui/` folder |
 | `LLM_PROVIDER` | `openai` | Primary LLM provider type: `openai` or `ollama` |
 | `LLM_BASE_URL` | `http://localhost:1234` | LM Studio / Ollama base URL (launch script / initial default only) |
-| `LLM_MODEL` | `mistralai/ministral-3-14b-reasoning` | Model name (launch script / initial default only) |
+| `LLM_MODEL` | `google/gemma-4-12b-qat` | Model name (launch script / initial default only) |
 | `LLM_API_KEY` | `lm-studio` | Highest-priority override for the primary LLM API key |
 | `VLM_API_KEY` | `lm-studio` | Highest-priority override for the VLM API key |
 | `BRAVE_API_KEY`, `TAVILY_API_KEY`, `YDC_API_KEY`/`YOU_API_KEY`, `SERPAPI_KEY`/`SERPAPI_API_KEY` | — | Highest-priority overrides for web-search provider keys |
 | `VALAR_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | — | Hosted eval-provider key overrides |
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama server URL when `LLM_PROVIDER=ollama` |
 | `OLLAMA_MODEL` | `llama3.2` | Default Ollama model |
-| `AGENTICA_DESKTOP_URL` / `agentica.desktop.url` | `http://127.0.0.1:<port>/#token=<token>` | URL the JavaFX desktop shell loads |
+| `AGENTICA_DESKTOP_URL` / `agentica.desktop.url` | `http://127.0.0.1:<port>/#token=<token>` | Manual override for the URL the JavaFX desktop shell loads |
 
 Environment-supplied `LLM_BASE_URL` / `LLM_MODEL` are only used to seed the initial settings file; once settings have been saved, the persisted values take precedence. Use the Settings modal to change them permanently.
 
@@ -219,7 +255,7 @@ Environment-supplied `LLM_BASE_URL` / `LLM_MODEL` are only used to seed the init
 cd backend
 AGENTICA_PORT=8080 \
 LLM_BASE_URL=http://localhost:1234 \
-LLM_MODEL=mistralai/ministral-3-14b-reasoning \
+LLM_MODEL=google/gemma-4-12b-qat \
 mvn compile exec:java
 ```
 

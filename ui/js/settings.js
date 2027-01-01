@@ -6,13 +6,13 @@ const Settings = (() => {
     apiKey: '',
     apiKeySet: false,
     apiKeySource: 'none',
-    modelName: 'mistralai/ministral-3-14b-reasoning',
+    modelName: 'google/gemma-4-12b-qat',
     apiMode: 'chatcompletions',
     vlmServerURL: '',
     vlmAPIKey: '',
     vlmAPIKeySet: false,
     vlmAPIKeySource: 'none',
-    vlmModel: '',
+    vlmModel: 'lfm3-vl-2b',
     debugMode: false,
     vlmParallelism: 4,
     allowedRoots: '',
@@ -184,7 +184,7 @@ const Settings = (() => {
       vlmAPIKey: '',
       vlmAPIKeySet: !!vlm.apiKeySet,
       vlmAPIKeySource: vlm.apiKeySource ?? 'none',
-      vlmModel: vlm.model ?? '',
+      vlmModel: vlm.model ?? _settings.vlmModel,
       debugMode: !!general.debugMode,
       vlmParallelism: Math.max(1, Math.min(32, parseInt(vlm.parallelism) || 4)),
       allowedRoots: general.allowedRoots ?? '',
@@ -357,8 +357,6 @@ const Settings = (() => {
     const vlmModel = vlmModelInput.value.trim();
     if (vlmServerURL && !vlmModel) {
       errors.push({ input: vlmModelInput, tab: 'vlm', msg: 'VLM Model is required when VLM Server URL is filled.' });
-    } else if (!vlmServerURL && vlmModel) {
-      errors.push({ input: vlmServerURLInput, tab: 'vlm', msg: 'VLM Server URL is required when VLM Model is filled.' });
     }
 
     return errors;

@@ -99,7 +99,7 @@
             <button type="button" id="settings-api-key-clear" class="key-clear" data-key-slug="llm" style="display:none">Clear stored key</button>
           </div>
           <label for="settings-model-name" style="margin-top:12px">Model <span class="required">*</span></label>
-          <input type="text" id="settings-model-name" placeholder="mistralai/ministral-3-14b-reasoning" />
+          <input type="text" id="settings-model-name" placeholder="google/gemma-4-12b-qat" />
           <label for="settings-api-mode" style="margin-top:12px">API Mode</label>
           <select id="settings-api-mode">
             <option value="chatcompletions">Chat Completions API (default)</option>
@@ -108,7 +108,7 @@
         </div>
         <!-- VLM tab -->
         <div class="settings-tab-pane" data-tab="vlm">
-          <p class="settings-hint">Configure a separate Vision LLM for document ingestion. When empty, the primary LLM is used. Both Server URL and Model must be filled in (or both left empty).</p>
+          <p class="settings-hint">Configure a separate Vision LLM for document ingestion. When Server URL is empty, the primary LLM is used. Model defaults to lfm3-vl-2b when a VLM server is configured.</p>
           <label for="settings-vlm-server-url">Server URL <span class="required">*</span></label>
           <input type="text" id="settings-vlm-server-url" placeholder="http://172.23.64.1:1234" />
           <label for="settings-vlm-api-key" style="margin-top:12px">API Key</label>
@@ -118,7 +118,7 @@
             <button type="button" id="settings-vlm-api-key-clear" class="key-clear" data-key-slug="vlm" style="display:none">Clear stored key</button>
           </div>
           <label for="settings-vlm-model" style="margin-top:12px">Model <span class="required">*</span></label>
-          <input type="text" id="settings-vlm-model" placeholder="mistralai/ministral-3-14b-reasoning" />
+          <input type="text" id="settings-vlm-model" placeholder="lfm3-vl-2b" />
           <label for="settings-vlm-parallel" style="margin-top:16px">
             <input type="checkbox" id="settings-vlm-parallel" />
             Parallel page transcription <span class="label-hint">(recommended for hosted APIs)</span>

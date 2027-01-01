@@ -3,7 +3,7 @@ set -euo pipefail
 
 # ── Configuration ──────────────────────────────────────────────
 LLM_BASE_URL="${LLM_BASE_URL:-http://localhost:1234}"
-LLM_MODEL="${LLM_MODEL:-mistralai/ministral-3-14b-reasoning}"
+LLM_MODEL="${LLM_MODEL:-google/gemma-4-12b-qat}"
 # Random per-launch token unless the user explicitly set AGENTICA_TOKEN.
 if [[ -z "${AGENTICA_TOKEN:-}" ]]; then
     AGENTICA_TOKEN="$(openssl rand -hex 16 2>/dev/null || head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
