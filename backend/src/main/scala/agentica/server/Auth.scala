@@ -1,5 +1,6 @@
 package agentica.server
 
+import agentica.util.TokenGenerator
 import cask.Request
 
 import java.security.SecureRandom
@@ -14,23 +15,11 @@ object Auth
     private val secureRandom = new SecureRandom()
 
     private val token: String =
-        sys.env.get("AGENTICA_TOKEN").filter(_.nonEmpty)
-            .getOrElse(randomToken())
-
-    /**
-     *  Generates a random 128-bit hex token and prints it to stderr so the
-     *  operator can reach the API when no token was configured.
-     *
-     *  @return  The generated token string.
-     */
-    private def randomToken(): String =
-    {
-        val bytes = new Array[Byte](16)
-        secureRandom.nextBytes(bytes)
-        val t = bytes.map("%02x".format(_)).mkString
-        System.err.println(s"[Auth] No AGENTICA_TOKEN set; generated per-launch token: $t")
-        t
-    }
+        sys.env.get("AGENTICA_TOKEN").filter(_.nonEmpty).getOrElse {
+            val t = TokenGenerator.nextToken()
+            System.err.println(s"[Auth] No AGENTICA_TOKEN set; generated per-launch token: $t")
+            t
+        }
 
     /**
      *  Constant-time token comparison — avoids leaking match progress via

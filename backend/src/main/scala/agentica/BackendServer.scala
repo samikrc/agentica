@@ -161,7 +161,7 @@ object BackendServer extends cask.Main
                 reasoningEffort = Some("none")
             ))
         else
-            if (hasUrl || hasModel)
+            if (hasUrl && !hasModel)
                 TraceLogger.warn("-", "vlm_provider_partial_config",
                     Map("hasUrl" -> hasUrl.toString, "hasModel" -> hasModel.toString,
                         "vlmServerURL" -> settings.vlm.serverURL, "vlmModel" -> settings.vlm.model))

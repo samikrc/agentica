@@ -23,6 +23,7 @@ class LauncherHardeningTest extends AnyFunSuite
         val root = repoRoot()
         val sh   = Files.readString(root.resolve("launch.sh"))
         val bat  = Files.readString(root.resolve("launch.bat"))
+        val cmd  = Files.readString(root.resolve("launch.command"))
         List("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "CLASSPATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_")
             .foreach(name => assert(sh.contains(name), s"launch.sh must sanitize $name"))
         assert(sh.contains("-XX:+DisableAttachMechanism"))
@@ -31,6 +32,12 @@ class LauncherHardeningTest extends AnyFunSuite
         List("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "CLASSPATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_")
             .foreach(name => assert(bat.contains(name), s"launch.bat must sanitize $name"))
         assert(bat.contains("-XX:+DisableAttachMechanism"))
+        assert(bat.contains("agentica.DesktopLauncher"))
+
+        List("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "CLASSPATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_")
+            .foreach(name => assert(cmd.contains(name), s"launch.command must sanitize $name"))
+        assert(cmd.contains("-XX:+DisableAttachMechanism"))
+        assert(cmd.contains("agentica.DesktopLauncher"))
     }
 
     test("launch.sh strips inherited JVM-control variables before exec") {

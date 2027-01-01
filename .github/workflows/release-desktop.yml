@@ -1,0 +1,79 @@
+name: Release Desktop Artifacts
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-x64
+            shell: pwsh
+            build: pwsh -NoProfile -File backend/bin/buildRelease.ps1 -JavaFxPlatform win
+            verify: "& backend/target/customjre/bin/java.exe -version"
+          - os: macos-latest
+            platform: macos-arm64
+            shell: bash
+            build: bash backend/bin/buildRelease
+            verify: backend/target/customjre/bin/java -version
+          - os: macos-15-intel
+            platform: macos-x64
+            shell: bash
+            build: bash backend/bin/buildRelease
+            verify: backend/target/customjre/bin/java -version
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+
+      - name: Build desktop release
+        shell: ${{ matrix.shell }}
+        run: ${{ matrix.build }}
+
+      - name: Verify bundled JRE
+        shell: ${{ matrix.shell }}
+        run: ${{ matrix.verify }}
+
+      - name: Upload desktop artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: agentica-${{ matrix.platform }}
+          path: backend/target/agentica-*.zip
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download desktop artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --generate-notes
+          gh release upload "$tag" dist/*.zip --clobber

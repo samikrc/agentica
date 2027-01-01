@@ -47,7 +47,7 @@ The backend binds to `AGENTICA_HOST`, defaulting to `127.0.0.1`, on `AGENTICA_PO
 API authentication:
 
 - `AGENTICA_TOKEN` supplies the bearer token when set.
-- When it is unset, the backend generates a random 128-bit per-launch token and prints it to stderr for the operator. There is no hardcoded development token.
+- When it is unset, the backend generates a random 64-bit per-launch token and prints it to stderr for the operator. There is no hardcoded development token.
 - Bearer comparisons use a constant-time digest comparison rather than `String.equals`.
 - Authenticated API routes use the shared `withAuth` wrapper. `/health`, static UI assets, and the static `/log-viewer.html` page are intentionally unauthenticated.
 
@@ -353,7 +353,7 @@ Document conversion is treated as processing untrusted input. PDFBox and LibreOf
 - Existing plaintext settings keys migrate to the keychain at startup when available; failed/unavailable keychain migration leaves them in place without data loss. Settings and the SQLite database live in the OS app-data directory and rely on OS account/file permissions.
 - OS keychain storage is at-rest hygiene, not a same-user isolation boundary. It does not protect against malware running as the same user or a compromised process; stronger isolation requires signed/bundled macOS and MSIX Windows packaging. On Linux, any process of the same user can read Secret Service entries once unlocked.
 - Production launchers clear JVM-control environment variables (`JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`, `CLASSPATH`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `DYLD_*`) and pass `-XX:+DisableAttachMechanism`.
-- The generated per-launch bearer token is printed to stderr intentionally so the operator can open the UI. Set `AGENTICA_TOKEN` to avoid relying on stderr capture.
+- Windows and macOS desktop launchers start the backend as a child process with a random per-launch local port and bearer token, then print the ready URL to the launcher console for debugging. The token is not written to persistent logs. The generated per-launch bearer token is also printed to stderr in browser/backend-only mode; set `AGENTICA_TOKEN` to avoid relying on stderr capture.
 - The UI keeps the token in per-tab `sessionStorage` and strips it from the URL after bootstrap.
 - The WebSocket log stream uses one-time tickets rather than the master token in a URL.
 - Trace and permission logs record tool/target labels and decisions; suspicious-URL warnings show host and reason rather than the suspected value. The complete URL is delivered to the authenticated permission modal behind a disclosure.

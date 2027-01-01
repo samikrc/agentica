@@ -102,6 +102,18 @@ object TraceLogger
     }
 
     /**
+     *  Emits an informational structured log line to both the log file and stderr.
+     *
+     *  @param traceId  Trace identifier associated with the event.
+     *  @param msg      Event name or message.
+     *  @param extra    Additional string fields to include in the JSON line.
+     */
+    def infoToStdErr(traceId: String, msg: String, extra: Map[String, String] = Map.empty): Unit =
+    {
+        emit("INFO", traceId, msg, extra, logToStdErr = true)
+    }
+
+    /**
      *  Emits a warning structured log line.
      *  @param traceId  Trace identifier associated with the event.
      *  @param msg      Event name or message.
@@ -110,6 +122,18 @@ object TraceLogger
     def warn(traceId: String, msg: String, extra: Map[String, String] = Map.empty): Unit =
     {
         emit("WARN", traceId, msg, extra)
+    }
+
+    /**
+     *  Emits a warning structured log line to both the log file and stderr.
+     *
+     *  @param traceId  Trace identifier associated with the event.
+     *  @param msg      Event name or message.
+     *  @param extra    Additional string fields to include in the JSON line.
+     */
+    def warnToStdErr(traceId: String, msg: String, extra: Map[String, String] = Map.empty): Unit =
+    {
+        emit("WARN", traceId, msg, extra, logToStdErr = true)
     }
 
     /**

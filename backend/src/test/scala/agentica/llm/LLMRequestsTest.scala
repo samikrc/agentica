@@ -8,7 +8,7 @@ import java.util.concurrent.{Executors, TimeUnit, TimeoutException}
  *  Manual integration test against a locally running LM Studio instance.
  *  Run with:
  *   LLM_BASE_URL=http://172.23.64.1:1234 \
- *   LLM_MODEL=mistralai/ministral-3-14b-reasoning \
+ *   LLM_MODEL=google/gemma-4-12b-qat \
  *   mvn compile test-compile exec:java -Dexec.mainClass=agentica.llm.LLMRequestsTest -Dexec.classpathScope=test
  *
  *  Each attempt runs in a separate thread with a 10s timeout.
@@ -17,7 +17,7 @@ import java.util.concurrent.{Executors, TimeUnit, TimeoutException}
 object LLMRequestsTest extends App
 {
     val baseUrl   = sys.env.getOrElse("LLM_BASE_URL", "http://172.23.64.1:1234")
-    val modelName = sys.env.getOrElse("LLM_MODEL",    "mistralai/ministral-3-14b-reasoning")
+    val modelName = sys.env.getOrElse("LLM_MODEL",    "google/gemma-4-12b-qat")
     val apiKey    = sys.env.getOrElse("LLM_API_KEY",  "lm-studio")
     val timeoutMs = 10000
 

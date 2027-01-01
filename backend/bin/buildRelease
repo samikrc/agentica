@@ -20,9 +20,24 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BACKEND_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REPO_ROOT="$(cd "${BACKEND_DIR}/.." && pwd)"
 
+OS_NAME="$(uname -s | tr '[:upper:]' '[:lower:]')"
+[[ "${OS_NAME}" == "darwin" ]] && OS_NAME="macos"
+ARCH="$(uname -m)"
+[[ "${ARCH}" == "x86_64" ]] && ARCH="x64"
+[[ "${ARCH}" == "aarch64" || "${ARCH}" == "arm64" ]] && ARCH="arm64"
+
+case "${OS_NAME}" in
+    macos) JAVAFX_PLATFORM="mac" ;;
+    linux) JAVAFX_PLATFORM="linux" ;;
+    *) JAVAFX_PLATFORM="" ;;
+esac
+if [[ "${OS_NAME}" == "macos" && "${ARCH}" == "arm64" ]]; then
+    JAVAFX_PLATFORM="mac-aarch64"
+fi
+
 if [[ "${SKIP_BUILD:-0}" != "1" ]]; then
-    echo "== Building fat jar and custom JRE (mvn package -DskipTests -Pdist)..."
-    (cd "${BACKEND_DIR}" && mvn package -DskipTests -Pdist)
+    echo "== Building fat jar and custom JRE (mvn package -DskipTests -Pdist -Djavafx.platform=${JAVAFX_PLATFORM})..."
+    (cd "${BACKEND_DIR}" && mvn package -DskipTests -Pdist -Djavafx.platform="${JAVAFX_PLATFORM}")
 else
     echo "== SKIP_BUILD=1: reusing existing artifacts"
 fi
@@ -47,10 +62,6 @@ VERSION="${VERSION%.jar}"
 JRE_VERSION="$(awk -F'"' '/^JAVA_VERSION=/ {print $2; exit}' "${CUSTOM_JRE}/release")"
 SYSTEM_JAVA_VERSION="$(java -version 2>&1 | awk -F'"' '/version/ {print $2; exit}')"
 
-OS_NAME="$(uname -s | tr '[:upper:]' '[:lower:]')"
-ARCH="$(uname -m)"
-[[ "${ARCH}" == "x86_64" ]] && ARCH="x64"
-[[ "${ARCH}" == "aarch64" ]] && ARCH="arm64"
 PLATFORM="${OS_NAME}-${ARCH}"
 
 DIST_NAME="agentica-${VERSION}-${PLATFORM}"
@@ -71,11 +82,11 @@ echo "== Staging ${STAGE_DIR}..."
 rm -rf "${STAGE_DIR}"
 mkdir -p "${STAGE_DIR}/backend/target"
 
-cp "${REPO_ROOT}/launch.sh" "${REPO_ROOT}/launch.bat" "${STAGE_DIR}/"
+cp "${REPO_ROOT}/launch.sh" "${REPO_ROOT}/launch.bat" "${REPO_ROOT}/launch.command" "${STAGE_DIR}/"
 cp -r "${REPO_ROOT}/ui" "${STAGE_DIR}/ui"
 cp "${JAR}" "${STAGE_DIR}/backend/target/"
 cp -r "${CUSTOM_JRE}" "${STAGE_DIR}/backend/target/customjre"
-chmod +x "${STAGE_DIR}/launch.sh" "${STAGE_DIR}/backend/target/customjre/bin/java" 2>/dev/null || true
+chmod +x "${STAGE_DIR}/launch.sh" "${STAGE_DIR}/launch.command" "${STAGE_DIR}/backend/target/customjre/bin/java" 2>/dev/null || true
 
 cat > "${STAGE_DIR}/BUILD-INFO.txt" <<EOF
 Agentica ${VERSION} (${PLATFORM})

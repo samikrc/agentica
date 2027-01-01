@@ -38,6 +38,10 @@ class SettingsStoreTest extends AnyFunSuite
         assert(AppSettings().llm.apiMode == APIMode.ChatCompletions)
     }
 
+    test("AppSettings default VLM model is lfm3-vl-2b") {
+        assert(AppSettings().vlm.model == "lfm3-vl-2b")
+    }
+
     test("AppSettings serialises apiMode as lowercase string in settings file") {
         val path     = java.nio.file.Files.createTempFile("settings-test", ".json")
         val store    = SettingsStore(path)

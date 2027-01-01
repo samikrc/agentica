@@ -40,9 +40,9 @@ Goal: provide a working local app that runs as a JVM backend plus browser UI.
 - [x] Security: constrain `POST /sessions` `rootPath` — a caller can currently point the sandbox at `/` or `$HOME`, letting `files.*` tools read/write anywhere. Options: allowlist of permitted roots, restrict to paths under a configured base dir, or require explicit user confirmation for roots outside the default workspace dir. (Done — `rootPath` constrained by `AllowedRoots`.)
 - [x] Security: fix `PathSandbox` symlink escape — `resolve()` uses `normalize()` but never `toRealPath()`, so a symlink inside the workspace pointing outside passes the containment check. Re-check the real path under `root.toRealPath()` before I/O. (Done in AG-40.)
 - [x] Security: SSE `?token=` leaks the master token into URLs/logs — consider a short-lived per-run token for the log/stream endpoints instead. (Done in AG-40 — one-time `?ticket=` for `/log/stream`, `_t=` removed.)
-- [ ] Desktop packaging must set `AGENTICA_TOKEN` for the JavaFX shell — when the token is generated per-launch it only exists on stderr, so the WebView's token prompt fallback cannot reach it.
+- [x] Desktop packaging must set `AGENTICA_TOKEN` for the JavaFX shell — AG-88 launcher generates the per-launch token, passes it to the backend, and loads the ready URL in WebView.
 - [ ] Generalize static asset serving beyond `/css/*` and `/js/*` if additional asset folders are added.
-- [ ] Decide whether launch scripts should auto-open the browser or only print the URL.
+- [x] Decide whether launch scripts should auto-open the browser or only print the URL — Windows/macOS desktop launchers open WebView; `launch.sh` remains browser-mode for Linux/WSL.
 - [ ] Add a basic smoke-test checklist for browser mode.
 - [x] *(Landed, branch `sr-AG-62-tool-progress-sse`)* `tool_progress` SSE indicator is unreliable — debug end-to-end (tool emits `AgentEvent.ToolProgress` → `Routes` serialises `tool_progress` → `api.js` handler → `chat.js` chip render). Root cause: events flowed correctly end-to-end but rendered into the `display: none` collapsed result area; fixed with a visible progress bar + percent in the chip header, plus SSE queue drop logging and the fat-jar log4j class-poisoning fix that was blocking conversion entirely.
 
@@ -453,7 +453,7 @@ Goal: expand capabilities beyond chat/files with document processing, browser au
 - [x] Update `BackendServer`: construct a separate VLM `LLMProvider` from VLM settings when configured; pass to document tools via `ExecutionContext`.
 - [x] Update settings UI HTML (`index.html`): replace flat form with tabbed layout.
 - [x] Update `settings.js`: handle tab switching, new fields, save/load.
-- [x] Default LLM server URL to `http://172.23.64.1:1234` and model to `mistralai/ministral-3-14b-reasoning`; VLM URL/model default to empty (falls back to primary LLM).
+- [x] Default LLM server URL to `http://172.23.64.1:1234` and model to `google/gemma-4-12b-qat`; VLM URL defaults to empty (falls back to primary LLM) and VLM model defaults to `lfm3-vl-2b`.
 
 ### LLM Providers and Secrets
 
@@ -488,14 +488,14 @@ Goal: bring the JavaFX WebView thin launcher to full standalone operation and pa
 
 ### Stage 5A — Launcher Starts Backend
 
-- [ ] Choose launcher strategy: child JVM process first, embedded backend later if needed.
-- [ ] Generate or choose a local bearer token at launcher startup.
-- [ ] Choose an available local port at launcher startup.
-- [ ] Start backend with `AGENTICA_PORT`, `AGENTICA_TOKEN`, and `AGENTICA_UI_ROOT` set.
-- [ ] Load `http://127.0.0.1:<port>/?token=<token>` in WebView.
-- [ ] Forward backend logs to log files.
-- [ ] Shut down backend when the JavaFX window exits.
-- [ ] Show a useful error screen if backend startup fails.
+- [x] Choose launcher strategy: child JVM process first, embedded backend later if needed. (AG-88: `DesktopBackend` child JVM.)
+- [x] Generate or choose a local bearer token at launcher startup. (AG-88: random per-launch token, `AGENTICA_TOKEN` override.)
+- [x] Choose an available local port at launcher startup. (AG-88: random ephemeral port, `AGENTICA_PORT` override.)
+- [x] Start backend with `AGENTICA_PORT`, `AGENTICA_TOKEN`, and `AGENTICA_UI_ROOT` set.
+- [x] Load `http://127.0.0.1:<port>/#token=<token>` in WebView.
+- [x] Forward backend logs to log files. (AG-88: `desktop-backend.log` under app logs.)
+- [x] Shut down backend when the JavaFX window exits.
+- [x] Show a useful error screen if backend startup fails.
 
 ### Stage 5B — Native Integration Bridge
 
@@ -507,13 +507,14 @@ Goal: bring the JavaFX WebView thin launcher to full standalone operation and pa
 
 ### Stage 5C — Packaging Exploration
 
-- [x] Generate a minimal custom JRE with `jdeps` + `jlink` under `-Pdist` (AG-56); `launch.sh`/`launch.bat` prefer it and fall back to system `java`.
-- [ ] Decide whether JavaFX builds are per-OS artifacts or bundled runtime images.
-- [ ] Add Maven profile for desktop launcher main class.
-- [ ] Add JavaFX platform classifier handling for Linux, Windows, macOS Intel, and macOS ARM.
+- [x] Generate a minimal custom JRE with `jdeps` + `jlink` under `-Pdist` (AG-56); `launch.sh`/`launch.bat`/`launch.command` prefer it and fall back to system `java`.
+- [x] Decide whether JavaFX builds are per-OS artifacts or bundled runtime images. (AG-88: per-OS fat jar + bundled JRE zip.)
+- [x] Add Maven profile for desktop launcher main class. (AG-88: launchers invoke `agentica.DesktopLauncher` via `-cp`; desktop platform profiles added.)
+- [x] Add JavaFX platform classifier handling for Linux, Windows, macOS Intel, and macOS ARM. (AG-88: `desktop-win`, `desktop-mac`, `desktop-mac-arm` profiles; Linux default retained for CI.)
+- [x] Add GitHub Actions release workflow for Windows/macOS desktop zips (AG-88).
 - [ ] Test desktop launcher on Linux.
-- [ ] Test desktop launcher on Windows.
-- [ ] Test desktop launcher on macOS if available.
+- [ ] Test desktop launcher on Windows. (AG-88 manual smoke pending; CI builds artifact.)
+- [ ] Test desktop launcher on macOS if available. (AG-88 manual smoke pending; CI builds artifacts.)
 - [ ] Revisit `jpackage` after launcher compatibility is proven.
 
 ---
