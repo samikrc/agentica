@@ -19,19 +19,10 @@ jobs:
         include:
           - os: windows-latest
             platform: windows-x64
-            shell: pwsh
-            build: pwsh -NoProfile -File backend/bin/buildRelease.ps1 -JavaFxPlatform win
-            verify: "& backend/target/customjre/bin/java.exe -version"
           - os: macos-latest
             platform: macos-arm64
-            shell: bash
-            build: bash backend/bin/buildRelease
-            verify: backend/target/customjre/bin/java -version
           - os: macos-15-intel
             platform: macos-x64
-            shell: bash
-            build: bash backend/bin/buildRelease
-            verify: backend/target/customjre/bin/java -version
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -43,13 +34,25 @@ jobs:
           java-version: "25"
           cache: maven
 
-      - name: Build desktop release
-        shell: ${{ matrix.shell }}
-        run: ${{ matrix.build }}
+      - name: Build desktop release (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: pwsh -NoProfile -File backend/bin/buildRelease.ps1 -JavaFxPlatform win
 
-      - name: Verify bundled JRE
-        shell: ${{ matrix.shell }}
-        run: ${{ matrix.verify }}
+      - name: Build desktop release (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: bash backend/bin/buildRelease
+
+      - name: Verify bundled JRE (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: "& backend/target/customjre/bin/java.exe -version"
+
+      - name: Verify bundled JRE (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: backend/target/customjre/bin/java -version
 
       - name: Upload desktop artifact
         uses: actions/upload-artifact@v4
